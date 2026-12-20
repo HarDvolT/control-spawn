@@ -25,8 +25,22 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
     private readonly Dictionary<int, IControl> controls = new();
     private readonly Dictionary<IHardware, DateTime> dimmReads = new();
     private readonly BoardVerification boardVerification = new();
-    private bool disposed;
+    private volatile bool disposed;
     private volatile bool gpuSensorsMissing;
+    private BackgroundSensorReader? slowReader;
+    private readonly SensorStallWatch slowStalls = new();
+    private DateTime lastStorageRead = DateTime.MinValue;
+
+    /// <summary>
+    /// Storage and network are read on <see cref="BackgroundSensorReader"/>, not in the round the fans wait on: a slow
+    /// disk read made that round late and the fan guard ended the service (2026-12-20). Fan curves never use them.
+    /// </summary>
+    public static readonly TimeSpan SlowReadEvery = TimeSpan.FromSeconds(1);
+    /// <summary>SMART reads on a spinning disk are the slow ones, and disk temperatures change slowly.</summary>
+    public static readonly TimeSpan StorageReadEvery = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SlowReaderStopTimeout = TimeSpan.FromSeconds(2);
+
+    internal static bool ReadInBackground(HardwareType type) => type is HardwareType.Storage or HardwareType.Network;
     public bool GpuSensorsMissing => gpuSensorsMissing;
 
     public LhmSensorSource() : this(GpuSensorsEnabled ? new GpuSensorClient() : null) { }
@@ -77,23 +91,57 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
                 }
             }
             boardVerification.Check(() => computer.SMBios?.Board?.ProductName);
+            if (slowReader is null)
+            {
+                slowReader = new BackgroundSensorReader("storage and network", ReadSlow, SlowReadEvery);
+                slowReader.Start();
+            }
             var readings = new List<SensorReading>();
-            foreach (var hardware in computer.Hardware) Visit(hardware, readings);
+            foreach (var hardware in computer.Hardware)
+                if (!ReadInBackground(hardware.HardwareType)) Visit(hardware, readings, Stalls, update: true);
+            readings.AddRange(slowReader.Latest);
             return readings;
         }
     }
+
+    // Runs on the background reader's thread, never under gate, so a stuck disk cannot block fan writes either.
+    private IReadOnlyList<SensorReading> ReadSlow()
+    {
+        var current = computer;
+        if (current is null || disposed) return [];
+        var now = DateTime.UtcNow;
+        bool storageDue = now - lastStorageRead >= StorageReadEvery;
+        if (storageDue) lastStorageRead = now;
+        var readings = new List<SensorReading>();
+        foreach (var hardware in current.Hardware)
+        {
+            if (disposed) return [];
+            if (!ReadInBackground(hardware.HardwareType)) continue;
+            // A storage device not due this second still reports the values of its last read.
+            Visit(hardware, readings, slowStalls, update: hardware.HardwareType != HardwareType.Storage || storageDue);
+        }
+        return readings;
+    }
+
     /// <summary>Which hardware a read is on, so a hang can be named before the fan guard ends the service.</summary>
     public SensorStallWatch Stalls { get; } = new();
-    private void Visit(IHardware hardware, List<SensorReading> readings)
+    private void Visit(IHardware hardware, List<SensorReading> readings, SensorStallWatch stalls, bool update)
     {
         var type = hardware.HardwareType.ToString();
-        Stalls.Begin(type);
-        try
+        if (update)
         {
-            if (type == "Memory") ReadMemory(hardware);
-            else hardware.Update();
+            stalls.Begin(type);
+            try
+            {
+                if (type == "Memory") ReadMemory(hardware);
+                else hardware.Update();
+            }
+            finally
+            {
+                if (stalls.End() is { } slow)
+                    ControlSpawnLog.Warning("sensors", ReferenceEquals(stalls, slowStalls) ? $"{slow} It is read in the background, so fan control is not affected." : slow);
+            }
         }
-        finally { if (Stalls.End() is { } slow) ControlSpawnLog.Warning("sensors", slow); }
         var category = type switch
         {
             "Cpu" => SensorCategory.Cpu,
@@ -112,7 +160,7 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
                 controls[sensor.Index + 1] = sensor.Control;
             readings.Add(SensorProjection.FromLhm(hardware, sensor, category));
         }
-        foreach (var child in hardware.SubHardware) Visit(child, readings);
+        foreach (var child in hardware.SubHardware) Visit(child, readings, stalls, update);
     }
     // Generic memory (load, used GiB) comes from Windows and updates every snapshot; DIMMs with SPD temperature sensors
     // share the SMBus with the RAM lighting, so they take a bus turn and only every DimmReadEvery.
@@ -141,11 +189,19 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
             if (disposed) return;
             try
             {
+                // Fans go back to the BIOS first, before anything that can wait on a stuck read.
                 lock (gate)
                 {
+                    disposed = true;
                     foreach (var control in controls.Values)
                         try { control.SetDefault(); } catch (Exception ex) { ControlSpawnLog.Failure("fans", ex); }
-                    try { computer?.Close(); } finally { disposed = true; controls.Clear(); }
+                }
+                bool slowStopped = slowReader?.Stop(SlowReaderStopTimeout) ?? true;
+                lock (gate)
+                {
+                    // Closing LHM under a read that is still running could crash the process; it is exiting anyway.
+                    try { if (slowStopped) computer?.Close(); else ControlSpawnLog.Warning("sensors", "A storage or network read was still stuck at shutdown, so sensors were left open."); }
+                    finally { controls.Clear(); }
                 }
             }
             finally { gpuClient?.Dispose(); }
