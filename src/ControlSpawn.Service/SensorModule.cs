@@ -4,6 +4,11 @@ using ControlSpawn.Core.Ipc;
 namespace ControlSpawn.Service;
 public sealed partial class ServiceRuntime
 {
+    /// <summary>A whole round (every device the fans wait on) this slow is logged, since single slow devices can add up.</summary>
+    internal static readonly TimeSpan SlowRound = TimeSpan.FromMilliseconds(1500);
+    internal static string? SlowRoundMessage(TimeSpan took) =>
+        took >= SlowRound ? $"Sensor round took {took.TotalMilliseconds:0} ms." : null;
+
     private sealed class SensorModule(ServiceRuntime runtime) : HostedModule("sensors", ok => runtime.ModuleHealth("sensors", ok))
     {
         protected override async Task ExecuteAsync(CancellationToken token)
@@ -19,8 +24,10 @@ public sealed partial class ServiceRuntime
             do
             {
                 HardwareSnapshot next;
+                long roundStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 try { next = SensorProjection.ReadSnapshot(runtime.sensors); runtime.warnings.TryRemove("sensors", out _); }
                 catch (Exception e) { next = new(DateTimeOffset.UtcNow, [], false); runtime.warnings["sensors"] = "Sensor read failed."; ControlSpawnLog.Failure("sensors", e); }
+                if (SlowRoundMessage(System.Diagnostics.Stopwatch.GetElapsedTime(roundStarted)) is { } slowRound) ControlSpawnLog.Warning("sensors", slowRound);
                 if (runtime.sensors.GpuSensorsMissing)
                     runtime.warnings["gpu-sensors"] = "GPU sensors stopped answering, so fans run at full speed until they come back.";
                 else runtime.warnings.TryRemove("gpu-sensors", out _);
