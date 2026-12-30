@@ -1,0 +1,17 @@
+# cargo deny --locked check advisories bans licenses sources
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[licenses]
+# No GPL: OpenRGB, Solaar and the like may be read for facts, never linked. See docs/rust/crates-and-ci.md.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD", "BSL-1.0", "MPL-2.0", "Unicode-3.0", "NCSA"]
+unused-allowed-license = "allow"
+
+[bans]
+wildcards = "deny"
+allow-wildcard-paths = true
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

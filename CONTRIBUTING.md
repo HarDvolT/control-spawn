@@ -43,6 +43,6 @@ dotnet run --project tests/ControlSpawn.App.Tests/Preview -c Debug -- <outdir> -
 
 ## Pull requests
 
-Branch from `ui/v2-pages`, and open your PR against it. `main` holds released code only. CI must pass, and a maintainer will review it.
+Branch from `main`, and open your PR against it. CI must pass, and a maintainer will review it.
 
 By contributing, you agree that your work is licensed under the [Mozilla Public License 2.0](LICENSE).

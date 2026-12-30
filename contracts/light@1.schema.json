@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "light@1",
+  "description": "A lamp. A field that is missing from the state is unknown. A field that is missing from set stays as it is.",
+  "$defs": {
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": { "type": "boolean" },
+        "brightness": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Percent. Off is on: false, never 0" },
+        "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "kelvin": { "type": "integer", "minimum": 1000, "maximum": 12000 }
+      }
+    },
+    "set": {
+      "$ref": "#/$defs/state",
+      "not": { "required": ["color", "kelvin"] }
+    }
+  },
+  "$ref": "#/$defs/state"
+}

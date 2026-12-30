@@ -44,7 +44,9 @@ C# drives the fans until stage 6, so these come first in C#. They go out as vers
 | 9 | **Show the real state** of the handback | The Fans page always says "Armed" (`FansViewModel.cs:423`) |
 | 10 | **Keep the secrets folder locked** during an install | The installer resets its permissions, so any user can read it until the service locks it again (`Configure-ControlSpawn.ps1:258`) |
 
-Rows 4 to 8 were passed on for 1.0.8 as well. If one is left out, it stays a known gap until stage 6 and moves to section 5.
+[PR 63](https://github.com/HarDvolT/control-spawn/pull/63) holds the 1.0.8 fixes: every row but 6. Known gaps after it, closed by the Rust version in stage 6:
+- **Row 6.** On a clean `stop`, FanGuard still leaves without looking. It would have to open the chip while the service is still closing it. The service checks its own stop.
+- A measurement taken while readings failed is kept. Measure again if a fan's map looks wrong.
 
 **Not in C#: reading back every normal fan write.** Row 3 covers the writes that matter most. A skipped change on a normal curve can stay lost until the target changes again, and at 90 °C row 3 takes over. The Rust guardian reads back every write on every tick. L1 also looks for it: the Rust reader compares the chip's duty with what C# says it set, and logs each difference.
 
@@ -310,7 +312,7 @@ Owner present. Inject hot readings, never heat real parts. Stop if CPU ≥ 85 °
 
 **Who gets which build.** L1 and L2 run in stage 5a and L3 to L8 before stage 6 is released, all on a test build that only the owner installs. Nobody else gets a Rust fan writer before L8 passes. The switch that causes a panic exists only in that build. Any failure returns to read only.
 
-**L0.** On 1.0.7 we expect it to fail. [`scripts/live-crash-handback.ps1`](../../scripts/live-crash-handback.ps1) does the crash twice and prints PASS or FAIL. It sends no commands, because the service takes them only from the verified app, so a script that "sets Silent" would test nothing. Each run starts the fans at 100% instead. It fails if the log has no line saying that the service was about to take the fans. That line comes just before the first write, so 1.0.8 should also log a read-back of that write, and the script should wait for it. `scripts/live-fan-test.ps1` still sends commands that are refused. Don't use it as proof until it is fixed.
+**L0.** On 1.0.7 we expect it to fail. [`scripts/live-crash-handback.ps1`](../../scripts/live-crash-handback.ps1) does the crash twice and prints PASS or FAIL. It sends no commands, because the service takes them only from the verified app, so a script that "sets Silent" would test nothing. Each run starts the fans at 100% instead. It fails if the log has no line saying that the service was about to take the fans. That line comes just before the first write and doesn't prove it. So for L0, also check that the fans really speed up in each run. A logged read-back of the first write would settle it, and isn't in 1.0.8. `scripts/live-fan-test.ps1` still sends commands that are refused. Don't use it as proof until it is fixed.
 
 **L1 runs two programs on one chip.** The C# service keeps driving, and it doesn't read back normal writes. So the reader takes the bus lock for one short read at a time, never longer than 5 ms, and logs any duty that isn't what C# set. The Rust reader runs as SYSTEM from a test script in `--observe` mode, with no write code path armed.
 

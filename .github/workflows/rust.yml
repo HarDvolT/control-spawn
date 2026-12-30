@@ -1,0 +1,54 @@
+name: Rust
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Linux run keeps the crates without I/O honest: they may not lean on Windows.
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: python scripts/check-rust-policy.py
+      # Plugins that are projects of their own aren't in the workspace, so the steps above don't see them.
+      - name: standalone plugins
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for project in plugins/*/Cargo.toml; do
+            grep -q 'workspace = true' "$project" && continue
+            echo "== $project"
+            cargo fmt --check --manifest-path "$project"
+            cargo clippy --all-targets --manifest-path "$project" -- -D warnings
+            cargo test --manifest-path "$project"
+          done
+  plugin-kit-compiler:
+    # Plugin authors may use an older compiler than we do.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.89 --profile minimal
+      - run: cargo +1.89 check --locked -p cs-model -p cs-ipc -p cs-plugin-protocol
+  supply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo deny --locked check advisories bans licenses sources

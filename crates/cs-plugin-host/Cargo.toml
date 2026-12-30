@@ -1,0 +1,19 @@
+[package]
+name = "cs-plugin-host"
+description = "When a plugin starts, restarts and gets switched off. Starting real processes comes in stage 1."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-ipc.workspace = true
+cs-plugin-protocol.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
