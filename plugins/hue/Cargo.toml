@@ -1,0 +1,29 @@
+[package]
+name = "controlspawn-hue"
+version = "0.1.0"
+description = "Builds and reads the messages for Philips Hue lamps behind a Hue Bridge on the home network. Opens no connection"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+repository = "https://github.com/HarDvolT/control-spawn"
+publish = false
+
+# Standalone for now. Delete this line when plugins/hue joins the repository's Cargo workspace.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+# raw_value: every field is read on its own, so one senseless field doesn't cost the rest, and no big tree is built.
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+thiserror = "2.0.27"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
