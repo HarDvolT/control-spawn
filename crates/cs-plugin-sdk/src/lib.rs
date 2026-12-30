@@ -45,7 +45,9 @@ pub use serve::{Broken, run, serve};
 
 pub mod prelude {
     pub use crate::{Device, Error, Host, Plugin, Result, Settings};
-    pub use cs_model::{Battery, Brightness, CapabilityKind, Kelvin, LightSet, LightState, Network, Pointer, Rgb};
+    pub use cs_model::{
+        Appliance, Battery, Brightness, CapabilityKind, Kelvin, LightSet, LightState, Network, Phase, Pointer, Rgb,
+    };
     pub use cs_plugin_protocol::messages::{HealthState, HidDevice, LogLevel};
 }
 

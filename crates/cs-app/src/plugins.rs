@@ -28,7 +28,7 @@ pub fn rows(state: &State) -> Vec<Row> {
 }
 
 fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
-    let empty: Vec<&str> = plugin.setup.iter().filter(|f| f.is_empty()).map(|f| f.label.as_str()).collect();
+    let empty: Vec<&str> = plugin.setup.iter().filter(|f| f.is_missing()).map(|f| f.label.as_str()).collect();
     let waits = !empty.is_empty() || devices.iter().any(|d| d.health == Health::NeedsSetup);
     let why = |words: &str| match &plugin.why {
         Some(why) => format!("{words} {why}"),
@@ -45,12 +45,20 @@ fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
         (PluginState::Running, 0) if plugin.id.as_str() == "com.controlspawn.logitech" => {
             why("Running. Nothing found yet. It knows the PRO X Superlight 2, and a sleeping mouse shows up when you move it.")
         }
+        (PluginState::Running, 0) if plugin.id.as_str() == "com.controlspawn.mihome" => {
+            why("Running. A device shows up after you paste its key.")
+        }
         (PluginState::Running, 0) => why("Running. Nothing found yet."),
+        // What went wrong with something that was just typed in.
+        (PluginState::Running, 1) if !plugin.setup.is_empty() && plugin.why.is_some() => why("Running. One device."),
         (PluginState::Running, 1) => match &devices[0].reason {
             Some(reason) => format!("Running. {reason}"),
             None => "Running. One device.".into(),
         },
-        (PluginState::Running, n) => format!("Running. {n} devices."),
+        (PluginState::Running, n) => match plugin.setup.is_empty() {
+            true => format!("Running. {n} devices."),
+            false => why(&format!("Running. {n} devices.")),
+        },
         (PluginState::Starting, _) => why("Starting."),
         (PluginState::Restarting, _) => why("Starting again."),
         (PluginState::Off, _) => "Turned off.".into(),
@@ -73,6 +81,10 @@ pub fn note(plugin: &PluginId) -> &'static str {
         "com.controlspawn.zlt" => {
             "The router lets in one program at a time. So first turn the router off in the settings of today's app, or \
              the two throw each other out. The password stays on this PC, locked with your Windows account."
+        }
+        "com.controlspawn.mihome" => {
+            "Paste one key and press Save. The plugin finds out by itself which device it opens. Then do the next one. \
+             The keys stay on this PC, locked with your Windows account."
         }
         _ => "Passwords stay on this PC, locked with your Windows account.",
     }
@@ -130,7 +142,7 @@ mod tests {
 
     #[test]
     fn only_what_is_new_is_sent() {
-        let field = |name: &str, filled| Field { name: name.into(), label: name.into(), hint: None, filled };
+        let field = |name: &str, filled| Field { name: name.into(), label: name.into(), hint: None, filled, optional: false };
         let form = [field("address", Filled::Text("192.0.2.1".into())), field("password", Filled::Secret(true))];
         let new = |address: &str, password: &str| answers(&form, &[address.to_owned(), password.to_owned()]).0;
         assert!(new("192.0.2.1", "").is_empty());

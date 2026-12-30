@@ -4,7 +4,7 @@
 //! time, so a window that missed one has lost nothing.
 
 use cs_model::control::Source;
-use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -58,6 +58,8 @@ pub struct Device {
     pub pointer: Option<Pointer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<Network>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appliance: Option<Appliance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +122,9 @@ pub struct Field {
     pub hint: Option<String>,
     /// What was typed in. For a secret only whether there is one: it never leaves the core.
     pub filled: Filled,
+    /// The plugin works without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +136,11 @@ pub enum Filled {
 }
 
 impl Field {
+    /// The plugin can't work before this is typed in.
+    pub fn is_missing(&self) -> bool {
+        !self.optional && self.is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
         matches!(&self.filled, Filled::Secret(false)) || matches!(&self.filled, Filled::Text(text) if text.is_empty())
     }

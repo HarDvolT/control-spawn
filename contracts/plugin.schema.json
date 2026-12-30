@@ -62,7 +62,8 @@
           "name": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" },
           "label": { "type": "string", "minLength": 1, "maxLength": 80 },
           "hint": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "kind": { "enum": ["text", "secret"] }
+          "kind": { "enum": ["text", "secret"] },
+          "optional": { "type": "boolean", "description": "The plugin works without it" }
         }
       }
     },

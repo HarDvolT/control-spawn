@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "appliance@1",
+  "description": "What a fryer or an oven does. A field that is missing from the state is unknown. There is nothing to set: starting something that heats needs a person's own yes, and has no message yet.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["phase"],
+  "properties": {
+    "phase": { "enum": ["idle", "scheduled", "preheating", "cooking", "paused", "done", "fault", "unknown"] },
+    "setToCelsius": { "type": "integer", "minimum": 0, "maximum": 400, "description": "What it was set to, not how hot it is now" },
+    "minutesLeft": { "type": "integer", "minimum": 0, "maximum": 2880 },
+    "turnFood": { "type": "boolean", "description": "It waits for somebody to turn the food" }
+  }
+}

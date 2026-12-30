@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
-use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
 use cs_plugin_protocol::manifest::Manifest;
 use cs_plugin_protocol::messages::{self as msg, HealthState, LogLevel, ToHost, ToPlugin, params};
 use cs_plugin_protocol::{PROTOCOL_VERSION, code, limits};
@@ -79,6 +79,10 @@ pub enum Event {
     Network {
         device: DeviceId,
         state: Network,
+    },
+    Appliance {
+        device: DeviceId,
+        state: Appliance,
     },
     Happened {
         event: String,
@@ -466,6 +470,7 @@ impl Session {
                     CapabilityKind::Battery => self.events.push_back(Event::Battery { device, state: params(state)? }),
                     CapabilityKind::Pointer => self.events.push_back(Event::Pointer { device, state: params(state)? }),
                     CapabilityKind::Network => self.events.push_back(Event::Network { device, state: params(state)? }),
+                    CapabilityKind::Appliance => self.events.push_back(Event::Appliance { device, state: params(state)? }),
                     other => return Err(RpcError::new(code::NOT_ALLOWED, format!("{other} can't be shown yet."))),
                 }
             }

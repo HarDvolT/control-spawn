@@ -202,7 +202,7 @@ installed -> starting -> running -> stopping -> stopped
 The manifest is the one in the RFC, with these rules added:
 
 - `id` is reverse-DNS and must match the folder name.
-- `setup` lists what the user types in, line by line: `name`, `label`, an optional `hint`, and `kind`, which is `text` or `secret`. The app draws the form. Text comes to the plugin with its settings, a secret through `secret.get`. A `secret` line has to be one of the declared `secrets`.
+- `setup` lists what the user types in, line by line: `name`, `label`, an optional `hint`, `kind`, which is `text` or `secret`, and `optional` when the plugin works without it. The app draws the form. Text comes to the plugin with its settings, a secret through `secret.get`. A `secret` line has to be one of the declared `secrets`.
 - `backend.run` is a path inside the plugin folder. No arguments, no paths outside.
 - Each permission maps to something the host can enforce, or it's marked as review-only:
 
