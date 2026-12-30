@@ -59,7 +59,7 @@ try {
   if ($pass) {
     $resp = Send 'setRouterPassword' @{ password = $pass }; $pass = $null
     Log ("Router password saved: ok={0} {1}" -f $resp.ok, $resp.error)
-    $resp = Send 'setServiceOptions' @{ openRgbPath = 'C:\Users\Hakim\AppData\Local\Temp\orgb\OpenRGB.exe'; launchOpenRgb = $false; routerEnabled = $true; routerHost = '192.168.0.1' }
+    $resp = Send 'setServiceOptions' @{ openRgbPath = "$env:USERPROFILE\AppData\Local\Temp\orgb\OpenRGB.exe"; launchOpenRgb = $false; routerEnabled = $true; routerHost = '192.168.0.1' }
     Log ("Router polling enabled: ok={0} {1}" -f $resp.ok, $resp.error)
     foreach ($i in 1..3) {
       Start-Sleep -Seconds 6

@@ -196,13 +196,13 @@ class DeviceTests(unittest.TestCase):
         store = {}
         t = devices.DeviceTracker(store, router_ip="192.0.2.254", own_ip="192.0.2.11")
         resp = {"dhcp_list_info": [
-                    {"hostname": "Galaxy-S21", "ip": "192.0.2.10", "mac": "02:00:00:00:00:01", "interface": "wlan"},
+                    {"hostname": "Phone", "ip": "192.0.2.10", "mac": "02:00:00:00:00:01", "interface": "wlan"},
                     {"hostname": "*", "ip": "192.0.2.11", "mac": "a4-4c-c8-00-00-02", "interface": "eth"},
                     {"hostname": "bad"}],
                 "wlan5g_wifi_info": [{"ip": "192.0.2.10", "rssi": "-54"}]}
         self.assertEqual(devices.merge_router_list(t, resp, now=50), 2)
         phone = store["02:00:00:00:00:01"]
-        self.assertEqual((phone["name"], phone["link"]), ("Galaxy-S21", "Wi-Fi 5 GHz (-54 dBm)"))
+        self.assertEqual((phone["name"], phone["link"]), ("Phone", "Wi-Fi 5 GHz (-54 dBm)"))
         pc = store["A4:4C:C8:00:00:02"]
         self.assertEqual((pc["name"], pc["link"]), ("", "Cable"))
         self.assertEqual(t.label("A4:4C:C8:00:00:02", pc), "This PC")
