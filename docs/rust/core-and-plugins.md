@@ -366,7 +366,15 @@ The real one is in `plugins/yeelight`. Two things changed from the first sketch.
 
 ## 5. Living with the C# service
 
-**Before stage 1: the core in the preview.** `controlspawn-core` exists as a normal program that the preview window starts and that ends with it. It runs with the user's own rights, with the plugins in their boxes, and only the folder it was unpacked in is searched for plugins. The window talks to it over `controlspawn-core`, a pipe of its own (`cs-ipc`, `core.rs`), which only the same user can write to. The window keeps today's pipe for everything else. A lamp that both sides reach shows once, and the plugin's side counts. Checking the plugins' signature, checking who the window is, and the pipe's own list of who may open it come with the service.
+**Before stage 1: the core in the preview.** `controlspawn-core` exists as a normal program that the preview window starts and that ends with it. It runs with the user's own rights, with the plugins in their boxes, and only the folder it was unpacked in is searched for plugins. The window talks to it over `controlspawn-core`, a pipe of its own (`cs-ipc`, `core.rs`), which only the same user can write to. The window keeps today's pipe for everything else. A lamp that both sides reach shows once, and the plugin's side counts. Checking the plugins' signature and who the window is are still to come.
+
+**The service in the preview.** `installer/rust` installs the window, `ControlSpawnCore` and the plugins, unsigned, in `Program Files\Control Spawn Preview` and `ProgramData\Control Spawn Preview`, so today's folders aren't opened at all. CI installs, upgrades, goes back and uninstalls it on a `windows-2025` runner (`installer/rust/Test-Installer.ps1`). The same program still runs as a normal one.
+
+- Upgrade: the new version is copied to `incoming`. Then the service stops, `current` becomes `previous`, and `incoming` becomes `current`. If the core doesn't answer a `hello` within 60 s, the service is pointed back at `previous`.
+- "Go back" points the service and the Start menu at `previous`. The next upgrade keeps whichever version ran.
+- The service's pipe lets in SYSTEM, admins and the signed-in user. **It doesn't check which program that is** (spike C1): that needs the app to let the core's account read its path, and then a hash list from setup. So any program of the signed-in user can, for one, change the router's address and have the typed password sent there. It can also add an end to the pipe and pose as the core. Both have to be closed before this is more than a preview.
+- Plugin signatures aren't checked yet.
+- Uninstall removes the preview's data folder and the service account's profile.
 
 **Main choice: the plugin host starts life inside the low-rights `ControlSpawnCore` service.** So stage 1 already tests the final sandbox. Until stage 4, the C# service and core talk over a temporary pipe, `controlspawn-bridge`, with the plugin protocol's device messages. It has two more: `secret.put` (C# to core only, for a new token or password typed in the app, after C# has saved it in its own store) and `settings.changed`. The C# service creates it with the same checks as the guardian pipe. The app pipe stays at protocol 1 until stage 4, then core serves protocol 2.
 

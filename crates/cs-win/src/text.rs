@@ -14,6 +14,15 @@ pub fn pipe_security(account: &str, plugin: &str) -> String {
     format!("D:P(A;;FA;;;{account})(A;;{READ_AND_WRITE};;;{plugin})S:(ML;;NW;;;LW)")
 }
 
+/// Who may open the core's pipe when it is a service: its own account and SYSTEM in full, and to read and write, admins
+/// and whoever is signed in at this PC (`IU`). No plugin: a box needs an entry of its own.
+///
+/// "Read and write" holds the right to add an end to the pipe, because Tokio's client asks for it. So a program of the
+/// signed-in user could add one and pose as the core to a window that connects just then.
+pub fn window_security(account: &str) -> String {
+    format!("D:P(A;;FA;;;{account})(A;;FA;;;SY)(A;;{READ_AND_WRITE};;;BA)(A;;{READ_AND_WRITE};;;IU)")
+}
+
 pub fn pipe_name(random: [u8; 16]) -> String {
     let mut name = String::from(r"\\.\pipe\controlspawn-plugin-");
     for byte in random {
@@ -85,6 +94,12 @@ mod tests {
     #[test]
     fn only_two_may_open_the_pipe() {
         assert_eq!(pipe_security("S-1-5-21-1", "S-1-15-2-7"), "D:P(A;;FA;;;S-1-5-21-1)(A;;0x12019f;;;S-1-15-2-7)S:(ML;;NW;;;LW)");
+    }
+
+    #[test]
+    fn the_window_pipe_lets_in_nobody_from_outside_and_no_plugin() {
+        let list = window_security("S-1-5-80-1");
+        assert_eq!(list, "D:P(A;;FA;;;S-1-5-80-1)(A;;FA;;;SY)(A;;0x12019f;;;BA)(A;;0x12019f;;;IU)");
     }
 
     #[test]

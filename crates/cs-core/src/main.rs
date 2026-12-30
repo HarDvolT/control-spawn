@@ -1,7 +1,8 @@
-//! `controlspawn-core`: runs the plugins beside it, for the window. For now a normal program that the user starts, or
-//! the window does. It becomes the service `ControlSpawnCore` with the stage 1 installer.
+//! `controlspawn-core`: runs the plugins beside it, for the window. A normal program that the user starts, or the window
+//! does, or the service `ControlSpawnCore` that installer/rust sets up.
 //!
-//! `--while-watched` ends it when the program that started it does. `--plugins <folder>` and `--data <folder>` choose other folders than the usual ones.
+//! `--while-watched` ends it when the program that started it does. `--plugins <folder>` and `--data <folder>` choose
+//! other folders than the usual ones. `--service` is for Windows' service manager, and needs `--data`.
 
 use std::process::ExitCode;
 

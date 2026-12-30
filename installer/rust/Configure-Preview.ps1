@@ -1,0 +1,257 @@
+# Sets up, goes back and removes the preview's core service. Run by its installer and its "Go back" shortcut, on the PC
+# where it is installed. Windows PowerShell 5.1, and plain ASCII, which it reads without guessing.
+#
+# It knows one service, ControlSpawnCore, and its own two folders. Today's app, its service "ControlSpawn" and the fans
+# are none of its business.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('Prepare', 'Install', 'GoBack', 'Uninstall')][string]$Mode,
+    [Parameter(Mandatory)][string]$InstallDir,
+    # Keeps the window open, so that the user can read how it went.
+    [switch]$Pause
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+$current = Join-Path $InstallDir 'current'
+$previous = Join-Path $InstallDir 'previous'
+# Setup copies the new version here, and it is moved into place only when it is all there.
+$incoming = Join-Path $InstallDir 'incoming'
+$dataRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Control Spawn Preview'
+$data = Join-Path $dataRoot 'core'
+$serviceName = 'ControlSpawnCore'
+$account = "NT SERVICE\$serviceName"
+$serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
+$coreExe = 'controlspawn-core.exe'
+$windowExe = 'ControlSpawn-Preview.exe'
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (!$admin) {
+    if ($Mode -ne 'GoBack') { throw 'This needs administrator rights.' }
+    $again = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Mode GoBack -InstallDir "{1}" -Pause' -f $PSCommandPath, $InstallDir
+    Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $again -Verb RunAs
+    exit 0
+}
+
+function Invoke-Sc([string[]]$Arguments) {
+    & "$env:SystemRoot\System32\sc.exe" @Arguments | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe $($Arguments -join ' ') failed ($LASTEXITCODE)." }
+}
+
+function Get-ImagePath([string]$Folder) {
+    '"{0}" --service --data "{1}"' -f (Join-Path $Folder $coreExe), $data
+}
+
+# The folder the service runs from: current, previous, or nothing when there is no service.
+function Get-ServiceFolder {
+    if (!(Test-Path $serviceKey)) { return $null }
+    $image = (Get-ItemProperty $serviceKey).ImagePath
+    foreach ($folder in $current, $previous) {
+        if ($image -eq (Get-ImagePath $folder)) { return $folder }
+    }
+    # The path without the rest is what a setup leaves that broke off right after making the service.
+    if ($image.Trim('"') -eq (Join-Path $current $coreExe)) { return $current }
+    throw "Refusing to touch the service $serviceName, which isn't ours ($image)."
+}
+
+function Stop-Core {
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    if ($service -and $service.Status -ne 'Stopped') {
+        Stop-Service -Name $serviceName
+        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+    }
+    # The window, a core it started and their plugins. Only what runs from our two folders.
+    $ours = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$current\", 'OrdinalIgnoreCase') -or $_.Path.StartsWith("$previous\", 'OrdinalIgnoreCase')) })
+    foreach ($process in $ours) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        if (!$process.WaitForExit(30000)) { throw "$($process.Name) did not end." }
+    }
+}
+
+# Asks the core hello on its pipe, the way the window does.
+function Test-Answer {
+    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'controlspawn-core', [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
+    try {
+        $pipe.Connect(2000)
+        $writer = New-Object IO.StreamWriter($pipe)
+        $writer.Write('{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":1}}' + "`n")
+        $writer.Flush()
+        $reply = (New-Object IO.StreamReader($pipe)).ReadLineAsync()
+        return $reply.Wait(5000) -and $reply.Result -match '"result"'
+    } catch {
+        return $false
+    } finally {
+        $pipe.Dispose()
+    }
+}
+
+# Points the service at one of the two folders and starts it. True when it answers within a minute.
+function Start-Core([string]$Folder) {
+    # Not through sc.exe: Windows PowerShell loses the quotes inside an argument.
+    Set-ItemProperty $serviceKey -Name ImagePath -Value (Get-ImagePath $Folder)
+    try { Start-Service -Name $serviceName } catch { Write-Warning "$_"; return $false }
+    $until = (Get-Date).AddSeconds(60)
+    do {
+        if ((Get-Service -Name $serviceName).Status -eq 'Running' -and (Test-Answer)) { return $true }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $until)
+    return $false
+}
+
+function Set-Shortcut([string]$Folder) {
+    $path = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Control Spawn Preview\Control Spawn Preview.lnk'
+    if (!(Test-Path -LiteralPath $path)) { return }
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+    $link.TargetPath = Join-Path $Folder $windowExe
+    $link.WorkingDirectory = $Folder
+    $link.Save()
+}
+
+# Anybody may make folders in ProgramData. A link among them would lead an admin's changes somewhere else.
+function Assert-NoLinks([string]$Folder) {
+    if (!(Test-Path -LiteralPath $Folder)) { return }
+    $all = @(Get-Item -LiteralPath $Folder -Force) + @(Get-ChildItem -LiteralPath $Folder -Recurse -Force)
+    if (@($all | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { throw "$Folder holds a link. Remove it first." }
+}
+
+function Remove-Folder([string]$Folder) {
+    if (!(Test-Path -LiteralPath $Folder)) { return }
+    Assert-NoLinks $Folder
+    # A virus scanner can hold a file for a moment.
+    for ($try = 1; ; $try++) {
+        try { Remove-Item -LiteralPath $Folder -Recurse -Force; return }
+        catch { if ($try -ge 15) { throw }; Start-Sleep -Seconds 1 }
+    }
+}
+
+function Move-Folder([string]$From, [string]$To) {
+    for ($try = 1; ; $try++) {
+        try { [IO.Directory]::Move($From, $To); return }
+        catch { if ($try -ge 15) { throw }; Start-Sleep -Seconds 1 }
+    }
+}
+
+# A list of its own for the folder, with nothing from ProgramData, where every user may read and make files. SYSTEM and
+# admins have it all, and the core, when named, may change what is in it. By SID: Windows translates the names.
+function Protect-Folder([string]$Folder, [string]$Core = '') {
+    New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+    $rights = @{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl' }
+    if ($Core) { $rights[$Core] = 'Modify' }
+    foreach ($sid in $rights.Keys) {
+        $identity = New-Object Security.Principal.SecurityIdentifier($sid)
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($identity, $rights[$sid], 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $Folder -AclObject $acl
+}
+
+# Only known once the service is there.
+function Get-CoreSid {
+    (New-Object Security.Principal.NTAccount($account)).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Register-Core {
+    if (!(Test-Path $serviceKey)) {
+        # Made with its low account at once, so it is never a SYSTEM service, not even for a moment.
+        Invoke-Sc @('create', $serviceName, 'binPath=', (Join-Path $current $coreExe), 'obj=', $account, 'start=', 'demand')
+    }
+    Invoke-Sc @('config', $serviceName, 'obj=', $account, 'start=', 'auto', 'DisplayName=', 'Control Spawn Core (preview)')
+    Invoke-Sc @('description', $serviceName, 'Control Spawn preview: runs the plugins. It has no fans.')
+    Invoke-Sc @('sidtype', $serviceName, 'unrestricted')
+    # Windows takes every other privilege out of the service's token.
+    Invoke-Sc @('privs', $serviceName, 'SeChangeNotifyPrivilege')
+    Invoke-Sc @('failure', $serviceName, 'reset=', '86400', 'actions=', 'restart/5000/restart/15000/restart/60000')
+    Invoke-Sc @('failureflag', $serviceName, '1')
+}
+
+function Install-Core {
+    if (!(Test-Path -LiteralPath (Join-Path $incoming $coreExe))) { throw 'The new version is not there.' }
+    $from = Get-ServiceFolder
+    $fresh = $null -eq $from
+    Stop-Core
+    # "previous" is the version that ran until now. After "Go back" that already is what lies there.
+    if ($from -eq $previous) {
+        Remove-Folder $current
+    } elseif (Test-Path -LiteralPath $current) {
+        Remove-Folder $previous
+        Move-Folder $current $previous
+    }
+    Move-Folder $incoming $current
+    # A data folder from before we were installed isn't ours, and could hold anything.
+    if ($fresh) { Remove-Folder $dataRoot }
+    Register-Core
+    Assert-NoLinks $dataRoot
+    $sid = Get-CoreSid
+    Protect-Folder $dataRoot
+    Protect-Folder $data $sid
+    Protect-Folder (Join-Path $data 'secrets') $sid
+    Set-Shortcut $current
+    if (Start-Core $current) { return }
+    if (Test-Path -LiteralPath (Join-Path $previous $coreExe)) {
+        Stop-Core
+        if (Start-Core $previous) {
+            Set-Shortcut $previous
+            throw 'The new version did not answer. The one from before runs again.'
+        }
+    }
+    throw "The core did not answer. See $(Join-Path $data 'core.log')."
+}
+
+function Restore-Previous {
+    $from = Get-ServiceFolder
+    if ($null -eq $from) { throw 'The preview is not installed.' }
+    if ($from -eq $previous) { Write-Host 'This is the earlier version already.'; return }
+    foreach ($needed in $coreExe, $windowExe) {
+        if (!(Test-Path -LiteralPath (Join-Path $previous $needed))) { throw 'There is no earlier version to go back to.' }
+    }
+    Stop-Core
+    if (!(Start-Core $previous)) {
+        Stop-Core
+        if (!(Start-Core $current)) { throw 'Neither version answers.' }
+        throw 'The earlier version did not answer, so the newer one runs again.'
+    }
+    Set-Shortcut $previous
+    Write-Host 'The earlier version runs again. Open Control Spawn Preview from the Start menu.'
+}
+
+function Uninstall-Core {
+    $sid = $null
+    if ($null -ne (Get-ServiceFolder)) { $sid = Get-CoreSid }
+    Stop-Core
+    if (Test-Path $serviceKey) {
+        & "$env:SystemRoot\System32\sc.exe" delete $serviceName | Out-Host
+        # 1072: marked for deletion already. Windows removes it when the last window on it closes.
+        if ($LASTEXITCODE -notin 0, 1072) { throw "sc.exe delete $serviceName failed ($LASTEXITCODE)." }
+    }
+    # The account's profile holds what Windows keeps for the boxed plugins. It can take a moment to be let go.
+    if ($sid) {
+        for ($try = 1; $try -le 15; $try++) {
+            try { Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance; break }
+            catch { if ($try -eq 15) { Write-Warning "The service's profile stays: $_" } else { Start-Sleep -Seconds 1 } }
+        }
+    }
+    # Settings and typed-in keys of the preview. Nothing of today's app is in here.
+    Remove-Folder $dataRoot
+}
+
+$code = 0
+# Setup runs this hidden, so without a record a failure leaves no reason anywhere.
+try { Start-Transcript -LiteralPath (Join-Path $env:TEMP 'ControlSpawnPreview-setup.log') -Append | Out-Null } catch { Write-Warning "No log: $_" }
+try {
+    switch ($Mode) {
+        # Before setup copies anything: is the service name free or ours?
+        'Prepare' { Get-ServiceFolder | Out-Null; Remove-Folder $incoming }
+        'Install' { Install-Core }
+        'GoBack' { Restore-Previous }
+        'Uninstall' { Uninstall-Core }
+    }
+} catch {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+    $code = 1
+}
+try { Stop-Transcript | Out-Null } catch { Write-Verbose 'No log to close.' }
+if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }
+exit $code

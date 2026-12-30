@@ -4,7 +4,8 @@
 //! open. Windows then keeps it away from files, other programs and pipes, and from the network unless its manifest
 //! asks for it. The order of the steps is in `docs/rust/core-and-plugins.md`, section 3.
 //!
-//! [`hid`] opens the settings channels of USB devices, and [`secret`] locks passwords, both for the core.
+//! [`hid`] opens the settings channels of USB devices, and [`secret`] locks passwords, both for the core. So do
+//! [`service`], for when it runs as a Windows service, and [`window_pipe`], the pipe it has then.
 //!
 //! On other systems the crate is empty.
 
@@ -29,6 +30,8 @@ mod pipe;
 mod process;
 #[cfg(windows)]
 pub mod secret;
+#[cfg(windows)]
+pub mod service;
 #[cfg(any(windows, test))]
 mod text;
 
@@ -36,3 +39,5 @@ mod text;
 pub use boxed::{Boxed, Process};
 #[cfg(windows)]
 pub use container::forget;
+#[cfg(windows)]
+pub use pipe::window_pipe;
