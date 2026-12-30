@@ -69,7 +69,7 @@ public sealed partial class ServiceRuntime : IServiceRuntime, IAsyncDisposable
     public void SetLampResolutionHandler(Func<string, MiioDevice, Task> handler) => lampResolutionHandler = handler;
     public async Task<IReadOnlyList<MiioDevice>> DiscoverLampsAsync(CancellationToken token)
     {
-        if (useMockDiscovery) return [new("192.0.2.1", 470875761, 1), new("192.0.2.2", 470124183, 1)];
+        if (useMockDiscovery) return [new("192.0.2.1", 100000004, 1), new("192.0.2.2", 100000001, 1)];
         await discoveryGate.WaitAsync(token);
         try
         {

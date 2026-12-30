@@ -80,12 +80,12 @@ public sealed class DeviceRegistryTests
         const string secret = "0123456789abcdef0123456789abcdef";
         var runtime = new Runtime(); var store = new MemorySettingsStore(); var saved = new List<uint>();
         var processor = new CommandProcessor(store, runtime, saveDeviceToken: (id, _) => saved.Add(id));
-        await runtime.Observed!([Device("lamp:470481367") with { DeviceId = 470481367, Ip = "192.0.2.44" }], ["miio"]);
-        var text = JsonSerializer.Serialize(new[] { new { id = 470481367, name = "Room", ip = "192.0.2.1", token = secret, model = "yeelink.light.color5" }, new { id = 470481368, name = "Desk", ip = "192.0.2.2", token = secret, model = "yeelink.light.color5" } });
-        var response = await processor.HandleAsync(Cmd(Commands.ImportTokens, new { text, selected = new[] { 470481367 } }));
-        Assert.True(response.Ok); Assert.Equal(new uint[] { 470481367 }, saved);
+        await runtime.Observed!([Device("lamp:100000002") with { DeviceId = 100000002, Ip = "192.0.2.44" }], ["miio"]);
+        var text = JsonSerializer.Serialize(new[] { new { id = 100000002, name = "Room", ip = "192.0.2.1", token = secret, model = "yeelink.light.color5" }, new { id = 100000003, name = "Desk", ip = "192.0.2.2", token = secret, model = "yeelink.light.color5" } });
+        var response = await processor.HandleAsync(Cmd(Commands.ImportTokens, new { text, selected = new[] { 100000002 } }));
+        Assert.True(response.Ok); Assert.Equal(new uint[] { 100000002 }, saved);
         var lamp = Assert.Single(processor.Settings.Lamps!); Assert.Equal("192.0.2.44", lamp.LastHost);
         Assert.DoesNotContain(secret, JsonSerializer.Serialize(new { state = processor.GetState(), settings = processor.Settings, response }, PipeContract.Json));
-        Assert.DoesNotContain(processor.GetState().NewDevices!, d => d.DeviceId == 470481367);
+        Assert.DoesNotContain(processor.GetState().NewDevices!, d => d.DeviceId == 100000002);
     }
 }

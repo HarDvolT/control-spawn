@@ -47,7 +47,7 @@ complicated; the right column is a long list of sliders; "ARGB / 0 LEDs"; **no w
   The strip with 0 LEDs shows a friendly "How many LEDs does your strip have?" prompt.
 
 ## Lamp (a list of controls)
-Lamps are not separated; a raw table ("True miio 192.168.0.8"); one shared detail panel; "own" dropdown; hex text;
+Lamps are not separated; a raw table ("True miio 192.0.2.4"); one shared detail panel; "own" dropdown; hex text;
 token form always visible.
 → One card per lamp, side by side, each with a glowing bulb illustration in its current colour, big power toggle,
 brightness ring/slider, colour wheel + swatches, follow mode as icon segmented control (Own / Same as PC / Average),

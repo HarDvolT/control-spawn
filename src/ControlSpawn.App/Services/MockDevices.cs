@@ -21,7 +21,7 @@ public sealed partial class MockControlSpawnClient
         found.AddRange((state.Lamps ?? []).Select(l => new DeviceState(l.Id!, DeviceKind.Lamp, l.Name!, "miio", now, now, DeviceStatus.Ready, ["color", "brightness"], Model: l.Model, DeviceId: l.DeviceId, Ip: l.Host, Configured: true)));
         found.AddRange(state.Fans.Where(f => f.Rpm > 0).Select(f => new DeviceState($"fan:{f.Header}", DeviceKind.FanHeader, f.Name, "lhm", now, now, DeviceStatus.Ready, f.IsPump ? ["rpm"] : ["rpm", "curve"], Configured: true)));
         found.Add(new("appliance:9001", DeviceKind.Appliance, "Kitchen air fryer", "miio", now, now, DeviceStatus.Ready, ["properties", "cancel", "confirmed-start"], Model: "careli.fryer.maf10a", DeviceId: 9001, Ip: "192.0.2.3", Configured: true));
-        found.Add(new("lamp:470481367", DeviceKind.Lamp, "New Mi Home device", "miio", now, now, DeviceStatus.NeedsToken, [], DeviceId: 470481367, Ip: "192.0.2.4"));
+        found.Add(new("lamp:100000002", DeviceKind.Lamp, "New Mi Home device", "miio", now, now, DeviceStatus.NeedsToken, [], DeviceId: 100000002, Ip: "192.0.2.4"));
         found.Add(new("network:286C07000001", DeviceKind.NetworkDevice, "Xiaomi device", "router", now, now, DeviceStatus.Ready, ["info"], Ip: "192.0.2.5", Mac: "28:6C:07:00:00:01", Vendor: "Xiaomi"));
         registry = DeviceRegistry.Observe(registry, found, now);
         var spec = MiotSpec.Load("careli.fryer.maf10a")!;

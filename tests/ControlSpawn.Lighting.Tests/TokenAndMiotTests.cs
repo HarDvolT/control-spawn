@@ -9,16 +9,16 @@ namespace ControlSpawn.Lighting.Tests;
 public sealed class TokenAndMiotTests
 {
     private const string Secret = "0123456789abcdef0123456789abcdef";
-    public const string TextFixture = "NAME: Room lamp\nID: 470481367\nIP: 192.0.2.11\nTOKEN: " + Secret + "\nMODEL: yeelink.light.color5\n\nNAME: Desk lamp\nID: 470481368\nIP: 192.0.2.12\nTOKEN: " + Secret + "\nMODEL: yeelink.light.color5";
+    public const string TextFixture = "NAME: Room lamp\nID: 100000002\nIP: 192.0.2.11\nTOKEN: " + Secret + "\nMODEL: yeelink.light.color5\n\nNAME: Desk lamp\nID: 100000003\nIP: 192.0.2.12\nTOKEN: " + Secret + "\nMODEL: yeelink.light.color5";
     [Fact]
     public void TextJsonAndCsvProduceBothDecimalLampIdentitiesWithNoSerializedSecret()
     {
         var text = TokenExtractorParser.Parse(TextFixture);
-        var json = TokenExtractorParser.Parse("{\"devices\":[{\"name\":\"Room lamp\",\"did\":470481367,\"localip\":\"192.0.2.11\",\"token\":\"" + Secret + "\",\"model\":\"yeelink.light.color5\"},{\"name\":\"Desk lamp\",\"id\":\"470481368\",\"ip\":\"192.0.2.12\",\"token\":\"" + Secret + "\",\"model\":\"yeelink.light.color5\"}]}");
-        var csv = TokenExtractorParser.Parse("NAME,ID,IP,TOKEN,MODEL\n\"Room, lamp\",470481367,192.0.2.11," + Secret + ",yeelink.light.color5\nDesk lamp,470481368,192.0.2.12," + Secret + ",yeelink.light.color5\n");
+        var json = TokenExtractorParser.Parse("{\"devices\":[{\"name\":\"Room lamp\",\"did\":100000002,\"localip\":\"192.0.2.11\",\"token\":\"" + Secret + "\",\"model\":\"yeelink.light.color5\"},{\"name\":\"Desk lamp\",\"id\":\"100000003\",\"ip\":\"192.0.2.12\",\"token\":\"" + Secret + "\",\"model\":\"yeelink.light.color5\"}]}");
+        var csv = TokenExtractorParser.Parse("NAME,ID,IP,TOKEN,MODEL\n\"Room, lamp\",100000002,192.0.2.11," + Secret + ",yeelink.light.color5\nDesk lamp,100000003,192.0.2.12," + Secret + ",yeelink.light.color5\n");
         foreach (var list in new[] { text, json, csv })
         {
-            Assert.Equal(new uint[] { 470481367, 470481368 }, list.Select(d => d.DeviceId));
+            Assert.Equal(new uint[] { 100000002, 100000003 }, list.Select(d => d.DeviceId));
             Assert.All(list, d => { Assert.Equal(Secret, d.Token); Assert.Equal("yeelink.light.color5", d.Model); Assert.DoesNotContain(Secret, d.ToString()); });
             Assert.DoesNotContain(Secret, JsonSerializer.Serialize(list, PipeContract.Json));
         }

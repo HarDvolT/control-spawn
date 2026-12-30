@@ -27,8 +27,8 @@ public sealed class AddDeviceTests
     public void SigningInOnceAddsTheFryerAndLeavesWhatIsAddedOrUnsupported() => Sta(() =>
     {
         var client = new MockControlSpawnClient();
-        var account = new Account(Device(685455924, "Air Fryer", "careli.fryer.maf10a"), Device(470875761, "Room lamp", "yeelink.light.color5"), Device(9, "Plug", "chuangmi.plug.m3"));
-        var known = new[] { new DeviceState("lamp:470875761", DeviceKind.Lamp, "Room lamp", "miio", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DeviceStatus.Ready, [], DeviceId: 470875761, Configured: true) };
+        var account = new Account(Device(100000005, "Air Fryer", "careli.fryer.maf10a"), Device(100000004, "Room lamp", "yeelink.light.color5"), Device(9, "Plug", "chuangmi.plug.m3"));
+        var known = new[] { new DeviceState("lamp:100000004", DeviceKind.Lamp, "Room lamp", "miio", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DeviceStatus.Ready, [], DeviceId: 100000004, Configured: true) };
         var panel = new AddDevicePanel { Client = client, Provider = account, KnownDevices = () => known };
         PageKey? opened = null; panel.OpenPageRequested += (_, key) => opened = key;
         panel.Open();
@@ -41,7 +41,7 @@ public sealed class AddDeviceTests
         Assert.False(Find<CheckBox>(panel, "Room lamp").IsChecked);   // added already
         Assert.False(Find<CheckBox>(panel, "Plug").IsEnabled);         // nothing to control on it yet
         Click(All(panel).OfType<Button>().Single(b => b.Content as string == "Add 1 device"));
-        Pump(() => client.CurrentState.Devices?.Any(d => d.DeviceId == 685455924 && d.Kind == DeviceKind.Appliance) == true);
+        Pump(() => client.CurrentState.Devices?.Any(d => d.DeviceId == 100000005 && d.Kind == DeviceKind.Appliance) == true);
         Click(Find<Button>(panel, "Open Air fryer"));
         Assert.Equal(PageKey.Appliances, opened);
         Assert.Equal(Visibility.Collapsed, panel.Visibility);

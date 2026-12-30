@@ -26,8 +26,8 @@ public sealed class MultiLampTests
         await using var client = new MockControlSpawnClient();
         var dashboard = new DashboardViewModel(client); dashboard.Apply(client.CurrentState);
         Assert.Equal(2, dashboard.LampRows.Count); Assert.Equal("Desk lamp", dashboard.LampRows[1].Name);
-        await client.SendAsync(Commands.RemoveLamp, new { lamp = "lamp:470875761" });
-        Assert.Equal("lamp:470124183", client.CurrentState.Lamp!.Id);
+        await client.SendAsync(Commands.RemoveLamp, new { lamp = "lamp:100000004" });
+        Assert.Equal("lamp:100000001", client.CurrentState.Lamp!.Id);
         await client.SetLampAsync(false, 30, "own", "#112233");
         Assert.False(client.CurrentState.Lamp!.On); Assert.Equal(30, client.CurrentState.Lamp.Brightness);
     }
@@ -48,10 +48,10 @@ public sealed class MultiLampTests
     public async Task DecimalAndHexProvisioningUpdateExistingLampWithoutDuplicates()
     {
         await using var client = new MockControlSpawnClient();
-        Assert.True((await client.SendAsync(Commands.SetLampToken, new { deviceId = "0x1c058697", name = "Desk", token = new string('a', 32) })).Ok);
+        Assert.True((await client.SendAsync(Commands.SetLampToken, new { deviceId = "0x05f5e101", name = "Desk", token = new string('a', 32) })).Ok);
         Assert.Equal(2, client.CurrentState.Lamps!.Count);
         Assert.Equal("Desk", client.CurrentState.Lamps[1].Name);
-        Assert.True((await client.SendAsync(Commands.SetLampToken, new { deviceId = "470124183", name = "Desk two", token = new string('b', 32) })).Ok);
+        Assert.True((await client.SendAsync(Commands.SetLampToken, new { deviceId = "100000001", name = "Desk two", token = new string('b', 32) })).Ok);
         Assert.Equal(2, client.CurrentState.Lamps!.Count);
         Assert.Equal("Desk two", client.CurrentState.Lamps[1].Name);
     }

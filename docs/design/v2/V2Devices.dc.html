@@ -74,7 +74,7 @@ a{color:#FF4D1A}a:hover{color:#FF7A50}
     <sc-if value="{{hasNew}}" hint-placeholder-val="{{true}}">
       <section class="card new" aria-label="New device found" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 16px 20px; border-radius: 20px; background: linear-gradient(90deg, rgba(255,77,26,.14), rgba(255,77,26,.03)); border: 1px solid rgba(255,77,26,.45);">
         <span style="width: 52px; height: 52px; border-radius: 16px; background: #1E2026; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 20px rgba(255,77,26,.35);"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#FF7A50" stroke-width="1.8" aria-hidden="true"><rect x="5" y="6" width="14" height="14" rx="3"></rect><path d="M8 3h8M9 10h6M12 13v4"></path></svg></span>
-        <div style="flex: 1 1 280px;"><p style="margin: 0; font-size: 15px; font-weight: 600;">New device found: Air fryer</p><p style="margin: 2px 0 0; font-size: 13px; color: #C9CBD1;">Careli MAF10A on your Wi-Fi (192.168.0.246). Add its token once to control timer and temperature.</p></div>
+        <div style="flex: 1 1 280px;"><p style="margin: 0; font-size: 15px; font-weight: 600;">New device found: Air fryer</p><p style="margin: 2px 0 0; font-size: 13px; color: #C9CBD1;">Careli MAF10A on your Wi-Fi (192.0.2.2). Add its token once to control timer and temperature.</p></div>
         <button class="btn" type="button" onClick="{{setUp}}" style="min-height: 42px; padding: 0 18px; border-radius: 999px; border: 0; background: #FF4D1A; color: #07080A; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;">Set up</button>
         <button class="btn" type="button" onClick="{{dismiss}}" style="min-height: 42px; padding: 0 16px; border-radius: 999px; background: transparent; border: 1px solid rgba(255,255,255,.12); color: #C9CBD1; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;">Not now</button>
       </section>
@@ -141,13 +141,13 @@ class Component extends DCLogic {
       dev('AIO pump', 'Fixed at 100%', 'pump', '#3DDC84', '2,812 rpm', null)
     ];
     const home = [
-      dev('Desk lamp', 'Yeelight colour bulb · 192.168.0.8', 'lamp', '#FF8A3D', 'On · 70%', '#FF8A3D'),
-      dev('Bedside lamp', 'Yeelight colour bulb · 192.168.0.175', 'lamp', '#36D6FF', 'On · 45%', '#36D6FF')
+      dev('Desk lamp', 'Yeelight colour bulb · 192.0.2.4', 'lamp', '#FF8A3D', 'On · 70%', '#FF8A3D'),
+      dev('Bedside lamp', 'Yeelight colour bulb · 192.0.2.1', 'lamp', '#36D6FF', 'On · 45%', '#36D6FF')
     ];
-    if (s.fryer === 'ready') home.push(dev('Air fryer', 'Careli MAF10A · 192.168.0.246', 'fryer', '#F5A524', 'Idle', null));
+    if (s.fryer === 'ready') home.push(dev('Air fryer', 'Careli MAF10A · 192.0.2.2', 'fryer', '#F5A524', 'Idle', null));
     const network = [
       dev('5G router', 'ZLT X17M · Ooredoo', 'router', '#F5A524', 'Fair · 47', null, 'Online', '#F5A524'),
-      dev('This PC', 'HARD-Pc · 192.168.0.59', 'net', '#36D6FF', '86 Mb/s ↓', null)
+      dev('This PC', 'HARD-Pc · 192.0.2.11', 'net', '#36D6FF', '86 Mb/s ↓', null)
     ];
     const ICONS = { Dashboard: 'M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z', Monitor: 'M3 12h4l3-8 4 16 3-8h4', Devices: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', Lighting: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z', Lamps: 'M8 21h8M12 17v4M6 3h12l-3 8H9zM9 11a3 3 0 0 0 6 0', Fans: 'M12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 10c0-4 1-7 4-7s3 4-2 7M14 12c4 0 7 1 7 4s-4 3-7-2M12 14c0 4-1 7-4 7s-3-4 2-7M10 12c-4 0-7-1-7-4s4-3 7 2', Scenes: 'M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z', 'Air fryer': 'M5 6h14v14H5zM8 3h8M9 10h6M12 13v4', Modem: 'M5 20v-4M10 20v-8M15 20v-12M20 20V4' };
     const nav = [

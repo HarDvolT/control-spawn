@@ -299,34 +299,34 @@ public class EvidenceTests
 public class DeviceTests
 {
     private const string Arp = """
-        Interface: 192.168.0.59 --- 0x9
+        Interface: 192.0.2.11 --- 0x9
           Internet Address      Physical Address      Type
-          192.168.0.1           fc-3f-fc-e1-d6-06     dynamic
-          192.168.0.250         f6-eb-6f-11-22-33     dynamic
-          192.168.0.40          a4-83-e7-00-00-01     dynamic
-          192.168.0.255         ff-ff-ff-ff-ff-ff     static
+          192.0.2.254           fc-3f-fc-00-00-01     dynamic
+          192.0.2.10            02-00-00-00-00-01     dynamic
+          192.0.2.12            a4-83-e7-00-00-01     dynamic
+          192.0.2.255           ff-ff-ff-ff-ff-ff     static
           224.0.0.22            01-00-5e-00-00-16     static
 
-        Interface: 172.20.0.1 --- 0x12
-          172.20.0.5            00-15-5d-00-00-01     dynamic
+        Interface: 198.51.100.1 --- 0x12
+          198.51.100.5          00-15-5d-00-00-01     dynamic
         """;
 
     [Fact]
     public void ParseArp()
     {
-        var found = Devices.ParseArp(Arp, Devices.LocalSubnet());
+        var found = Devices.ParseArp(Arp, Devices.LocalSubnet("192.0.2.254"));
         Assert.Equal(
-            new[] { "192.168.0.1", "192.168.0.250", "192.168.0.40" },
+            new[] { "192.0.2.254", "192.0.2.10", "192.0.2.12" },
             found.Select(device => device.Ip));
-        Assert.Equal("FC:3F:FC:E1:D6:06", found[0].Mac);
+        Assert.Equal("FC:3F:FC:00:00:01", found[0].Mac);
     }
 
     [Fact]
     public void VendorAndPrivateMac()
     {
         Assert.Equal("Apple", Devices.Vendor("A4:83:E7:00:00:01"));
-        Assert.True(Devices.IsPrivateMac("F6:EB:6F:11:22:33"));
-        Assert.Contains("Private address", Devices.Vendor("F6:EB:6F:11:22:33"));
+        Assert.True(Devices.IsPrivateMac("02:00:00:00:00:01"));
+        Assert.Contains("Private address", Devices.Vendor("02:00:00:00:00:01"));
         Assert.Equal("", Devices.Vendor("00:00:01:00:00:00"));
     }
 
@@ -334,14 +334,14 @@ public class DeviceTests
     public void TrackerLabelsAndNew()
     {
         var store = new Dictionary<string, DeviceInfo>();
-        var tracker = new DeviceTracker(store, ownIp: "192.168.0.59") { Started = 0 };
+        var tracker = new DeviceTracker(store, routerIp: "192.0.2.254", ownIp: "192.0.2.11") { Started = 0 };
         tracker.Refresh(now: 100, arpText: Arp);
         Assert.Equal(3, store.Count);
 
-        var (routerMac, router) = store.First(pair => pair.Value.Ip == "192.168.0.1");
+        var (routerMac, router) = store.First(pair => pair.Value.Ip == "192.0.2.254");
         Assert.Equal("Router", tracker.Label(routerMac, router));
 
-        var apple = store.Values.First(device => device.Ip == "192.168.0.40");
+        var apple = store.Values.First(device => device.Ip == "192.0.2.12");
         Assert.True(tracker.IsNew(apple, now: 200));
         Assert.False(tracker.IsNew(apple, now: 100 + Devices.NewSeconds + 1));
 
@@ -354,29 +354,29 @@ public class DeviceTests
     public void MergeRouterList()
     {
         var store = new Dictionary<string, DeviceInfo>();
-        var tracker = new DeviceTracker(store, ownIp: "192.168.0.59");
+        var tracker = new DeviceTracker(store, routerIp: "192.0.2.254", ownIp: "192.0.2.11");
         var resp = D.Map(
             ("dhcp_list_info", new List<object?>
             {
-                D.Map(("hostname", "Galaxy-S21"), ("ip", "192.168.0.250"), ("mac", "f6:eb:6f:11:22:33"), ("interface", "wlan")),
-                D.Map(("hostname", "*"), ("ip", "192.168.0.59"), ("mac", "a4-4c-c8-11-22-33"), ("interface", "eth")),
+                D.Map(("hostname", "Galaxy-S21"), ("ip", "192.0.2.10"), ("mac", "02:00:00:00:00:01"), ("interface", "wlan")),
+                D.Map(("hostname", "*"), ("ip", "192.0.2.11"), ("mac", "a4-4c-c8-00-00-02"), ("interface", "eth")),
                 D.Map(("hostname", "bad")),
             }),
             ("wlan5g_wifi_info", new List<object?>
             {
-                D.Map(("ip", "192.168.0.250"), ("rssi", "-54")),
+                D.Map(("ip", "192.0.2.10"), ("rssi", "-54")),
             }));
 
         Assert.Equal(2, Devices.MergeRouterList(tracker, resp, now: 50));
 
-        var phone = store["F6:EB:6F:11:22:33"];
+        var phone = store["02:00:00:00:00:01"];
         Assert.Equal("Galaxy-S21", phone.Name);
         Assert.Equal("Wi-Fi 5 GHz (-54 dBm)", phone.Link);
 
-        var pc = store["A4:4C:C8:11:22:33"];
+        var pc = store["A4:4C:C8:00:00:02"];
         Assert.Equal("", pc.Name);
         Assert.Equal("Cable", pc.Link);
-        Assert.Equal("This PC", tracker.Label("A4:4C:C8:11:22:33", pc));
+        Assert.Equal("This PC", tracker.Label("A4:4C:C8:00:00:02", pc));
     }
 
     [Fact]

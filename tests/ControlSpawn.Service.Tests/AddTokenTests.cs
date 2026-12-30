@@ -19,7 +19,7 @@ public sealed class AddTokenTests
         }
     }
     private const string Token = "0123456789abcdef0123456789abcdef";
-    private static readonly DeviceState Fryer = new("lamp:685455924", DeviceKind.Lamp, "Air Fryer", "miio", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DeviceStatus.NeedsToken, [], DeviceId: 685455924, Ip: "192.0.2.83", Dismissed: true);
+    private static readonly DeviceState Fryer = new("lamp:100000005", DeviceKind.Lamp, "Air Fryer", "miio", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DeviceStatus.NeedsToken, [], DeviceId: 100000005, Ip: "192.0.2.3", Dismissed: true);
     private static (CommandProcessor Processor, Dictionary<uint, byte[]> Saved) Make(Func<string, (uint, string)> identify)
     {
         var store = new MemorySettingsStore(); store.Save(new() { Devices = [Fryer] });
@@ -32,13 +32,13 @@ public sealed class AddTokenTests
     [Fact]
     public async Task APastedTokenIsCheckedOnTheDeviceAndAddsTheFryer()
     {
-        var (processor, saved) = Make(ip => (685455924, "careli.fryer.maf10a"));
+        var (processor, saved) = Make(ip => (100000005, "careli.fryer.maf10a"));
         var reply = await processor.HandleAsync(Command(new { token = "01234567 89abcdef-0123456789abcdef", id = Fryer.Id }));
         Assert.True(reply.Ok, reply.Error);
         var fryer = processor.Settings.Devices.Single(d => d.Id == Fryer.Id);
         Assert.Equal((DeviceKind.Appliance, DeviceStatus.Ready, true, false, "careli.fryer.maf10a"), (fryer.Kind, fryer.Status, fryer.Configured, fryer.Dismissed, fryer.Model));
         Assert.Equal("Air Fryer", fryer.Name);
-        Assert.Equal(Convert.FromHexString(Token), saved[685455924]);
+        Assert.Equal(Convert.FromHexString(Token), saved[100000005]);
     }
 
     [Theory]
@@ -56,7 +56,7 @@ public sealed class AddTokenTests
     {
         var (processor, saved) = Make(ip => throw new TokenProblem($"The device at {ip} answered but didn't accept this token."));
         var reply = await processor.HandleAsync(Command(new { token = Token, id = Fryer.Id }));
-        Assert.Equal("The device at 192.0.2.83 answered but didn't accept this token.", reply.Error);
+        Assert.Equal("The device at 192.0.2.3 answered but didn't accept this token.", reply.Error);
         Assert.Empty(saved); Assert.False(processor.Settings.Devices.Single().Configured);
         Assert.DoesNotContain(Token, reply.Error);
     }
@@ -64,9 +64,9 @@ public sealed class AddTokenTests
     [Fact]
     public async Task ADeviceTypedInByIpIsAddedUnderTheIdItReports()
     {
-        var (processor, _) = Make(ip => ip == "192.0.2.50" ? (470124183u, "yeelink.light.color5") : throw new TokenProblem("Nothing answered."));
+        var (processor, _) = Make(ip => ip == "192.0.2.50" ? (100000001u, "yeelink.light.color5") : throw new TokenProblem("Nothing answered."));
         Assert.True((await processor.HandleAsync(Command(new { token = Token, ip = "192.0.2.50" }))).Ok);
-        Assert.Contains(processor.Settings.ConfiguredLamps, l => l.DeviceId == 470124183 && l.Name == "Yeelight bulb");
+        Assert.Contains(processor.Settings.ConfiguredLamps, l => l.DeviceId == 100000001 && l.Name == "Yeelight bulb");
         Assert.False((await processor.HandleAsync(Command(new { token = Token, ip = "not an ip" }))).Ok);
     }
 }

@@ -15,7 +15,7 @@ public sealed class MultiLampTests
         public StateMessage GetState(ServiceSettings settings) => StateAssembler.Assemble(new(DateTimeOffset.UnixEpoch, []), settings, [], [], null, null, new(true, false, [], false));
         public Task ApplyAsync(ServiceSettings settings, CancellationToken token) => Task.CompletedTask;
         public Task<SpeedTestResult?> StartSpeedTestAsync(CancellationToken token) => Task.FromResult<SpeedTestResult?>(null);
-        public Task<IReadOnlyList<MiioDevice>> DiscoverLampsAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<MiioDevice>>([new("192.0.2.175", 0x1c10fe71, 1), new("192.0.2.246", 0x1c058697, 2)]);
+        public Task<IReadOnlyList<MiioDevice>> DiscoverLampsAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<MiioDevice>>([new("192.0.2.1", 0x05f5e104, 1), new("192.0.2.2", 0x05f5e101, 2)]);
     }
     private static Request Command(string command, object args) => new(1, command, JsonSerializer.SerializeToElement(args, PipeContract.Json));
     [Fact]
@@ -24,18 +24,18 @@ public sealed class MultiLampTests
         var runtime = new Runtime(); var store = new MemorySettingsStore(); var saved = new Dictionary<uint, byte[]>();
         var processor = new CommandProcessor(store, runtime, saveDeviceToken: (id, bytes) => saved[id] = bytes.ToArray(), removeDeviceToken: id => saved.Remove(id));
         const string token = "0123456789abcdef0123456789abcdef";
-        Assert.True((await processor.HandleAsync(Command(Commands.SetLampToken, new { deviceId = "0x1c10fe71", name = "Room", token }))).Ok);
-        Assert.True((await processor.HandleAsync(Command(Commands.SetLampToken, new { deviceId = "470124183", name = "Desk", token }))).Ok);
+        Assert.True((await processor.HandleAsync(Command(Commands.SetLampToken, new { deviceId = "0x05f5e104", name = "Room", token }))).Ok);
+        Assert.True((await processor.HandleAsync(Command(Commands.SetLampToken, new { deviceId = "100000001", name = "Desk", token }))).Ok);
         Assert.Equal(2, store.Load().Lamps!.Count); Assert.Equal(2, saved.Count);
         var discovery = await processor.HandleAsync(new(2, Commands.DiscoverLamps));
         Assert.All(discovery.Data!.Value.EnumerateArray(), d => Assert.True(d.GetProperty("alreadyConfigured").GetBoolean()));
-        Assert.True((await processor.HandleAsync(Command(Commands.SetLamp, new { lamp = "lamp:470124183", on = false, brightness = 35, follow = "map", color = "#112233", name = "Desk renamed" }))).Ok);
+        Assert.True((await processor.HandleAsync(Command(Commands.SetLamp, new { lamp = "lamp:100000001", on = false, brightness = 35, follow = "map", color = "#112233", name = "Desk renamed" }))).Ok);
         Assert.True(processor.Settings.Lamps![0].On); Assert.False(processor.Settings.Lamps[1].On);
         Assert.Equal("Desk renamed", processor.Settings.Lamps[1].Name);
         Assert.True((await processor.HandleAsync(Command(Commands.SetLamp, new { on = false, brightness = 20, follow = "own", color = "#223344" }))).Ok);
         Assert.False(processor.Settings.Lamp.On);
         Assert.DoesNotContain(token, JsonSerializer.Serialize(new { settings = processor.Settings, discovery }, PipeContract.Json));
-        Assert.True((await processor.HandleAsync(Command(Commands.RemoveLamp, new { lamp = "lamp:470124183" }))).Ok);
+        Assert.True((await processor.HandleAsync(Command(Commands.RemoveLamp, new { lamp = "lamp:100000001" }))).Ok);
         Assert.Single(processor.Settings.Lamps!); Assert.Single(saved);
     }
     [Theory]
@@ -70,13 +70,13 @@ public sealed class MultiLampTests
         try
         {
             secrets.Save(Enumerable.Repeat((byte)8, 16).ToArray());
-            var store = new MemorySettingsStore(); store.Save(new() { Lamp = new(Host: "192.0.2.8", Brightness: 35, Color: "#112233") });
+            var store = new MemorySettingsStore(); store.Save(new() { Lamp = new(Host: "192.0.2.4", Brightness: 35, Color: "#112233") });
             var runtime = new Runtime(); var processor = new CommandProcessor(store, runtime, lampTokens: secrets);
             Assert.Null(processor.Settings.Lamps); Assert.Equal("unresolved", processor.Settings.ConfiguredLamps[0].Id);
-            await runtime.Resolved!("unresolved", new("192.0.2.8", 42, 2));
+            await runtime.Resolved!("unresolved", new("192.0.2.4", 42, 2));
             var migrated = Assert.Single(processor.Settings.Lamps!);
             Assert.Equal("lamp:42", migrated.Id); Assert.Equal(35, migrated.Brightness); Assert.Equal("#112233", migrated.Color);
-            Assert.Equal("192.0.2.8", migrated.LastHost); Assert.All(secrets.Load(42)!, b => Assert.Equal(8, b)); Assert.Null(secrets.Load());
+            Assert.Equal("192.0.2.4", migrated.LastHost); Assert.All(secrets.Load(42)!, b => Assert.Equal(8, b)); Assert.Null(secrets.Load());
         }
         finally { foreach (var file in new[] { path, path + ".42" }) if (File.Exists(file)) File.Delete(file); }
     }
@@ -88,9 +88,9 @@ public sealed class MultiLampTests
         try
         {
             secrets.Save(new byte[16]); secrets.Save(42, Enumerable.Repeat((byte)9, 16).ToArray());
-            var store = new MemorySettingsStore(); store.Save(new() { Lamps = [new(Host: "192.0.2.8"), new(Id: "lamp:42", DeviceId: 42, Name: "Room")] });
+            var store = new MemorySettingsStore(); store.Save(new() { Lamps = [new(Host: "192.0.2.4"), new(Id: "lamp:42", DeviceId: 42, Name: "Room")] });
             var runtime = new Runtime(); var processor = new CommandProcessor(store, runtime, lampTokens: secrets);
-            await runtime.Resolved!("unresolved", new("192.0.2.8", 42, 1));
+            await runtime.Resolved!("unresolved", new("192.0.2.4", 42, 1));
             Assert.Equal("Room", Assert.Single(processor.Settings.Lamps!).Name);
             Assert.All(secrets.Load(42)!, b => Assert.Equal(9, b)); Assert.Null(secrets.Load());
         }
@@ -121,12 +121,12 @@ public sealed class MultiLampTests
     [Fact]
     public async Task UnresolvedLegacyHostSurvivesAddingAnotherDeviceAndNumericIdsRoundTrip()
     {
-        var store = new MemorySettingsStore(); store.Save(new() { Lamp = new(Host: "192.0.2.8", Brightness: 37) });
+        var store = new MemorySettingsStore(); store.Save(new() { Lamp = new(Host: "192.0.2.4", Brightness: 37) });
         var processor = new CommandProcessor(store, new Runtime(), saveDeviceToken: (_, _) => { });
-        Assert.True((await processor.HandleAsync(Command(Commands.SetLampToken, new { deviceId = 470124183u, name = "Desk", token = new string('a', 32) }))).Ok);
+        Assert.True((await processor.HandleAsync(Command(Commands.SetLampToken, new { deviceId = 100000001u, name = "Desk", token = new string('a', 32) }))).Ok);
         Assert.Equal(2, processor.Settings.Lamps!.Count); Assert.Equal("unresolved", processor.Settings.Lamps[0].Id);
         var restored = JsonSerializer.Deserialize<ServiceSettings>(JsonSerializer.Serialize(processor.Settings, PipeContract.Json), PipeContract.Json)!;
-        restored.Validate(); Assert.Equal(37, restored.Lamps![0].Brightness); Assert.Equal(470124183u, restored.Lamps[1].DeviceId);
+        restored.Validate(); Assert.Equal(37, restored.Lamps![0].Brightness); Assert.Equal(100000001u, restored.Lamps[1].DeviceId);
     }
     [Fact]
     public async Task MapPointsAndScenesPreserveIndependentIdentityAndRemovalPromotesNextLamp()

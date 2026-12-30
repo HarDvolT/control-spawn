@@ -101,7 +101,7 @@ public sealed class LedCommandTests
         yield return [Commands.ResizeZone, new { device = "fixture", zone = 2, size = 30 }];
         yield return [Commands.ClearLedColors, new { device = "missing" }];
         yield return [Commands.SetLampToken, new { host = "invalid/host", token = new string('A', 32) }];
-        yield return [Commands.SetLampToken, new { host = "192.168.0.2", token = "secret" }];
+        yield return [Commands.SetLampToken, new { host = "192.0.2.2", token = "secret" }];
         yield return [Commands.SetRouterPassword, new { password = "" }];
         yield return [Commands.SetServiceOptions, new { openRgbPath = "relative.exe", launchOpenRgb = true, routerEnabled = true, routerHost = "192.168.0.1" }];
         yield return [Commands.SetServiceOptions, new { openRgbPath = "", launchOpenRgb = false, routerEnabled = true, routerHost = "https://router/" }];
@@ -123,7 +123,7 @@ public sealed class LedCommandTests
         using var log = new StringWriter(); using var listener = new TextWriterTraceListener(log); Trace.Listeners.Add(listener);
         try
         {
-            var lampResponse = await processor.HandleAsync(Command(Commands.SetLampToken, new { host = "192.168.0.2", token }));
+            var lampResponse = await processor.HandleAsync(Command(Commands.SetLampToken, new { host = "192.0.2.2", token }));
             var routerResponse = await processor.HandleAsync(Command(Commands.SetRouterPassword, new { password }));
             Assert.True(lampResponse.Ok); Assert.True(routerResponse.Ok);
             Assert.Equal(Convert.FromHexString(token), savedToken); Assert.Equal(password, savedPassword); Assert.Equal(2, runtime.CredentialChanges);
@@ -132,7 +132,7 @@ public sealed class LedCommandTests
             Assert.DoesNotContain(token, json); Assert.DoesNotContain(password, json);
             Assert.DoesNotContain(token, log.ToString()); Assert.DoesNotContain(password, log.ToString());
             var failing = new CommandProcessor(store, runtime, _ => throw new ArgumentException(token), _ => throw new InvalidOperationException(password));
-            Assert.DoesNotContain(token, JsonSerializer.Serialize(await failing.HandleAsync(Command(Commands.SetLampToken, new { host = "192.168.0.2", token }))));
+            Assert.DoesNotContain(token, JsonSerializer.Serialize(await failing.HandleAsync(Command(Commands.SetLampToken, new { host = "192.0.2.2", token }))));
             Assert.DoesNotContain(password, JsonSerializer.Serialize(await failing.HandleAsync(Command(Commands.SetRouterPassword, new { password }))));
         }
         finally { Trace.Listeners.Remove(listener); }
