@@ -34,11 +34,26 @@ impl Rgb {
     }
 }
 
+/// The lights of the picture, in the order of its layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Light {
+    CaseFans,
+    Radiator,
+    Pump,
+    Memory,
+    Card,
+    Board,
+}
+
+pub const LIGHTS: usize = 6;
+/// One colour for each [`Light`].
+pub type Colours = [Rgb; LIGHTS];
+
 pub struct Scene {
     pub width: u32,
     pub height: u32,
     base: Vec<u8>,
-    layers: [Vec<u8>; 3],
+    layers: [Vec<u8>; LIGHTS],
 }
 
 /// RGBA, ready for the window.
@@ -65,15 +80,17 @@ impl Scene {
             }
         };
         let layers = [
-            layer(include_bytes!("../assets/night-front.jpg"))?,
-            layer(include_bytes!("../assets/night-top.jpg"))?,
+            layer(include_bytes!("../assets/night-case.jpg"))?,
+            layer(include_bytes!("../assets/night-rad.jpg"))?,
+            layer(include_bytes!("../assets/night-pump.jpg"))?,
+            layer(include_bytes!("../assets/night-ram.jpg"))?,
+            layer(include_bytes!("../assets/night-gpu.jpg"))?,
             layer(include_bytes!("../assets/night-board.jpg"))?,
         ];
         Ok(Self { width, height, base: base.into_raw(), layers })
     }
 
-    /// The colours of the front fans, the top fans and the parts on the board.
-    pub fn draw(&self, colours: [Rgb; 3]) -> Picture {
+    pub fn draw(&self, colours: Colours) -> Picture {
         // How much darkness each light leaves, for every brightness of the layer: 256 is all of it.
         let left = colours.map(|c| {
             c.channels().map(|c| std::array::from_fn::<u32, 256, _>(|l| 256 - (l as u32 * u32::from(c) * 256 + 32_512) / 65_025))
@@ -88,12 +105,12 @@ impl Scene {
                 scope.spawn(move || {
                     for (i, out) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         let i = part * rows * width + i;
-                        let lights = [self.layers[0][i], self.layers[1][i], self.layers[2][i]].map(usize::from);
+                        let lights = std::array::from_fn::<_, LIGHTS, _>(|light| usize::from(self.layers[light][i]));
                         let step = DITHER[(i / width) % 4][(i % width) % 4];
                         for channel in 0..3 {
-                            // 16 more bits, so three roundings don't add up.
+                            // 8 more bits, so the roundings don't add up.
                             let mut dark = (255 - u32::from(self.base[i * 3 + channel])) << 8;
-                            for light in 0..3 {
+                            for light in 0..LIGHTS {
                                 dark = (dark * left[light][channel][lights[light]]) >> 8;
                             }
                             out[channel] = (((255 << 8) + step).saturating_sub(dark) >> 8).min(255) as u8;
@@ -170,14 +187,16 @@ mod tests {
     use super::*;
 
     fn small() -> Scene {
-        let layers = [vec![0, 255, 128, 0], vec![0, 0, 128, 0], vec![0; 4]];
+        let mut layers = [const { Vec::new() }; LIGHTS].map(|_: Vec<u8>| vec![0; 4]);
+        layers[0] = vec![0, 255, 128, 0];
+        layers[1] = vec![0, 0, 128, 0];
         Scene { width: 4, height: 1, base: vec![0, 0, 0, 0, 0, 0, 100, 100, 100, 255, 255, 255], layers }
     }
 
     #[test]
     fn mixes_as_the_mockups_do() {
         let (a, b) = (Rgb(255, 90, 31), Rgb(255, 138, 43));
-        let picture = small().draw([a, b, Rgb::DARK]);
+        let picture = small().draw([a, b, Rgb::DARK, Rgb::DARK, Rgb::DARK, Rgb::DARK]);
         let screen = |base: f64, lights: &[(f64, u8)]| {
             255.0 * (1.0 - lights.iter().fold(1.0 - base / 255.0, |d, (l, c)| d * (1.0 - l / 255.0 * f64::from(*c) / 255.0)))
         };
@@ -198,7 +217,7 @@ mod tests {
     #[test]
     fn lights_off_leaves_the_photo() {
         let scene = Scene::night().unwrap();
-        let dark = scene.draw([Rgb::DARK; 3]);
+        let dark = scene.draw([Rgb::DARK; LIGHTS]);
         let worst = dark
             .pixels
             .as_chunks::<4>()

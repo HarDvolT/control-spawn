@@ -1,5 +1,6 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, and `--check` says in words if today's service answers.
+//! saves what the window shows and stops, `--scene`, `--page` and `--size` choose what that is, and `--check` says in
+//! words if today's service answers.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
@@ -7,7 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use cs_app::demo;
-use cs_app::scene::{Picture, Rgb, Scene};
+use cs_app::scene::{Colours, LIGHTS, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
 use cs_app::view::{self, Home, Icon, Mood};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
@@ -31,7 +32,13 @@ fn main() -> ExitCode {
     let done = if has("--check") {
         check()
     } else {
-        open(has("--pretend"), after("--picture"), after("--size"), after("--page").and_then(|p| p.parse().ok()).unwrap_or(0))
+        open(
+            has("--pretend"),
+            after("--picture"),
+            after("--size"),
+            after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
+            after("--scene"),
+        )
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -60,7 +67,7 @@ fn check() -> Result<(), Failed> {
     Ok(())
 }
 
-fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32) -> Result<(), Failed> {
+fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32, scene: Option<String>) -> Result<(), Failed> {
     let window = MainWindow::new()?;
     window.set_page(page);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
@@ -86,6 +93,9 @@ fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32)
     });
     if pretend {
         start_pretending(&window, show.clone());
+        if let Some(chosen) = scene.and_then(|name| demo::SCENES.iter().position(|s| *s == name)) {
+            window.invoke_choose_scene(chosen as i32);
+        }
     } else {
         follow(window.as_weak(), show.clone())?;
     }
@@ -221,15 +231,15 @@ fn colour(c: Rgb) -> slint::Color {
 
 /// Colours the picture on a thread of its own, so the window never waits for it. Nothing is drawn while the colours
 /// stay the same.
-fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<[Rgb; 3]>, Failed> {
-    let (wanted, wishes) = mpsc::channel::<[Rgb; 3]>();
+fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<Colours>, Failed> {
+    let (wanted, wishes) = mpsc::channel::<Colours>();
     std::thread::Builder::new().name("lights".into()).spawn(move || {
         let scene = match Scene::night() {
             Ok(scene) => scene,
             // The pictures are inside the program, and a test opens them.
             Err(error) => return eprintln!("the picture can't be read: {error}"),
         };
-        let (mut now, mut first) = ([Rgb::DARK; 3], true);
+        let (mut now, mut first) = ([Rgb::DARK; LIGHTS], true);
         if !hang(&window, scene.draw(now), false) {
             return;
         }

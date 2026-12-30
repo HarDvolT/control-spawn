@@ -2,6 +2,8 @@
 //!
 //! Everything may be missing. A missing reading stays missing: it is never 0.
 
+use std::collections::HashMap;
+
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -44,6 +46,35 @@ pub struct Lighting {
     pub effect: String,
     pub color: String,
     pub brightness: f64,
+    pub devices: Vec<LightDevice>,
+    /// Parts with their own effect: `device`, `device/zone/N` or `device/leds/first+count`.
+    pub part_looks: Option<HashMap<String, Look>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Look {
+    pub effect: String,
+    pub color: String,
+    pub brightness: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LightDevice {
+    pub id: String,
+    pub kind: String,
+    pub zones: Option<Vec<Zone>>,
+}
+
+/// A header for light strips has a changeable number of LEDs, so its most is over its least.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Zone {
+    pub first_led: u32,
+    pub led_count: u32,
+    pub min_leds: u32,
+    pub max_leds: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
