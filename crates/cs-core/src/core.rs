@@ -286,6 +286,7 @@ impl Core {
         }
         store.save_settings(plugin, &settings).map_err(|why| not_kept("saved", &why))?;
         self.show_form(plugin);
+        self.hub.plugin_tries_again(plugin);
         // Also when only a secret is new, or nothing: to the plugin it means that the user wants it to try again.
         if self.order(plugin, Order::Settings(settings)) {
             Ok(())
@@ -301,6 +302,7 @@ impl Core {
             name: field.name.clone(),
             label: field.label.clone(),
             hint: field.hint.clone(),
+            optional: field.optional,
             filled: match field.kind {
                 FieldKind::Text => Filled::Text(settings.get(&field.name).and_then(Value::as_str).unwrap_or_default().to_owned()),
                 // One that can't be opened has to be typed in again.

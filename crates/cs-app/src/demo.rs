@@ -78,6 +78,7 @@ fn plugins() -> Snapshot {
             battery: None,
             pointer: None,
             network: None,
+            appliance: None,
         })
     };
     let desk = vec![CapabilityKind::Pointer, CapabilityKind::Battery];
@@ -97,14 +98,18 @@ fn plugins() -> Snapshot {
         label: label.into(),
         hint: Some(hint.into()),
         filled,
+        optional: name == "key",
     };
     let form = vec![
         field("address", "Address", "What you type in the browser to open the router's page", Filled::Text("192.0.2.1".into())),
         field("password", "Password", "The one of the router's page, not of the Wi-Fi", Filled::Secret(true)),
     ];
+    let hint = "32 letters and numbers. Each device has its own";
+    let keys = vec![field("key", "Key of a device", hint, Filled::Secret(false))];
     let plugins = [
         running("com.controlspawn.logitech", "Logitech", Vec::new()),
         running("com.controlspawn.yeelight", "Yeelight", Vec::new()),
+        running("com.controlspawn.mihome", "Mi Home", keys),
         running("com.controlspawn.zlt", "ZLT 5G router", form),
     ];
     Snapshot { devices: mouse.into_iter().chain(router).collect(), plugins: plugins.into_iter().flatten().collect() }

@@ -1,8 +1,8 @@
-# Mi Home plugin: the part that talks to the devices
+# Mi Home plugin
 
-A Rust library that talks to Xiaomi / Mi Home devices on the home network, without the internet. It speaks their local protocol, miIO.
+Talks to Xiaomi / Mi Home devices on the home network, without the internet. It speaks their local protocol, miIO.
 
-It is a library, not a running plugin yet. It knows nothing about Control Spawn's own messages or the plugin kit. Those get connected later.
+**Not tested on a real device as a plugin yet.** The automatic tests use a pretend lamp and a pretend fryer.
 
 ## What it can do
 
@@ -32,19 +32,19 @@ One device gets at most 60 packets in any minute, hellos and second tries includ
 | `src/pace.rs` | The limit of 60 a minute |
 | `src/lamp.rs`, `src/fryer.rs` | One bulb, one fryer |
 | `src/search.rs`, `src/models.rs` | Finding devices, and what they are |
-| `src/net.rs` | The sockets. The only file that uses the network or a clock |
+| `src/net.rs` | The sockets. The only file that uses the network |
+| `src/plugin.rs` | All of it as a plugin: the keys, a thread for each device, and the search |
 
-## For whoever connects it to the app
+## Keys
 
-- Give every device its own `Connection` and call `step` in a loop. `net.rs` starts with an example. `step` waits, so use a thread for each device, or drive `Device::next` and `Device::received` from your own async code.
-- After `Offline`, run `net::search` now and then. If the device has a new address, call `move_to` on the connection and `look_now` on the device.
-- The library stores nothing and logs nothing. Tokens, device numbers and addresses are left out of debug output, but an `Info` holds the device's hardware address, so don't log its fields.
-- When a lamp comes back, it is read before anything is changed, but a waiting change follows right after. Noticing "somebody changed this lamp in Mi Home" is core's job, as the plan says.
+Every Mi Home device has a key of its own, 32 letters and numbers (Xiaomi calls it a token). The user pastes one on the Plugins page and doesn't say whose it is. A device stays silent for a wrong key, so the plugin asks all devices that don't work yet and keeps the key for the one that answers. The app keeps the keys, locked with the Windows account.
+
+A device whose key we don't have isn't shown. Fetching the keys from Xiaomi, or from today's app, comes later.
 
 ## Tests
 
 Run these in this folder. They use a pretend device and made-up numbers. No device and no home network is needed.
 
 ```bash
-cargo test --locked
+cargo test --locked -p mihome
 ```

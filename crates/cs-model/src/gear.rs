@@ -1,4 +1,4 @@
-//! `battery@1`, `pointer@1` and `network@1`: what a mouse or a router says about itself. Only readings so far.
+//! `battery@1`, `pointer@1`, `network@1` and `appliance@1`: what a mouse, a router or a fryer says about itself. Only readings so far.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -15,6 +15,8 @@ pub enum BadGear {
     Name,
     #[error("a signal goes from 0 to 100, and its bars from 0 to 5")]
     Signal,
+    #[error("a kitchen thing goes up to 400 degrees and runs for two days at most")]
+    Cooking,
 }
 
 /// Unknown is absent, never 0: a made-up empty battery would send people looking for a cable.
@@ -154,6 +156,71 @@ impl TryFrom<RawNetwork> for Network {
     type Error = BadGear;
     fn try_from(raw: RawNetwork) -> Result<Self, BadGear> {
         Ok(Self { devices: raw.devices, ..Self::new(raw.connected, raw.name, raw.score, raw.bars)? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Idle,
+    /// Starts by itself later.
+    Scheduled,
+    Preheating,
+    Cooking,
+    Paused,
+    Done,
+    /// It says that something is wrong with it.
+    Fault,
+    #[default]
+    Unknown,
+}
+
+/// What a fryer or an oven does. Nothing here starts one: a thing that heats needs a person's own yes, and that comes
+/// with its own message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawAppliance", rename_all = "camelCase")]
+pub struct Appliance {
+    pub phase: Phase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    set_to_celsius: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minutes_left: Option<u16>,
+    /// It waits for somebody to turn the food.
+    pub turn_food: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawAppliance {
+    phase: Phase,
+    #[serde(default)]
+    set_to_celsius: Option<u16>,
+    #[serde(default)]
+    minutes_left: Option<u16>,
+    #[serde(default)]
+    turn_food: bool,
+}
+
+impl Appliance {
+    pub fn new(phase: Phase, set_to_celsius: Option<u16>, minutes_left: Option<u16>) -> Result<Self, BadGear> {
+        if set_to_celsius.is_some_and(|heat| heat > 400) || minutes_left.is_some_and(|left| left > 2 * 24 * 60) {
+            return Err(BadGear::Cooking);
+        }
+        Ok(Self { phase, set_to_celsius, minutes_left, turn_food: false })
+    }
+    /// What it was set to. That isn't how hot it is now.
+    pub fn set_to_celsius(self) -> Option<u16> {
+        self.set_to_celsius
+    }
+    pub fn minutes_left(self) -> Option<u16> {
+        self.minutes_left
+    }
+}
+
+impl TryFrom<RawAppliance> for Appliance {
+    type Error = BadGear;
+    fn try_from(raw: RawAppliance) -> Result<Self, BadGear> {
+        Ok(Self { turn_food: raw.turn_food, ..Self::new(raw.phase, raw.set_to_celsius, raw.minutes_left)? })
     }
 }
 

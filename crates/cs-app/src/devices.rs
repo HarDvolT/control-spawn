@@ -1,7 +1,7 @@
 //! The Devices page: what stands in the room, and what the panel beside it says about each thing.
 
 use cs_ipc::core as wire;
-use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Place};
+use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Phase, Place};
 
 use crate::lighting;
 use crate::room::Thing;
@@ -60,7 +60,15 @@ pub fn all(state: &State) -> Vec<Device> {
 }
 
 pub fn in_the_room(state: &State) -> Vec<Device> {
-    let plugged: Vec<&wire::Device> = state.core.iter().flat_map(|core| &core.devices).filter(|d| is_lamp(d)).collect();
+    let mut plugged: Vec<&wire::Device> = Vec::new();
+    for lamp in state.core.iter().flat_map(|core| &core.devices).filter(|d| is_lamp(d)) {
+        // Yeelight and Mi Home can both know the same bulb. One of them is enough, and best the one that reaches it.
+        match plugged.iter_mut().find(|other| number(other).is_some() && number(other) == number(lamp)) {
+            Some(other) if !is_here(other) && is_here(lamp) => *other = lamp,
+            Some(_) => {}
+            None => plugged.push(lamp),
+        }
+    }
     let mut lamps = Vec::new();
     let mut taken = Vec::new();
     for (i, lamp) in state.lamps.iter().flatten().enumerate() {
@@ -84,7 +92,56 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
         device
     });
     let router = the_router(state);
-    lamps.chain(state.appliances.iter().flatten().map(appliance)).chain(router).collect()
+    lamps.chain(appliances(state)).chain(router).collect()
+}
+
+/// Ours when a plugin reads one of the same name, or when nobody else does.
+fn appliances(state: &State) -> Vec<Device> {
+    let ours = state.core.iter().flat_map(|core| &core.devices).filter(|d| d.capabilities.contains(&CapabilityKind::Appliance));
+    let todays = state.appliances.iter().flatten();
+    let fryer = |name: &str| name.to_lowercase().contains("fryer");
+    let mut shown: Vec<Device> = Vec::new();
+    let mut taken = 0;
+    for device in ours {
+        // Today's app doesn't say which device it means, but nobody has two fryers.
+        let same = todays.clone().any(|a| fryer(&a.name) && fryer(&device.name));
+        if same && !is_here(device) {
+            continue;
+        }
+        taken += usize::from(same);
+        shown.push(plugin_appliance(device));
+    }
+    shown.extend(todays.filter(|a| taken == 0 || !fryer(&a.name)).map(|a| appliance(a, "Through today's app")));
+    shown
+}
+
+fn plugin_appliance(device: &wire::Device) -> Device {
+    let state = device.appliance.unwrap_or_default();
+    let status = match state.phase {
+        Phase::Idle => "Idle",
+        Phase::Scheduled => "Starts later",
+        Phase::Preheating => "Heating up",
+        Phase::Cooking => "Cooking",
+        Phase::Paused => "Paused",
+        Phase::Done => "Done",
+        Phase::Fault => "Something is wrong with it",
+        Phase::Unknown => "Connected",
+    };
+    let warning = if is_here(device) {
+        state.turn_food.then(|| "Turn the food now".into())
+    } else {
+        Some(device.reason.clone().unwrap_or_else(|| "Not responding".into()))
+    };
+    let shown = Appliance {
+        name: device.name.clone(),
+        connected: is_here(device),
+        status: status.into(),
+        temperature: None,
+        target_temperature: state.set_to_celsius().map(f64::from),
+        remaining_minutes: state.minutes_left().map(f64::from),
+        warning,
+    };
+    appliance(&shown, "Through a plugin")
 }
 
 /// Through the plugin when that reads it, or when nobody else does.
@@ -163,8 +220,11 @@ fn is_here(device: &wire::Device) -> bool {
 /// Yeelight's own name for a bulb is Xiaomi's number for it, in hexadecimal. If a bulb ever breaks that, it only shows
 /// up twice.
 fn is_same(device: &wire::Device, lamp: &Lamp) -> bool {
-    let number = device.id.local().strip_prefix("0x").and_then(|hex| u32::from_str_radix(hex, 16).ok());
-    number.is_some() && number == lamp.device_id
+    number(device).is_some_and(|number| Some(number) == lamp.device_id)
+}
+
+fn number(device: &wire::Device) -> Option<u32> {
+    device.id.local().strip_prefix("0x").and_then(|hex| u32::from_str_radix(hex, 16).ok())
 }
 
 /// What the user wants counts before what the lamp says: the lamp needs a second to say it, and a slider shouldn't
@@ -277,7 +337,7 @@ fn gear(device: &wire::Device) -> Device {
     }
 }
 
-fn appliance(appliance: &Appliance) -> Device {
+fn appliance(appliance: &Appliance, source: &'static str) -> Device {
     let left = appliance.remaining_minutes.filter(|left| *left > 0.0);
     let idle = appliance.status.eq_ignore_ascii_case("idle");
     let value = match left {
@@ -305,7 +365,7 @@ fn appliance(appliance: &Appliance) -> Device {
             lines: lines.into_iter().filter_map(|(name, value)| Some((name, value?))).collect(),
             big: left.map(|left| (format!("{left:.0}"), "min left")),
             note: "Readings only. This version never starts anything that heats.",
-            source: "Mi Home",
+            source,
             ..Panel::default()
         },
     }
@@ -463,6 +523,40 @@ mod tests {
         assert_eq!((ours.row.value.as_str(), ours.panel.says.as_str()), ("Needs setup", "Type in its password."));
         state.core = None;
         assert!(router(&state).is_none());
+    }
+
+    #[test]
+    fn a_fryer_and_a_bulb_are_shown_once() {
+        let mut state = demo::state("Gaming");
+        let device = |id: &str, capability: &str, health: &str, more: serde_json::Value| {
+            let mut device = json!({ "id": id, "name": "Careli air fryer", "capabilities": [capability], "health": health });
+            device.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            device
+        };
+        let cooking = json!({ "appliance": { "phase": "cooking", "setToCelsius": 180, "minutesLeft": 7, "turnFood": true } });
+        let mut core = |fryer: &str, yeelight: &str| {
+            let devices = [
+                device("com.controlspawn.mihome:0x0000000000000abc", "light@1", "online", json!({})),
+                device("com.controlspawn.mihome:0x01", "appliance@1", fryer, cooking.clone()),
+                device("com.controlspawn.yeelight:0x0000000000000abc", "light@1", yeelight, json!({})),
+            ];
+            state.core = serde_json::from_value(json!({ "devices": devices, "plugins": [] })).unwrap();
+            state.lamps = None;
+            in_the_room(&state)
+        };
+        let room = core("online", "offline");
+        let things: Vec<_> = room.iter().map(|d| d.thing).collect();
+        assert_eq!(things, [Thing::Globe, Thing::Fryer, Thing::Router]);
+        let fryer = &room[1];
+        assert_eq!((fryer.row.value.as_str(), fryer.panel.says.as_str()), ("7 min left", "Turn the food now"));
+        assert_eq!(fryer.panel.lines, [("Set to", "180 °C".to_owned())]);
+        assert_eq!(
+            room[0].panel.lamp.as_ref().map(|l| &l.which),
+            Some(&Which::Core("com.controlspawn.mihome:0x0000000000000abc".parse().unwrap()))
+        );
+
+        let room = core("offline", "online");
+        assert_eq!((room.len(), room[1].panel.source), (3, "Through today's app"), "whoever reaches it");
     }
 
     #[test]

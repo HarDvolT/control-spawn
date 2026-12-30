@@ -2,7 +2,7 @@
 //!
 //! ```no_run
 //! # use std::time::Duration;
-//! # use controlspawn_mihome::{Token, lamp::Lamp, net};
+//! # use mihome::{Token, lamp::Lamp, net};
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # let token_from_the_safe = "";
 //! let found = net::search(&[])?.into_iter().next().ok_or("no device answered")?;
@@ -44,13 +44,14 @@ impl Connection {
         Self::at(SocketAddrV4::new(address, PORT))
     }
 
-    fn at(address: SocketAddrV4) -> Self {
+    /// The same at another port, for a pretend device.
+    pub(crate) fn at(address: SocketAddrV4) -> Self {
         Self { address: address.into(), socket: None, renew: false, started: Instant::now(), buffer: vec![0; 65_536] }
     }
 
     /// For when the router gave the device another address. Then call `look_now` on the device.
     pub fn move_to(&mut self, address: Ipv4Addr) {
-        self.address = SocketAddrV4::new(address, PORT).into();
+        self.address.set_ip(address.into());
         self.socket = None;
     }
 
@@ -135,7 +136,11 @@ fn receive_within(socket: &UdpSocket, buffer: &mut [u8], wait: Duration) -> io::
 /// Asks everybody on the home network who they are, and listens for 1.5 seconds. The addresses in `known` are asked
 /// directly too, for networks that don't pass on a message to everybody.
 pub fn search(known: &[Ipv4Addr]) -> io::Result<Vec<Found>> {
-    let own: Vec<_> = if_addrs::get_if_addrs()
+    search_at(&targets(&own_networks(), known), PORT, SEARCH_FOR)
+}
+
+fn own_networks() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter(|network| network.is_oper_up())
@@ -143,11 +148,10 @@ pub fn search(known: &[Ipv4Addr]) -> io::Result<Vec<Found>> {
             if_addrs::IfAddr::V4(v4) => Some((v4.ip, v4.netmask)),
             if_addrs::IfAddr::V6(_) => None,
         })
-        .collect();
-    search_at(&targets(&own, known), PORT, SEARCH_FOR)
+        .collect()
 }
 
-fn search_at(targets: &[Ipv4Addr], port: u16, listen: Duration) -> io::Result<Vec<Found>> {
+pub(crate) fn search_at(targets: &[Ipv4Addr], port: u16, listen: Duration) -> io::Result<Vec<Found>> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_broadcast(true)?;
     for target in targets {
