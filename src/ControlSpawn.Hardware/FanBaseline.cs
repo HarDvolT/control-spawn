@@ -142,6 +142,7 @@ internal sealed class FanBaselineGate(FanBaselineStore store, Func<BootIdentity>
                 // A save that failed after the baseline was written left no mark: set it before any write, or refuse the write.
                 if (!store.WroteThisBoot(now)) store.MarkWritten(now);
                 Baseline = saved;
+                ControlSpawnLog.Warning("fans", $"Using the BIOS fan settings saved earlier this boot ({Boot(now)}; {saved.Describe()}).");
             }
             else if (store.WroteThisBoot(now))
             {
@@ -158,12 +159,14 @@ internal sealed class FanBaselineGate(FanBaselineStore store, Func<BootIdentity>
                 store.Save(read);
                 store.MarkWritten(now);
                 Baseline = read;
-                ControlSpawnLog.Warning("fans", $"Saved the BIOS fan settings for this boot (boot {now.Id?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "id unknown"}, started {now.StartedAt:u}; {read.Describe()}).");
+                ControlSpawnLog.Warning("fans", $"Saved the BIOS fan settings for this boot ({Boot(now)}; {read.Describe()}).");
             }
         }
         chip.Seed(header - 1, Baseline.Modes[header - 1], Baseline.Duties[header - 1]);
         seeded.Add(header);
     }
+
+    internal static string Boot(BootIdentity boot) => $"boot {boot.Id?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "id unknown"}, started {boot.StartedAt:u}";
 
     /// <summary>LHM forgets its saved values once it has restored them, so the next write seeds again.</summary>
     public void Restored(int header) => seeded.Remove(header);
