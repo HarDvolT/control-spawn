@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml]
+    paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**"]
 permissions:
   contents: read
 env:
@@ -30,6 +30,19 @@ jobs:
       - name: how steady the lights are
         run: cargo test --locked -p cs-core --test lights -- --nocapture --test-threads=1 steadily
       - run: python scripts/check-rust-policy.py
+      # Our own plugins are held to the same test as anybody's. Not mihome and yeelight: they search the network as soon
+      # as they start, and the test has no sandbox to stop them.
+      - name: cs plugin test for our own plugins
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --locked -p cs -p logitech -p zlt
+          for plugin in logitech zlt; do
+            folder="target/plugin-test/com.controlspawn.$plugin"
+            mkdir -p "$folder"
+            cp "plugins/$plugin/plugin.json" "target/debug/$plugin.exe" "$folder/"
+            target/debug/cs.exe plugin test "$folder" --official
+          done
       # Plugins that are projects of their own aren't in the workspace, so the steps above don't see them.
       - name: standalone plugins
         shell: bash
