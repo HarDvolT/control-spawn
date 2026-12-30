@@ -129,6 +129,8 @@ Three ways, all in one format, so Home and Lighting don't care which one is used
 
 **Rules for a shared file.** It comes from a stranger, so: at most 30 MB packed and 150 MB unpacked, 40 files, pictures up to 4096 on a side, PNG or JPEG only, names checked so nothing lands outside its folder, no links, no code. The app opens it, never a service. Unknown fields are ignored, and a newer `schema` is refused with a clear sentence. Sharing a photo is a choice the user makes, with a preview and the line "People will see this photo".
 
+`cs-scene-file` checks these rules and is stricter in places. MB means a million bytes. Names use a to z, digits, spaces, dots, `-` and `_`. The zip is a plain one: store or deflate, no password, no zip64, no comment. A look picks a value for every choice, and an unknown role is refused. Its fuzz target isn't written yet.
+
 A list of shared cases uses the same review as plugins (section 7), for licence and content. It can come after 2.0. Opening a file works without it.
 
 ## 6. Home shows only what exists

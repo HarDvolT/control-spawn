@@ -28,6 +28,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.27"
 tokio = { version = "1.55.1", default-features = false }
+# Only deflate: a case file needs no other packing and no passwords.
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 # Only cs-hw-pawnio, cs-hw-adl and cs-win may opt out. scripts/check-rust-policy.py checks that.
