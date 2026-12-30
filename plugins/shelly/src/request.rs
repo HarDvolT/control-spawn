@@ -53,7 +53,7 @@ pub enum ReplyError {
     Status(u16),
 }
 
-type Read<A> = fn(&Value) -> Result<A, ReplyError>;
+pub(crate) type Read<A> = fn(&Value) -> Result<A, ReplyError>;
 
 /// A message that may be sent again: it only reads, or it switches something off. Only this crate can make one.
 #[derive(Debug, Clone)]

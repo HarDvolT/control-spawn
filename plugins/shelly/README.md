@@ -76,7 +76,5 @@ The limits (64 KB, 16 outputs of each kind, the ranges for readings) are our own
 ## Run the tests
 
 ```
-cargo test
+cargo test --locked
 ```
-
-The first run writes `Cargo.lock`. Commit it, then use `cargo test --locked`.

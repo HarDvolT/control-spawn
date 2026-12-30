@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::request::Read;
 use crate::{Device, LightId, Output, ReplyError, Request};
 
 /// The device took a command. That says nothing about what it does now, so read the status again.
@@ -87,7 +88,7 @@ impl Device {
 
     // The only place that builds a command. `toggle_after` must never appear: after "off" it would switch on again.
     fn set(&self, output: Output, mut params: Value) -> Request<Done> {
-        let (method, id, read): (_, _, fn(&Value) -> Result<Done, ReplyError>) = match output {
+        let (method, id, read): (_, _, Read<Done>) = match output {
             Output::Switch(id) => ("Switch.Set", id.number(), switched),
             Output::Light(id) => ("Light.Set", id.number(), lit),
         };
