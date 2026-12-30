@@ -7,6 +7,7 @@
 //! **Rules never set fans and never start anything that heats.**
 //! - No type in this crate has a place for a fan or for starting an appliance, and a saved rule that tries is refused.
 //! - A rule touches only the devices in [`Facts::allowed`]. A smart plug with a heater on it must not be in that list.
+//!   A device that leaves the list is let go at the next tick, and a request waits at most 5 minutes for its device.
 //! - A scene can hold a fan mode of its own. When one of these rules picks the scene, the core must leave that out:
 //!   [`TRIGGER`] says so in the words the core and the guardian use.
 //!
@@ -24,5 +25,5 @@ pub use saved::{Loaded, NotLoaded, NotSaved, Refused, load, save};
 pub use watch::LocalClock;
 pub use words::Name;
 
-/// What to tell the guardian about a scene from any rule in this crate. Its `may_change_fans` is false.
+/// What to tell the guardian about a scene from any rule in this crate, also one at a daily time. Its `may_change_fans` is false.
 pub const TRIGGER: cs_model::rules::Trigger = cs_model::rules::Trigger::Event;

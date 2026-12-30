@@ -8,6 +8,7 @@
 //! place back after another one, hand changes made in between wait until the last of them ends. They aren't lost.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use cs_model::DeviceId;
 use cs_model::control::{Control, Moment, Source, Until, Want};
@@ -15,6 +16,9 @@ use cs_model::control::{Control, Moment, Source, Until, Want};
 use crate::rule::{BadRule, DeviceEvent, Do, Rule, RuleId, WhenOver};
 use crate::saved::fits;
 use crate::watch::{LocalClock, Signal, Watch};
+
+/// How long a request waits for its device to be allowed. After that nobody expects the device to switch any more.
+const WAIT_FOR_DEVICE: Duration = Duration::from_secs(5 * 60);
 
 /// What a scene asks of the lights and switches. Its fan mode is left out: rules don't touch fans.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +45,7 @@ pub struct Facts<'a> {
     pub built_in: bool,
     pub scenes: &'a [Scene],
     /// Lights and switches a rule may touch. Leave out anything that can heat, also a plug with a heater on it.
+    /// A device that leaves this list loses what rules asked of it, for good. So one that is only offline stays in it.
     pub allowed: &'a BTreeSet<DeviceId>,
 }
 
@@ -98,6 +103,21 @@ struct Held {
     order: u64,
 }
 
+/// One request of ours.
+#[derive(Debug, Clone)]
+struct Asked {
+    device: DeviceId,
+    want: Want,
+    source: Source,
+    at: Moment,
+}
+
+impl Asked {
+    fn hand_to(&self, control: &mut Control) {
+        control.ask(self.device.clone(), self.want, self.source.clone(), Until::SourceEnds);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Engine {
     entries: Vec<Entry>,
@@ -105,8 +125,10 @@ pub struct Engine {
     /// The rule whose scene shows, and which start of it.
     showing: Option<(RuleId, u64)>,
     held: Option<Held>,
-    /// Asked for a device that isn't in `allowed` yet. A lamp may turn up later than its rule.
-    later: Vec<(DeviceId, Want, Source)>,
+    /// What `Control` holds from us, oldest first. Without it, nothing could be withdrawn for one device.
+    asked: Vec<Asked>,
+    /// Asked for a device that isn't in `allowed` yet. A lamp may turn up a little later than its rule.
+    later: Vec<Asked>,
     last_clock: Option<LocalClock>,
 }
 
@@ -146,6 +168,7 @@ impl Engine {
     /// still true doesn't take over again: the newest choice of a person wins.
     pub fn scene_picked(&mut self) -> Vec<Happened> {
         (self.showing, self.held) = (None, None);
+        self.asked.clear();
         self.later.clear();
         let running = self.entries.iter_mut().filter_map(|e| e.run.take().map(|_| e.rule.id.clone()));
         running.map(|id| Happened::Ended(id, Why::ScenePicked)).collect()
@@ -163,18 +186,20 @@ impl Engine {
 
     pub fn tick(&mut self, control: &mut Control, facts: &Facts) -> Vec<Happened> {
         let mut happened = vec![];
+        if facts.built_in
+            && let Some((id, _)) = self.showing.take()
+        {
+            // Its `start_rule` already dropped our scene from Control. Ours comes back when it's over.
+            self.forget(&by(&id));
+        }
+        self.withdraw_devices(control, facts);
         self.ask_late_devices(control, facts);
         let mut entries = std::mem::take(&mut self.entries);
         for e in entries.iter_mut().filter(|e| e.rule.enabled) {
             self.step(e, control, facts, &mut happened);
         }
         self.last_clock = Some(facts.clock);
-        if facts.built_in {
-            // Its `start_rule` already dropped our scene from Control. Ours comes back when it's over.
-            if let Some((id, _)) = self.showing.take() {
-                self.forget_late(&by(&id));
-            }
-        } else {
+        if !facts.built_in {
             self.show_held(&mut entries, control, facts, &mut happened);
             self.show_newest(&entries, control, facts, &mut happened);
         }
@@ -210,12 +235,20 @@ impl Engine {
             return;
         }
         let until = match e.rule.then {
-            WhenOver::GoBackAfterMinutes(m) => Some(facts.now.saturating_add(std::time::Duration::from_secs(u64::from(m) * 60))),
+            WhenOver::GoBackAfterMinutes(m) => Some(facts.now.saturating_add(Duration::from_secs(u64::from(m) * 60))),
             _ => None,
         };
         // The fryer was done twice: the minutes count from the second time.
         if let Some(run) = &mut e.run {
             run.until = until;
+            // What it asked for may have been withdrawn since. The trigger came again, so it asks again.
+            let source = by(&e.rule.id);
+            if let Do::Set(set) = &e.rule.action
+                && !self.asked.iter().chain(&self.later).any(|a| a.source == source)
+                && let Ok(want) = set.want()
+            {
+                self.ask(control, facts, set.device.clone(), want, source);
+            }
             return;
         }
         self.order += 1;
@@ -239,26 +272,22 @@ impl Engine {
     fn show_held(&mut self, entries: &mut [Entry], control: &mut Control, facts: &Facts, happened: &mut Vec<Happened>) {
         let Some(held) = self.held.take() else { return };
         let Some(scene) = find(facts.scenes, &held.scene) else { return };
-        self.later.clear();
         self.showing = None;
-        let (now, later) = split(scene, facts);
-        control.pick_scene(&scene.name, now);
-        self.later.extend(later.into_iter().map(|(d, w)| (d, w, Source::Scene(scene.name.clone()))));
-        for e in entries {
-            match &e.rule.action {
-                Do::Scene(_) if e.run.is_some_and(|r| r.order < held.order) => {
-                    e.run = None;
-                    happened.push(Happened::Ended(e.rule.id.clone(), Why::Replaced));
-                }
-                // `pick_scene` also dropped the rules for one lamp, and those are not over.
-                Do::Set(set) if e.run.is_some() => {
-                    if let Ok(want) = set.want() {
-                        self.ask(control, facts, set.device.clone(), want, by(&e.rule.id));
-                    }
-                }
-                _ => {}
+        for e in entries.iter_mut() {
+            if matches!(e.rule.action, Do::Scene(_)) && e.run.is_some_and(|r| r.order < held.order) {
+                e.run = None;
+                happened.push(Happened::Ended(e.rule.id.clone(), Why::Replaced));
             }
         }
+        // `pick_scene` also drops the rules for one lamp, and those that run are not over. Only what is still asked for
+        // comes back, so a request that was withdrawn or waited too long doesn't get a second life here.
+        let set_rules = entries.iter().filter(|e| e.run.is_some() && matches!(e.rule.action, Do::Set(_)));
+        let go_on: Vec<Source> = set_rules.map(|e| by(&e.rule.id)).collect();
+        self.asked.retain(|a| go_on.contains(&a.source));
+        self.later.retain(|a| go_on.contains(&a.source));
+        control.pick_scene(&scene.name, []);
+        self.asked.iter().for_each(|a| a.hand_to(control));
+        self.ask_scene(control, facts, scene, &Source::Scene(scene.name.clone()));
         happened.push(Happened::Shows { rule: held.rule, scene: scene.name.clone(), stays: true });
     }
 
@@ -281,11 +310,10 @@ impl Engine {
             return;
         };
         if let Some((old, _)) = self.showing.replace((id.clone(), order)) {
-            self.forget_late(&by(&old));
+            self.forget(&by(&old));
         }
-        let (now, later) = split(scene, facts);
-        control.start_rule(&id.in_control(), now);
-        self.later.extend(later.into_iter().map(|(d, w)| (d, w, by(id))));
+        control.start_rule(&id.in_control(), []);
+        self.ask_scene(control, facts, scene, &by(id));
         happened.push(Happened::Shows { rule: id.clone(), scene: scene.name.clone(), stays: false });
     }
 
@@ -301,25 +329,63 @@ impl Engine {
 
     fn end(&mut self, control: &mut Control, source: &Source) {
         control.end(source);
-        self.forget_late(source);
+        self.forget(source);
     }
 
-    fn forget_late(&mut self, source: &Source) {
-        self.later.retain(|(.., s)| s != source);
+    fn forget(&mut self, source: &Source) {
+        self.asked.retain(|a| a.source != *source);
+        self.later.retain(|a| a.source != *source);
     }
 
+    /// For a rule that sets one device: the new request takes the place of its older one.
     fn ask(&mut self, control: &mut Control, facts: &Facts, device: DeviceId, want: Want, source: Source) {
-        self.forget_late(&source);
-        if facts.allowed.contains(&device) {
-            control.ask(device, want, source, Until::SourceEnds);
+        self.forget(&source);
+        self.add(control, facts, Asked { device, want, source, at: facts.now });
+    }
+
+    fn ask_scene(&mut self, control: &mut Control, facts: &Facts, scene: &Scene, source: &Source) {
+        for (device, want) in &scene.wants {
+            self.add(control, facts, Asked { device: device.clone(), want: *want, source: source.clone(), at: facts.now });
+        }
+    }
+
+    fn add(&mut self, control: &mut Control, facts: &Facts, asked: Asked) {
+        if facts.allowed.contains(&asked.device) {
+            asked.hand_to(control);
+            self.asked.push(asked);
         } else {
-            self.later.push((device, want, source));
+            self.later.push(asked);
         }
     }
 
     fn ask_late_devices(&mut self, control: &mut Control, facts: &Facts) {
-        for (device, want, source) in self.later.extract_if(.., |(d, ..)| facts.allowed.contains(d)) {
-            control.ask(device, want, source, Until::SourceEnds);
+        // Too old goes first: a plug that is allowed days later must not switch on out of nowhere.
+        self.later.retain(|a| facts.now.saturating_sub(a.at) < WAIT_FOR_DEVICE);
+        for asked in self.later.extract_if(.., |a| facts.allowed.contains(&a.device)) {
+            asked.hand_to(control);
+            self.asked.push(asked);
+        }
+    }
+
+    /// Takes back what we asked of devices that aren't allowed any more.
+    fn withdraw_devices(&mut self, control: &mut Control, facts: &Facts) {
+        let gone = |a: &Asked| !facts.allowed.contains(&a.device);
+        let hit: Vec<Source> = self.asked.iter().filter(|a| gone(a)).map(|a| a.source.clone()).collect();
+        if hit.is_empty() {
+            return;
+        }
+        self.asked.retain(|a| !gone(a));
+        // `Control` can only end all that a source asked for, so the rest of a scene is asked for again. The newest wins
+        // there, so newer requests of the same tier are repeated behind it, or the scene would jump over them.
+        hit.iter().for_each(|source| control.end(source));
+        let mut again = BTreeSet::new();
+        for a in &self.asked {
+            if hit.contains(&a.source) {
+                again.insert(a.source.tier());
+            }
+            if again.contains(&a.source.tier()) {
+                a.hand_to(control);
+            }
         }
     }
 }
@@ -331,13 +397,6 @@ fn by(id: &RuleId) -> Source {
 fn find<'a>(scenes: &'a [Scene], name: &str) -> Option<&'a Scene> {
     let name = name.to_lowercase();
     scenes.iter().find(|s| s.name.to_lowercase() == name)
-}
-
-type Wants = Vec<(DeviceId, Want)>;
-
-/// What a rule may ask for now, and what has to wait. A heater in a scene waits forever.
-fn split(scene: &Scene, facts: &Facts) -> (Wants, Wants) {
-    scene.wants.iter().cloned().partition(|(device, _)| facts.allowed.contains(device))
 }
 
 #[cfg(test)]
@@ -716,6 +775,121 @@ mod tests {
         assert_eq!(pc.control.outcome(&heater).on, None);
     }
 
+    fn ends_by(then: WhenOver, action: Do) -> Pc {
+        let mut pc = Pc::new(vec![rule("r", When::PcLocked, action, then)]);
+        pc.locked = true;
+        pc
+    }
+
+    #[test]
+    fn a_device_that_is_no_longer_allowed_is_let_go() {
+        for then in [GoBackWhenItEnds, Stay] {
+            let mut pc = ends_by(then, set(2, 70));
+            pc.tick();
+            assert_eq!(pc.shows(2), 70);
+            pc.allowed.remove(&lamp(2));
+            pc.tick();
+            assert_eq!((pc.shows(1), pc.shows(2)), (80, 80), "{then:?}: the scene the user picked shows again");
+            pc.allowed.insert(lamp(2));
+            pc.tick();
+            assert_eq!(pc.shows(2), 80, "{then:?}: it doesn't come back by itself");
+        }
+    }
+
+    #[test]
+    fn a_scene_lets_go_of_a_device_that_is_no_longer_allowed() {
+        // A scene that stays took the place of Work, so nobody asks anything of lamp 2 then.
+        for (then, below) in [(GoBackWhenItEnds, 80), (Stay, 0)] {
+            let mut pc = ends_by(then, to("Night"));
+            pc.tick();
+            assert_eq!((pc.shows(1), pc.shows(2)), (10, 10));
+            pc.hand(1, 55);
+            pc.allowed.remove(&lamp(2));
+            pc.tick();
+            assert_eq!((pc.shows(1), pc.shows(2)), (55, below), "{then:?}: a change by hand stays");
+            pc.control.give_back(&lamp(1));
+            assert_eq!(pc.shows(1), 10, "{then:?}: the rest of the scene stays");
+            pc.allowed.insert(lamp(2));
+            pc.tick();
+            assert_eq!(pc.shows(2), below, "{then:?}: it doesn't come back by itself");
+            pc.locked = false;
+            pc.tick();
+            assert_eq!(pc.shows(1), if then == Stay { 10 } else { 80 });
+        }
+    }
+
+    #[test]
+    fn a_stay_scene_lets_go_of_a_device_under_a_built_in_rule_too() {
+        let mut pc = ends_by(Stay, to("Night"));
+        pc.tick();
+        pc.built_in(Some("game"));
+        pc.allowed.remove(&lamp(2));
+        pc.tick();
+        assert_eq!(pc.shows(1), 1, "the built-in scene still shows");
+        pc.built_in(None);
+        pc.tick();
+        assert_eq!((pc.shows(1), pc.shows(2)), (10, 0));
+    }
+
+    #[test]
+    fn letting_one_device_go_keeps_the_order_of_the_others() {
+        let night = rule("r", When::PcLocked, to("Night"), GoBackWhenItEnds);
+        let mut pc = Pc::new(vec![night, rule("s", program("a"), set(1, 70), Stay)]);
+        pc.locked = true;
+        pc.tick();
+        pc.run(&["a"]);
+        pc.tick();
+        assert_eq!(pc.shows(1), 70);
+        pc.allowed.remove(&lamp(2));
+        pc.tick();
+        assert_eq!(pc.shows(1), 70, "the lamp rule is newer than the scene");
+    }
+
+    #[test]
+    fn a_request_waits_five_minutes_for_its_device() {
+        const NINE_DAYS: u64 = 9 * 24 * 3600;
+        for action in [set(2, 70), to("Night")] {
+            for then in [GoBackWhenItEnds, Stay] {
+                for (wait, comes) in [(299, true), (300, false), (NINE_DAYS, false)] {
+                    let mut pc = ends_by(then, action.clone());
+                    pc.allowed.remove(&lamp(2));
+                    pc.tick();
+                    let before = pc.shows(2);
+                    pc.allowed.insert(lamp(2));
+                    pc.after(wait);
+                    assert_eq!(pc.shows(2) != before, comes, "{action:?}, {then:?}, {wait} s");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_rule_does_not_make_an_old_request_wait_again() {
+        let movie = rule("m", program("a"), to("Movie"), Stay);
+        let mut pc = Pc::new(vec![rule("r", When::PcLocked, set(3, 70), GoBackWhenItEnds), movie]);
+        pc.locked = true;
+        pc.tick();
+        pc.after(200);
+        pc.run(&["a"]);
+        pc.tick();
+        pc.allowed.insert(lamp(3));
+        pc.after(200);
+        assert_eq!((pc.shows(1), pc.shows(3)), (30, 0));
+    }
+
+    #[test]
+    fn a_new_event_asks_again() {
+        let mut pc = Pc::new(vec![rule("d", When::Device(done()), set(2, 70), GoBackAfterMinutes(10))]);
+        pc.events = vec![done()];
+        pc.tick();
+        pc.allowed.remove(&lamp(2));
+        pc.tick();
+        pc.allowed.insert(lamp(2));
+        pc.events = vec![done()];
+        pc.tick();
+        assert_eq!(pc.shows(2), 70);
+    }
+
     #[test]
     fn bad_rules_do_not_get_in() {
         let mut engine = Engine::default();
@@ -840,6 +1014,14 @@ mod tests {
             let mut pc = Pc::new(many_rules(true));
             play(&mut pc, &steps, true);
             prop_assert!(pc.control.outcome(&lamp(3)).brightness.is_none());
+            // Whatever happened before, one tick is enough to let go of everything.
+            pc.control.pick_scene("Work", []);
+            pc.engine.scene_picked();
+            play(&mut pc, &steps, true);
+            pc.allowed.clear();
+            pc.tick();
+            prop_assert!(!pc.picture().concat().contains("user:"));
+            prop_assert!(pc.engine.asked.is_empty());
         }
 
         #[test]

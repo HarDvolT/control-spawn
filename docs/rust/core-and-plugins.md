@@ -152,7 +152,7 @@ pub trait Module: Send {
 | After that | Go back when it ends, go back after some minutes, or stay |
 
 - When two scene rules apply, today's order holds: locked, game, night. Rules with other triggers come after those.
-- **Only lock, game and night rules may change the fan mode.** That is fan rule 9. A daily time counts as the night rule with the user's own hours. For a temperature or a device trigger, core drops the scene's fan mode and says so in the rule editor.
+- **Only lock, game and night rules may change the fan mode.** That is fan rule 9. A daily time in a rule the user builds doesn't count as the night rule, so it never changes the fan mode. For a temperature or a device trigger, core drops the scene's fan mode and says so in the rule editor.
 - No rule can start the fryer.
 
 **Runtime: Tokio, two worker threads.** Core mostly waits on pipes, sockets and timers. Tokio has [Windows named pipes](https://docs.rs/tokio/1.52.3/src/tokio/net/windows/named_pipe.rs.html) built in.
