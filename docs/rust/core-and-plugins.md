@@ -221,7 +221,7 @@ The guardian never starts plugins.
 7. `ConnectNamedPipe`, then `GetNamedPipeClientProcessId` must match our child.
 8. Send `initialize`. No valid answer in 10 s: end the job and count a failure.
 
-The process, job, pipe and AppContainer calls live in `cs-win`, and so does the start order, because every step is a Windows call. The protocol, its limits and the restarts live in `cs-plugin-host`, which core and `cs plugin test` share. Step 1 isn't written yet.
+The process, job, pipe and AppContainer calls live in `cs-win`, and so does the start order, because every step is a Windows call. The protocol, its limits and the restarts live in `cs-plugin-host`, which core and `cs plugin test` share. Step 1's file check is written, in `cs-plugin-trust` ([Trust](#trust)), but the start order doesn't call it yet.
 
 What the code in `cs-win` adds to this plan:
 - **The plugin's folder.** A plugin must be able to read its own program. Folders under Program Files let every AppContainer read. Anywhere else, `cs-win` adds one entry for that plugin to that one folder: read and execute, never write. Core needs the right to change the folder's permissions there, so it must own `core\local-plugins`.
@@ -306,6 +306,21 @@ Lighting plugins get finished colours over a second, one-way pipe, never as JSON
 | Community | Same | We build it from reviewed source and sign it, plus a signed block list. No `appliance@1`, no fans, USB only for protocols with a guard | Proposed: with 2.0, if the [list is ready](other-pcs.md#7-plugins-from-other-people). RFC during stage 5 |
 
 Our public key is inside core. The private key never goes to the repo or to pull-request CI. The updater uses a second key, and code signing a third.
+
+**The check** is `cs-plugin-trust`. Nothing calls it yet, and no release step writes or signs a list yet. A plugin's folder holds `files.json` and `files.json.minisig`, minisign's signature over the exact bytes of the list:
+
+```json
+{"format": 1, "id": "com.example.lamp", "version": "1.0.0",
+ "files": [{"path": "plugin.json", "size": 250, "sha256": "64 small hex digits"}]}
+```
+
+The folder must hold exactly the listed files (`plugin.json` and the program among them), with no links. The list's `id` and `version` must match the manifest. Limits: list 256 KB, 1,000 files, 64 MB a file, 256 MB together. Only minisign's prehashed signatures count, its default.
+
+What it can't cover, and what the caller must do:
+- A file changed after the check. The folder must be writable only by admins (official) or core, never by the user or the plugin, and the folders above it too. Check at every start, right before it, and start only the program the check returns.
+- NTFS alternate data streams, hard links, and DLLs from outside the folder aren't checked.
+- An older version that we once signed still passes. **Gap:** nothing here says how to refuse one, short of blocking it.
+- **Gap:** the block list's format, key and storage aren't designed. The check takes blocked ids and versions from its caller, who must have verified them.
 
 ## 4. Plugin SDK
 

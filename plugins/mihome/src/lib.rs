@@ -1,8 +1,6 @@
 //! Talks to Xiaomi / Mi Home devices on the home network, over their local protocol (miIO).
 //!
-//! It knows nothing about Control Spawn's own messages or its plugin kit. Those get connected later.
-//!
-//! Everything except [`net`] works without a network and without a clock: it is told what arrived and what time it is,
+//! Everything except [`net`] and [`plugin`] works without a network and without a clock: it is told what arrived and what time it is,
 //! and says what to do next. So a late answer or a silent lamp can be tested in a millisecond.
 //!
 //! - [`packet`]: builds, encrypts and reads the packets.
@@ -10,6 +8,7 @@
 //! - [`fryer`]: one air fryer. **Only reads it.** This library has no message that could change a fryer.
 //! - [`search`]: finds devices. [`models`] says what they are.
 //! - [`net`]: the sockets.
+//! - [`plugin`]: all of it as a plugin of Control Spawn. The only part that knows the app.
 
 pub mod fryer;
 pub mod lamp;
@@ -17,6 +16,7 @@ pub mod models;
 pub mod net;
 mod pace;
 pub mod packet;
+pub mod plugin;
 #[cfg(test)]
 mod pretend;
 pub mod search;

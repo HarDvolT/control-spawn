@@ -1,6 +1,6 @@
 //! OpenRGB's network messages, as plain bytes.
 //!
-//! Nothing here opens a connection. The app connects to OpenRGB and carries the bytes:
+//! Nothing here opens a connection. The app connects to OpenRGB and carries the bytes, and `plugin.rs` does the rest:
 //!
 //! 1. [`Client::connect`] gives the first bytes to send.
 //! 2. Every byte that comes back goes into [`Client::receive`]. It says what to send next and what happened.
@@ -14,10 +14,12 @@ mod client;
 mod controller;
 mod error;
 mod message;
+mod plugin;
 
 pub use client::{Client, Event, Received};
 pub use controller::{Controller, Led, Matrix, Mode, ModeSettings, Rgb, Zone, kind_name};
 pub use error::Error;
+pub use plugin::OpenRgb;
 
 /// The newest protocol version we ask for. OpenRGB 1.0 and 1.1 speak 6 and step down to what a client asks for.
 pub const MAX_VERSION: u32 = 3;

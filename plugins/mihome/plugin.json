@@ -1,0 +1,14 @@
+{
+  "id": "com.controlspawn.mihome",
+  "name": "Mi Home",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["light@1", "appliance@1"] },
+  "permissions": { "network.lan": true, "secrets": ["key", "keys"] },
+  "setup": [
+    { "name": "key", "label": "Key of a device", "hint": "32 letters and numbers. Each device has its own", "kind": "secret", "optional": true }
+  ],
+  "backend": { "run": "mihome.exe" }
+}

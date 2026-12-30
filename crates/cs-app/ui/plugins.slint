@@ -25,67 +25,73 @@ export component PluginsPage inherits Rectangle {
         x: (root.width - self.width) / 2;
         y: root.low ? 84px : 144px;
         width: 640px;
-        height: page.preferred-height;
-        page := VerticalLayout {
-            padding: 32px;
-            spacing: 20px;
-            HorizontalLayout {
-                spacing: 16px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 4px;
-                    Label { text: "Plugins"; font-size: 24px; font-weight: 500; }
-                    Label {
-                        text: root.core ? "Each one brings a kind of device. They run in a box of their own, away from your files." : "The part that runs plugins isn't running. Your PC and today's app work without it.";
-                        font-size: 16px;
-                        color: Look.soft;
-                        wrap: word-wrap;
-                        overflow: clip;
-                    }
-                }
-                if root.core: VerticalLayout {
-                    alignment: start;
-                    Button { text: "Find devices"; clicked => { root.find(); } }
-                }
-            }
-            for plugin[i] in root.plugins: Rectangle {
-                height: line.preferred-height;
-                border-radius: 18px;
-                background: #FFFFFF0D;
-                line := HorizontalLayout {
-                    padding: 18px;
-                    padding-left: 22px;
+        // In a low window the list scrolls.
+        height: min(page.preferred-height, root.height - self.y - 28px);
+        Flickable {
+            content-width: self.width;
+            content-height: page.preferred-height;
+            page := VerticalLayout {
+                width: 640px;
+                padding: 32px;
+                spacing: 20px;
+                HorizontalLayout {
                     spacing: 16px;
                     VerticalLayout {
-                        alignment: center;
                         horizontal-stretch: 1;
-                        spacing: 2px;
-                        Label { text: plugin.name; font-size: 17px; font-weight: 500; }
+                        spacing: 4px;
+                        Label { text: "Plugins"; font-size: 24px; font-weight: 500; }
                         Label {
-                            text: plugin.words;
-                            font-size: 14px;
-                            color: plugin.trouble ? Look.bad : Look.muted;
+                            text: root.core ? "Each one brings a kind of device. They run in a box of their own, away from your files." : "The part that runs plugins isn't running. Your PC and today's app work without it.";
+                            font-size: 16px;
+                            color: Look.soft;
                             wrap: word-wrap;
                             overflow: clip;
                         }
                     }
-                    if plugin.asks: VerticalLayout {
-                        alignment: center;
-                        Button { text: "Set up"; main: plugin.waits; clicked => { root.set-up(i); } }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Switch { name: plugin.name; on: plugin.on; flipped(on) => { root.turn(i, on); } }
+                    if root.core: VerticalLayout {
+                        alignment: start;
+                        Button { text: "Find devices"; clicked => { root.find(); } }
                     }
                 }
-            }
-            if root.core && root.plugins.length == 0: Label { text: "No plugins are installed."; color: Look.muted; }
-            Label {
-                text: "Mi Home and the lights of the PC come next as plugins.";
-                font-size: 14px;
-                color: Look.muted;
-                wrap: word-wrap;
-                overflow: clip;
+                for plugin[i] in root.plugins: Rectangle {
+                    height: line.preferred-height;
+                    border-radius: 18px;
+                    background: #FFFFFF0D;
+                    line := HorizontalLayout {
+                        padding: 18px;
+                        padding-left: 22px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Label { text: plugin.name; font-size: 17px; font-weight: 500; }
+                            Label {
+                                text: plugin.words;
+                                font-size: 14px;
+                                color: plugin.trouble ? Look.bad : Look.muted;
+                                wrap: word-wrap;
+                                overflow: clip;
+                            }
+                        }
+                        if plugin.asks: VerticalLayout {
+                            alignment: center;
+                            Button { text: "Set up"; main: plugin.waits; clicked => { root.set-up(i); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Switch { name: plugin.name; on: plugin.on; flipped(on) => { root.turn(i, on); } }
+                        }
+                    }
+                }
+                if root.core && root.plugins.length == 0: Label { text: "No plugins are installed."; color: Look.muted; }
+                Label {
+                    text: "Lighting has a switch that lets this app set the colours of the PC's lights.";
+                    font-size: 14px;
+                    color: Look.muted;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
             }
         }
     }

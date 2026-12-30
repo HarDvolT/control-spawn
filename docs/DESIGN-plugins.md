@@ -99,6 +99,7 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `ping` | request | Liveness. Sent every 5 s. Three missed replies mean the plugin is hung and gets restarted |
 | `discover` | request | Look for devices now (the user pressed Find devices) |
 | `device.command` | request | Run one capability action on one device the plugin owns, such as `light@1` `set` |
+| `zones.colors` | request | What every light of a `zones@1` device shows from now on, three bytes a light. The next one comes after the answer, so a slow plugin gets fewer frames and never old ones |
 | `settings.changed` | notification | The user pressed Save in this plugin's form. Carries all settings. It also comes when only a secret is new, or nothing: then the user wants the plugin to try again |
 
 ### 5.2 Plugin to host
@@ -116,6 +117,7 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `notify` | request | Ask to show a notification. Needs the `notifications` permission |
 | `hid.list` | request | Which USB devices of the manifest's `hid` permission are plugged in now |
 | `hid.request` | request | Send one settings message to one of them and get its answer. The core opens the device, and lets only listed messages through |
+| `service.request` | request | Send whole messages to the program of the manifest's `local.service` permission, and get what it says back. The core has the connection, and lets only listed messages through |
 
 That is the whole list for SDK 0.x. Anything else gets JSON-RPC error `-32601` (method not found).
 
@@ -139,6 +141,7 @@ Ids are per direction, so each side keeps its own counter. That's standard JSON-
 |---|---|---|
 | Line length | 64 KB | Same as the app pipe |
 | Requests from a plugin | 20 a second | Same budget as `ClientCommandLimiter` |
+| `service.request` | 600 a second, counted on their own | Colours for a few devices, 60 times a second |
 | Notifications from a plugin | 100 a second | They get no reply, so they need a limit of their own |
 | Devices per plugin | 256 | Any device on the network can pretend to be a lamp |
 | `state.update` | Coalesced per device, sent to the app at most once a second | Matches today's state push |
@@ -172,15 +175,13 @@ The first three, needed by the first three plugins:
 | `appliance@1` | `status`, `properties` (as `ApplianceProperty` today), `actions` | `act` with `{ action, confirmation? }`. Actions marked `heats: true` need the core's confirmation |
 | `network@1` | `connected`, signal fields, `pingMs` | None. Read-only, as the router is today |
 
-`sensor@1` comes next, read-only and display-only (rule 4). `leds@1` waits for the frame spike (section 7).
+`sensor@1` comes next, read-only and display-only (rule 4).
 
 Breaking a capability means a new version, such as `light@2`. The host keeps serving `light@1` plugins for the SDK's support window.
 
 ## 7. LED frames
 
-Case RGB runs at 30 fps through OpenRGB today, and `DeviceFramePacer` paces each device. Sending every LED as JSON 30 times a second may be fine for 84 LEDs and wasteful for 1,000.
-
-So LED plugins aren't in the first round. Spike S3 measures JSON lines against a shared-memory ring on the real PC, inside the sandbox, before `leds@1` is designed. Case RGB moves last, as the plan already says.
+The colours of a `zones@1` device come with `zones.colors`, up to 60 times a second. A device has one frame on its way at most, and the newest wins. A test sends an effect to a pretend OpenRGB this way and measures it, on Windows with the plugin in its box. More in [lighting.md](rust/lighting.md#3-how-colours-travel). A shared-memory ring stays the way out if a real PC under load is too slow.
 
 ## 8. Lifecycle
 
@@ -202,7 +203,7 @@ installed -> starting -> running -> stopping -> stopped
 The manifest is the one in the RFC, with these rules added:
 
 - `id` is reverse-DNS and must match the folder name.
-- `setup` lists what the user types in, line by line: `name`, `label`, an optional `hint`, and `kind`, which is `text` or `secret`. The app draws the form. Text comes to the plugin with its settings, a secret through `secret.get`. A `secret` line has to be one of the declared `secrets`.
+- `setup` lists what the user types in, line by line: `name`, `label`, an optional `hint`, `kind`, which is `text` or `secret`, and `optional` when the plugin works without it. The app draws the form. Text comes to the plugin with its settings, a secret through `secret.get`. A `secret` line has to be one of the declared `secrets`.
 - `backend.run` is a path inside the plugin folder. No arguments, no paths outside.
 - Each permission maps to something the host can enforce, or it's marked as review-only:
 
@@ -213,6 +214,7 @@ The manifest is the one in the RFC, with these rules added:
 | `secrets: [names]` | Host checks every `secret.get` | Strong |
 | `notifications` | Host checks every `notify` | Strong |
 | `hid: [{ vendor, product, page, protocol }]` | The core opens the device, and a guard in the core lets only listed messages through. See [peripherals.md](rust/peripherals.md#5-how-a-plugin-reaches-a-device) | Reading a mouse works. Nothing can be changed yet |
+| `local.service: openrgb` | The core has the connection, and lets only listed messages through. Official plugins only. See [lighting.md](rust/lighting.md#4-the-openrgb-plugin) | Finding lights and setting colours work |
 | `fan.channel` | Refused (rule 7) | n/a |
 
 **Trust levels**, from the plan:

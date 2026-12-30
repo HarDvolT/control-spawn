@@ -7,9 +7,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
-use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
+use cs_model::{
+    Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones, turns_text,
+};
 use cs_plugin_protocol::manifest::Manifest;
-use cs_plugin_protocol::messages::{self as msg, HealthState, LogLevel, ToHost, ToPlugin, params};
+use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, LogLevel, ToHost, ToPlugin, params};
 use cs_plugin_protocol::{PROTOCOL_VERSION, code, limits};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -21,6 +23,8 @@ use crate::limits::{InFlight, Liveness, Patience, Pulse, RateLimit};
 const MOST_UNSENT: usize = 256;
 /// A shorter secret would black out ordinary words in the log.
 const SHORTEST_SECRET: usize = 4;
+/// A plugin that sets a new secret all the time must not fill our memory, or make every log line slow.
+const SECRETS_HIDDEN: usize = 32;
 
 /// What the manifest declared and the user agreed to.
 #[derive(Debug, Clone)]
@@ -31,6 +35,8 @@ pub struct Allowed {
     pub notifications: bool,
     /// Which devices is for the core to check, because it opens them.
     pub hid: bool,
+    /// Which one is for the core to know, because it does the talking.
+    pub service: bool,
 }
 
 impl From<&Manifest> for Allowed {
@@ -41,6 +47,7 @@ impl From<&Manifest> for Allowed {
             secrets: m.permissions.secrets.clone(),
             notifications: m.permissions.notifications,
             hid: !m.permissions.hid.is_empty(),
+            service: m.permissions.local_service.is_some(),
         }
     }
 }
@@ -80,6 +87,14 @@ pub enum Event {
         device: DeviceId,
         state: Network,
     },
+    Appliance {
+        device: DeviceId,
+        state: Appliance,
+    },
+    Zones {
+        device: DeviceId,
+        state: Zones,
+    },
     Happened {
         event: String,
         device: Option<DeviceId>,
@@ -93,7 +108,7 @@ pub enum Event {
         id: u64,
         ask: Ask,
     },
-    /// The end of a call made with [`Session::light`] or [`Session::discover`].
+    /// The end of a call made with [`Session::light`], [`Session::colors`] or [`Session::discover`].
     Answered {
         call: u64,
         result: Result<(), RpcError>,
@@ -109,6 +124,7 @@ pub enum Ask {
     Notify(msg::Notify),
     HidList,
     HidRequest(msg::HidRequest),
+    Service(msg::ServiceRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -164,12 +180,13 @@ pub struct Session {
     /// By the plugin's own name for the device.
     devices: BTreeMap<String, Known>,
     requests: RateLimit,
+    services: RateLimit,
     notifications: RateLimit,
     in_flight: InFlight,
     patience: Patience,
     liveness: Liveness,
-    /// Seen in this run, so they can be blacked out of the log.
-    secrets: BTreeSet<String>,
+    /// The newest ones seen in this run, so they can be blacked out of the log.
+    secrets: VecDeque<String>,
     /// Changed before it was ready for them.
     late_settings: Option<Map<String, Value>>,
     out: VecDeque<Vec<u8>>,
@@ -189,11 +206,12 @@ impl Session {
             asked: BTreeMap::new(),
             devices: BTreeMap::new(),
             requests: RateLimit::default(),
+            services: RateLimit::new(limits::SERVICE_REQUESTS_PER_SECOND),
             notifications: RateLimit::new(limits::NOTIFICATIONS_PER_SECOND),
             in_flight: InFlight::default(),
             patience: Patience::default(),
             liveness: Liveness::default(),
-            secrets: BTreeSet::new(),
+            secrets: VecDeque::new(),
             late_settings: None,
             out: VecDeque::new(),
             events: VecDeque::new(),
@@ -265,6 +283,15 @@ impl Session {
         self.call(ToPlugin::DeviceCommand, &command, now + limits::REPLY_WITHIN)
     }
 
+    /// Three bytes for each light. The answer comes as [`Event::Answered`] with this number.
+    pub fn colors(&mut self, device: &DeviceId, colors: HexBytes, now: Moment) -> Result<u64, RpcError> {
+        let known = self.devices.get(device.local()).filter(|d| d.id == *device);
+        if !known.is_some_and(|d| d.capabilities.contains(&CapabilityKind::Zones)) {
+            return Err(RpcError::new(code::OFFLINE, "Those lights aren't there."));
+        }
+        self.call(ToPlugin::Colors, &msg::Colors { device: device.local().to_owned(), colors }, now + limits::REPLY_WITHIN)
+    }
+
     /// "Find devices". What it finds comes as [`Event::Added`].
     pub fn discover(&mut self, now: Moment) -> Result<u64, RpcError> {
         self.call(ToPlugin::Discover, &json!({}), now + limits::DISCOVER_WITHIN)
@@ -296,7 +323,8 @@ impl Session {
     }
 
     /// The answer to an [`Event::Asks`]. For [`Ask::SecretGet`] it is a [`msg::Secret`], for [`Ask::HidList`]
-    /// [`msg::HidDevices`], for [`Ask::HidRequest`] a [`msg::HidAnswer`], and for the others `{}`.
+    /// [`msg::HidDevices`], for [`Ask::HidRequest`] a [`msg::HidAnswer`], for [`Ask::Service`] a [`msg::ServiceAnswer`], and for the
+    /// others `{}`.
     pub fn answer(&mut self, id: u64, result: Result<Value, RpcError>) {
         let Some(ask) = self.asked.remove(&id) else { return };
         self.in_flight.end();
@@ -335,7 +363,9 @@ impl Session {
     fn line(&mut self, line: &str, now: Moment) {
         match Message::parse(line) {
             Ok(Message::Request { id, method, params }) => {
-                if let Err(error) = self.requests.allow(now) {
+                let busy_line = self.allowed.service && method == ToHost::ServiceRequest.as_str();
+                let budget = if busy_line { &mut self.services } else { &mut self.requests };
+                if let Err(error) = budget.allow(now) {
                     self.reply(id, Err(error));
                     self.bad(now);
                 } else if let Some(result) = self.asks(id, &method, params) {
@@ -380,6 +410,10 @@ impl Session {
             }),
             ToHost::SecretSet => params::<msg::SecretSet>(value).and_then(|set| {
                 self.may_use_secret(&set.name)?;
+                if set.value.len() > limits::LONGEST_SECRET {
+                    return Err(RpcError::new(rpc::code::INVALID_PARAMS, "That secret is too long."));
+                }
+                // Also when it is refused further on: the plugin may well write in the log what it couldn't save.
                 self.keep_out_of_log(&set.value);
                 Ok(Ask::SecretSet(set))
             }),
@@ -391,6 +425,10 @@ impl Session {
             }),
             ToHost::HidList => self.may_use_hid().map(|()| Ask::HidList),
             ToHost::HidRequest => self.may_use_hid().and_then(|()| params::<msg::HidRequest>(value)).map(Ask::HidRequest),
+            ToHost::ServiceRequest if !self.allowed.service => {
+                Err(RpcError::new(code::NOT_ALLOWED, "The manifest doesn't declare that program."))
+            }
+            ToHost::ServiceRequest => params::<msg::ServiceRequest>(value).map(Ask::Service),
             // Not requests, so `find` and the filter above never let them through.
             ToHost::DeviceRemove | ToHost::DeviceHealth | ToHost::StateUpdate | ToHost::EventEmit | ToHost::Log => {
                 Err(RpcError::new(rpc::code::METHOD_NOT_FOUND, "That isn't a request."))
@@ -466,6 +504,8 @@ impl Session {
                     CapabilityKind::Battery => self.events.push_back(Event::Battery { device, state: params(state)? }),
                     CapabilityKind::Pointer => self.events.push_back(Event::Pointer { device, state: params(state)? }),
                     CapabilityKind::Network => self.events.push_back(Event::Network { device, state: params(state)? }),
+                    CapabilityKind::Appliance => self.events.push_back(Event::Appliance { device, state: params(state)? }),
+                    CapabilityKind::Zones => self.events.push_back(Event::Zones { device, state: params(state)? }),
                     other => return Err(RpcError::new(code::NOT_ALLOWED, format!("{other} can't be shown yet."))),
                 }
             }
@@ -481,7 +521,13 @@ impl Session {
                 let log: msg::Log = params(value)?;
                 self.events.push_back(Event::Log { level: log.level, text: self.text(&log.text, 1000) });
             }
-            ToHost::DeviceAdd | ToHost::SecretGet | ToHost::SecretSet | ToHost::Notify | ToHost::HidList | ToHost::HidRequest => {
+            ToHost::DeviceAdd
+            | ToHost::SecretGet
+            | ToHost::SecretSet
+            | ToHost::Notify
+            | ToHost::HidList
+            | ToHost::HidRequest
+            | ToHost::ServiceRequest => {
                 return Err(RpcError::new(rpc::code::INVALID_REQUEST, "That needs an id, because it gets an answer."));
             }
         }
@@ -499,7 +545,7 @@ impl Session {
         match waiting.method {
             ToPlugin::Initialize => self.hello(result),
             ToPlugin::Ping => self.liveness.answered(),
-            ToPlugin::Discover | ToPlugin::DeviceCommand => {
+            ToPlugin::Discover | ToPlugin::DeviceCommand | ToPlugin::Colors => {
                 let result = match result {
                     Ok(_) => Ok(()),
                     Err(e) => Err(RpcError::new(e.code, self.text(&e.message, 200))),
@@ -609,7 +655,11 @@ impl Session {
 
     fn keep_out_of_log(&mut self, secret: &str) {
         if secret.chars().count() >= SHORTEST_SECRET {
-            self.secrets.insert(secret.to_owned());
+            self.secrets.retain(|known| known != secret);
+            self.secrets.push_back(secret.to_owned());
+            if self.secrets.len() > SECRETS_HIDDEN {
+                self.secrets.pop_front();
+            }
         }
     }
 
@@ -634,8 +684,7 @@ fn not_yours() -> RpcError {
 
 /// One line, without control characters or the marks that turn text around.
 fn clean(text: &str, longest: usize) -> String {
-    let turns = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    let one_line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !turns(*c)).collect();
+    let one_line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !turns_text(*c)).collect();
     one_line.trim().chars().take(longest).collect()
 }
 

@@ -1,6 +1,6 @@
 //! The JSON Schemas in `contracts/` and the Rust types must say the same thing.
 
-use cs_model::{Battery, CapabilityKind, LightSet, LightState, Network, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, LightSet, LightState, Network, Pointer, Zones};
 use cs_plugin_protocol::manifest::{Manifest, Trust};
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ fn light() {
 }
 
 #[test]
-fn battery_pointer_and_network() {
+fn readings() {
     let battery = jsonschema::validator_for(&schema(include_str!("../../../contracts/battery@1.schema.json"))).unwrap();
     let cases = [
         (json!({}), true),
@@ -80,6 +80,30 @@ fn battery_pointer_and_network() {
         (json!({ "password": "x" }), false),
     ];
     agree(&network, |v| serde_json::from_value::<Network>(v.clone()).is_ok(), &cases);
+    let appliance = jsonschema::validator_for(&schema(include_str!("../../../contracts/appliance@1.schema.json"))).unwrap();
+    let cases = [
+        (json!({ "phase": "cooking", "setToCelsius": 200, "minutesLeft": 12, "turnFood": true }), true),
+        (json!({ "phase": "unknown" }), true),
+        (json!({}), false),
+        (json!({ "phase": "start" }), false),
+        (json!({ "phase": "idle", "setToCelsius": 401 }), false),
+        (json!({ "phase": "idle", "minutesLeft": 2881 }), false),
+    ];
+    agree(&appliance, |v| serde_json::from_value::<Appliance>(v.clone()).is_ok(), &cases);
+    let zones = jsonschema::validator_for(&schema(include_str!("../../../contracts/zones@1.schema.json"))).unwrap();
+    let zone = |name: &str, lights: i32| json!({ "part": "board", "zones": [{ "name": name, "lights": lights }] });
+    let cases = [
+        (zone("Connector 1", 48), true),
+        (zone("Connector 3", 0), true),
+        (zone("Too many", 1025), false),
+        (zone("Fewer than none", -1), false),
+        (zone("", 1), false),
+        (json!({ "part": "graphicsCard", "zones": [] }), false),
+        (json!({ "part": "fan", "zones": [{ "name": "a", "lights": 1 }] }), false),
+        (json!({ "zones": [{ "name": "a", "lights": 1 }] }), false),
+        (json!({ "part": "memory", "zones": vec![json!({ "name": "a", "lights": 1 }); 65] }), false),
+    ];
+    agree(&zones, |v| serde_json::from_value::<Zones>(v.clone()).is_ok(), &cases);
 }
 
 #[test]
@@ -96,7 +120,7 @@ fn manifest() {
         "permissions": { "notifications": true, "secrets": ["bridge-key"],
             "hid": [{ "vendor": "046D", "product": "C54D", "page": "FF00", "protocol": "hidpp20" }] },
         "setup": [{ "name": "address", "label": "Address", "hint": "192.0.2.1", "kind": "text" },
-            { "name": "bridge-key", "label": "Key", "kind": "secret" }],
+            { "name": "bridge-key", "label": "Key", "kind": "secret", "optional": true }],
         "backend": { "run": "backend/mouse.exe" }
     });
     let change = |pointer: &str, value: Value| {

@@ -157,7 +157,7 @@ impl Pretend {
     }
 
     fn property(&self, asked: &Value) -> Value {
-        assert_eq!(asked["did"], "123");
+        assert_eq!(asked["did"], self.id.get().to_string());
         let place = (asked["siid"].as_u64().unwrap(), asked["piid"].as_u64().unwrap());
         if self.missing.contains(&place) {
             return json!({ "siid": place.0, "piid": place.1, "code": -4001 });
