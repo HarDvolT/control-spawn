@@ -212,7 +212,7 @@ public sealed partial class MockControlSpawnClient : ControlSpawnClientBase
 
         var lamps = (firstRemoved ? Array.Empty<LampState>() : new[] { lamp }).Concat(extraLamps.Values).ToArray();
         return Decorate(new StateMessage(now, system, fans, _fanMode, lighting, lamps.FirstOrDefault(), router,
-            new ServiceHealth(true, false, Array.Empty<string>(), false), Lamps: lamps,
+            new ServiceHealth(true, false, Array.Empty<string>(), false, Handback: HandbackStatus.Armed), Lamps: lamps,
             FanRpm: new Dictionary<int, FanRpmMap>(_fanRpm),
             Scenes: SceneCatalog.All.Select(s => new SceneSummary(s.Name, _sceneFans.GetValueOrDefault(s.Name, s.FanMode), s.Effect, s.Color, s.LampBrightness / 100d, s.LampFollow)).ToArray()));
     }
