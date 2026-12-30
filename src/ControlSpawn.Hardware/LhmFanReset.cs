@@ -19,8 +19,16 @@ public static class LhmFanReset
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(500);
 
-    public static FanHandback RestoreAll() => RestoreAll(() => new ComputerAdapter(new Computer { IsMotherboardEnabled = true }), Thread.Sleep,
-        new FanBaselineStore().Load(BootIdentity.Current()));
+    public static FanHandback RestoreAll()
+    {
+        var boot = BootIdentity.Current();
+        var store = new FanBaselineStore();
+        // Settings lost after the service wrote: 100% rather than whatever speed it left.
+        var baseline = store.Load(boot) ?? (store.WroteThisBoot(boot) ? FanBaseline.FullSpeed(boot) : null);
+        var result = RestoreAll(() => new ComputerAdapter(new Computer { IsMotherboardEnabled = true }), Thread.Sleep, baseline);
+        // Logged so a live test can tell whether sleep or Fast Startup changed which boot this counts as.
+        return result with { Detail = $"{result.Detail} (boot {boot.Id?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "id unknown"}, started {boot.StartedAt:u})" };
+    }
 
     internal static FanHandback RestoreAll(Func<IFanResetComputer> create, Action<TimeSpan> wait, FanBaseline? baseline)
     {

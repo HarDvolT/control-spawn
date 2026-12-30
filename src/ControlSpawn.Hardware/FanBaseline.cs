@@ -41,6 +41,8 @@ public sealed record FanBaseline(BootIdentity Boot, byte[] Modes, byte[] Duties)
         if (all.All(b => b == 0x00) || all.All(b => b == 0xFF)) throw new InvalidDataException("The fan chip returned no data, so its BIOS settings could not be saved.");
         return new(boot, [.. modes], [.. duties]);
     }
+    /// <summary>Manual mode at 100% on every header: the handback when the BIOS settings were lost after we had written.</summary>
+    public static FanBaseline FullSpeed(BootIdentity boot) => Create(boot, new byte[Headers], [.. Enumerable.Repeat((byte)0xFF, Headers)]);
     public string Describe() => string.Join(", ", Enumerable.Range(0, Headers).Select(i => $"{i + 1}: mode {Modes[i]:X2} duty {Duties[i]:X2}"));
 }
 
@@ -56,6 +58,7 @@ public sealed class FanBaselineStore(string? directory = null, Action<string>? s
     private readonly Action<string> secureDirectory = secureDirectory ?? SecretStore.SecureDirectory;
     private readonly Func<string, bool> trustedFile = trustedFile ?? OwnedByAdministrators;
     private string FilePath => Path.Combine(directory, "fan-baseline.json");
+    private string MarkPath => Path.Combine(directory, "fans-written.json");
 
     public void Save(FanBaseline baseline)
     {
@@ -64,6 +67,23 @@ public sealed class FanBaselineStore(string? directory = null, Action<string>? s
         File.WriteAllText(temp, JsonSerializer.Serialize(new Stored(baseline.Boot.Id, baseline.Boot.StartedAt,
             [.. baseline.Modes.Select(b => (int)b)], [.. baseline.Duties.Select(b => (int)b)])));
         File.Move(temp, FilePath, overwrite: true);
+    }
+
+    /// <summary>Set once a baseline is saved: from then on this boot, the chip may hold our speeds, never the BIOS ones.</summary>
+    public void MarkWritten(BootIdentity boot)
+    {
+        secureDirectory(directory);
+        File.WriteAllText(MarkPath, JsonSerializer.Serialize(new Mark(boot.Id, boot.StartedAt)));
+    }
+
+    /// <summary>
+    /// Whether fans were written this boot. Not checked for its owner, on purpose: a planted mark can only make the
+    /// handback louder (100%), never quieter.
+    /// </summary>
+    public bool WroteThisBoot(BootIdentity boot)
+    {
+        try { return File.Exists(MarkPath) && JsonSerializer.Deserialize<Mark>(File.ReadAllText(MarkPath)) is { } mark && new BootIdentity(mark.BootId, mark.BootStartedAt).Matches(boot); }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { return true; } // Unreadable: assume the worse case.
     }
 
     /// <summary>The baseline saved in this boot, or null. A file from another boot, or one we can't trust, is never used.</summary>
@@ -87,6 +107,7 @@ public sealed class FanBaselineStore(string? directory = null, Action<string>? s
         return owner is not null && (owner.IsWellKnown(WellKnownSidType.LocalSystemSid) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
     }
 
+    private sealed record Mark(long? BootId, DateTimeOffset BootStartedAt);
     private sealed record Stored(long? BootId, DateTimeOffset BootStartedAt, int[]? Modes, int[]? Duties);
 }
 
@@ -115,22 +136,41 @@ internal sealed class FanBaselineGate(FanBaselineStore store, Func<BootIdentity>
         if (Baseline is null)
         {
             var now = boot();
-            Baseline = store.Load(now);
-            if (Baseline is null)
+            var saved = store.Load(now);
+            if (saved is not null)
+            {
+                // A save that failed after the baseline was written left no mark: set it before any write, or refuse the write.
+                if (!store.WroteThisBoot(now)) store.MarkWritten(now);
+                Baseline = saved;
+                ControlSpawnLog.Warning("fans", $"Using the BIOS fan settings saved earlier this boot ({Boot(now)}; {saved.Describe()}).");
+            }
+            else if (store.WroteThisBoot(now))
+            {
+                // We already drove the fans this boot, so the chip holds our speed, not the BIOS one. Never save that.
+                var full = FanBaseline.FullSpeed(now);
+                store.Save(full);
+                Baseline = full;
+                ControlSpawnLog.Warning("fans", "The saved BIOS fan settings were lost, so the fans go to 100% whenever Control Spawn lets go of them. Restart the PC to give them back to the BIOS.");
+            }
+            else if (Baseline is null)
             {
                 var (modes, duties) = chip.Read();
                 var read = FanBaseline.Create(now, modes, duties);
                 store.Save(read);
+                store.MarkWritten(now);
                 Baseline = read;
-                ControlSpawnLog.Warning("fans", $"Saved the BIOS fan settings for this boot ({read.Describe()}).");
+                ControlSpawnLog.Warning("fans", $"Saved the BIOS fan settings for this boot ({Boot(now)}; {read.Describe()}).");
             }
         }
         chip.Seed(header - 1, Baseline.Modes[header - 1], Baseline.Duties[header - 1]);
         seeded.Add(header);
     }
 
+    internal static string Boot(BootIdentity boot) => $"boot {boot.Id?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "id unknown"}, started {boot.StartedAt:u}";
+
     /// <summary>LHM forgets its saved values once it has restored them, so the next write seeds again.</summary>
     public void Restored(int header) => seeded.Remove(header);
+    public bool Seeded(int header) => seeded.Contains(header);
     public void Reset() => seeded.Clear();
 }
 
