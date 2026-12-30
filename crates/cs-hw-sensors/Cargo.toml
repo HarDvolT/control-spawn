@@ -1,0 +1,17 @@
+[package]
+name = "cs-hw-sensors"
+description = "Raw register and Windows values become readings, or an honest \"unknown\". No I/O, no clock and no writes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true

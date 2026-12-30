@@ -27,7 +27,7 @@ mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{DeviceRow, EffectRow, FieldRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
+use ui::{DeviceRow, EffectRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
@@ -167,7 +167,7 @@ fn open(
             if let Some(window) = weak.upgrade() {
                 // Without a service there are no colours to wait for, only the dark picture itself.
                 let ready = match window.get_link() {
-                    Link::Live | Link::Pretend => window.get_settled() && (window.get_core() || !has_core),
+                    Link::Live | Link::Pretend | Link::Core => window.get_settled() && (window.get_core() || !has_core),
                     Link::Gone => window.get_scene().size().width > 0,
                     Link::Connecting => false,
                 };
@@ -221,6 +221,7 @@ impl Shown {
         // The pretend PC brings its own.
         if state.core.is_none() {
             state.core = self.core().clone();
+            lighting::use_core(&mut state);
         }
         put_plugins(window, &state);
         put(window, view::home(&state));
@@ -253,11 +254,24 @@ impl Shown {
     /// The core has its own news. The rest stays as it is.
     fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>) {
         *self.core() = core;
-        // Without the rest there is nothing to show yet.
-        if !self.pretends() && matches!(window.get_link(), Link::Live | Link::Pretend) {
+        if self.pretends() {
+            return;
+        }
+        if matches!(window.get_link(), Link::Live | Link::Pretend) {
             let state = State { core: None, ..self.state().clone() };
             self.show(window, state);
+        } else if matches!(window.get_link(), Link::Gone | Link::Core) {
+            self.no_service(window);
         }
+    }
+
+    /// Today's service doesn't answer. The new core may, and it knows its own devices.
+    fn no_service(&self, window: &MainWindow) {
+        if self.core().is_none() {
+            return window.set_link(Link::Gone);
+        }
+        self.show(window, State { alone: true, ..State::default() });
+        window.set_link(Link::Core);
     }
 
     fn ask(&self, ask: Ask) {
@@ -297,13 +311,24 @@ fn on_window<A>(
     );
 }
 
-/// The Lighting page. Today's service takes changes from today's app only, so just the pretend PC changes.
+/// The Lighting page. The core's lights change, and so does the pretend PC. Today's service takes changes from today's
+/// app only.
 fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
     fn edit(window: &MainWindow, shown: &Shown, act: impl FnOnce(&mut Lighting, Option<Light>)) {
-        if !shown.pretends() {
-            return only_looks(window, "the lights");
-        }
         let mut state = shown.state().clone();
+        if !shown.pretends() {
+            let Some(on) = lighting::of_core(&state).map(|lights| lights.on) else {
+                return only_looks(window, "the lights");
+            };
+            if part(window).is_some() {
+                return window.set_hint("All lights share one look for now. Click beside the dots to change it.".into());
+            }
+            act(&mut state.lighting, None);
+            if let Some(look) = lighting::to_core(&state.lighting) {
+                shown.ask(Ask::SetLights { on, look });
+            }
+            return;
+        }
         act(&mut state.lighting, part(window));
         demo::match_lamps(&mut state);
         shown.show(window, state);
@@ -314,6 +339,15 @@ fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
     on_window(window, MainWindow::on_pick_part, shown, |window, shown, part: i32| {
         window.set_part(part);
         put_look(window, &shown.state().lighting);
+    });
+    on_window(window, MainWindow::on_set_colours, shown, |window, shown, on: bool| {
+        if shown.pretends() {
+            return window.set_hint("These are pretend lights.".into());
+        }
+        let look = shown.core().as_ref().and_then(|core| core.lights.as_ref()).map(|lights| lights.look.clone());
+        if let Some(look) = look {
+            shown.ask(Ask::SetLights { on, look });
+        }
     });
     on_window(window, MainWindow::on_change_effect, shown, |window, shown, chosen: i32| {
         let effect = usize::try_from(chosen).ok().and_then(|i| EFFECTS.get(i)).map(|e| e.id.to_owned());
@@ -454,6 +488,16 @@ fn listen_to_plugins(window: &MainWindow, shown: &Arc<Shown>) {
 
 fn put_plugins(window: &MainWindow, state: &State) {
     window.set_core(state.core.is_some());
+    let found = lighting::found(state).into_iter();
+    let found = found.map(|part| FoundRow { name: part.name.into(), words: part.words.into(), trouble: part.trouble });
+    window.set_found(ModelRc::new(found.collect::<VecModel<_>>()));
+    let setter = lighting::setter(state);
+    window.set_can_colour(setter.is_some());
+    if let Some(setter) = setter {
+        window.set_colours(setter.core);
+        window.set_colours_words(setter.words.into());
+        window.set_colours_trouble(setter.trouble);
+    }
     let rows = plugins::rows(state).into_iter();
     let rows = rows.map(|row| PluginRow {
         name: row.name.into(),
@@ -592,7 +636,7 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
                     }
                     match news {
                         News::State(state) => shown.show(&window, *state),
-                        News::Gone => window.set_link(Link::Gone),
+                        News::Gone => shown.no_service(&window),
                     }
                 })
                 .is_ok()

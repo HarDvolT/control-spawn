@@ -102,6 +102,7 @@ impl Core {
             secrets: ["token".to_owned()].into(),
             notifications: false,
             hid: false,
+            service: false,
         };
         let settings = settings.as_object().unwrap().clone();
         let runner = Runner::new(fake.clone(), allowed, "x".into(), settings, for_runner, from_runner);

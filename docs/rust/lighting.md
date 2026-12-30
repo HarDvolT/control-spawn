@@ -2,7 +2,7 @@
 
 Part of the [Rust plan](README.md). Asked for by the owner on 2026-12-30: PC lighting hardware goes through plugins, OpenRGB first, our own Rust plugin later, both side by side.
 
-Nothing here is built. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
+**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB and lets only listed messages through ([how](../../plugins/openrgb/README.md)). It sends no colour while today's service runs, because two programs at once make the lights flicker. Tried with a pretend OpenRGB only. Not there yet: a look for one part, effects that follow a temperature, the sound or the screen, telling OpenRGB how many lights hang on a connector, and a check which program is behind the port. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
 
 ## 1. Who does what
 
@@ -24,9 +24,10 @@ Without a lighting plugin the app still works: temperatures, fans, scenes for la
 
 ## 2. What a lighting plugin declares
 
-`zones@1`, the same capability that desk gear uses ([peripherals.md](peripherals.md#4-what-the-app-can-draw)). It replaces the `leds@1` that [DESIGN-plugins.md](../DESIGN-plugins.md#7-led-frames) left open, and it moves from stage 4c to stage 4.
+`zones@1`, the same capability that desk gear uses ([peripherals.md](peripherals.md#4-what-the-app-can-draw)). How its colours travel is in section 3.
 
 ```rust
+// `part` and `zones` exist, in contracts/zones@1.schema.json. `live` doesn't yet: core goes by the kind of part.
 pub struct ZonesSpec { pub part: PartKind, pub zones: Vec<Zone>, pub live: Option<Live> } // live: takes frames
 pub enum PartKind { Board, Memory, GraphicsCard, Cooler, Strip, Case, Keyboard, Mouse, Mousepad, Headset, Other }
 pub struct Live { pub max_fps: u8, pub settle_ms: u16, pub skip_same: bool, pub bus: Option<SharedBus> }
@@ -35,23 +36,19 @@ pub enum SharedBus { Gpu, Smbus } // sensors read on it too, so core takes turns
 
 - Board, memory, graphics card, cooler, strip and case go to **Lighting**. The rest goes to **Desk**. The user can move a device, and that choice is kept.
 - `Live` carries what `DeviceFramePacer` knows today: 60 frames a second for the board, 30 for RAM, 6 for the graphics card with 120 ms of rest. A plugin can ask for less than core's limit for that part, never for more.
-- A connector with no fixed number of lights says so, and the app asks for the count, as today.
+- A connector with no fixed number of lights says how many it can have (`most`). Asking the user for the count comes next.
 
-## 3. The frame channel
+## 3. How colours travel
 
-Colours don't travel as JSON. Each lighting plugin gets a second private pipe, one way, from core to the plugin.
+A frame is a request on the plugin's own pipe, `zones.colors`: the device and three bytes for each light.
 
-```text
-u32 length | u16 device | u16 first light | u32 frame number | then 3 bytes (R, G, B) for each light
-```
+- **The newest frame wins.** A device has one frame on its way at most. Core draws the next one when the answer to the last is there, so nothing ever waits in a queue, and a slow plugin gets fewer frames.
+- Limits: 1,024 lights for a device, 60 frames a second. A plugin may ask core to pass 600 messages a second to its program.
+- Core paces each kind of device, with the numbers today's app learned on the owner's PC: 60 frames a second for the board, 30 for memory. A graphics card moves in steps of 0.4 s, and a new colour is written only after it stayed for 0.12 s, because every write can make it flash. The plugin then writes only the zones that changed.
+- Nothing changes: nothing is sent, except one repeat every 2 s (10 s for the graphics card).
+- Not yet: taking turns with the sensors. Core reads none so far.
 
-- Made and locked like the plugin's own pipe. It can carry colours and nothing else.
-- **The newest frame wins.** Core never queues: if the pipe is full, it drops the older frame. The plugin draws only the last one it has read.
-- Limits: 1,024 lights for a device, 4,096 for a plugin, 60 frames a second.
-- Core paces and takes turns with the sensors, as today, because a memory or graphics card read in the middle of a light write made the lights flicker.
-- Nothing changes: nothing is sent, except one repeat every 2 s (10 s for the graphics card), as today.
-
-The platform plan guessed at shared memory. The owner's PC has about 100 lights, so 60 frames a second is under 25 KB a second. A pipe should carry that easily, and it is simpler to lock. **Spike S3** measures it. Shared memory stays the second choice.
+The first plan was a second pipe with raw bytes, or shared memory. It isn't needed: 100 lights are 600 letters a frame. A test measures the whole way, from the effect to a pretend OpenRGB, and on Windows with the plugin in its box. Its numbers stand on each CI run. A gaming PC under load is still to be measured (**S3**).
 
 ## 4. The OpenRGB plugin
 
@@ -64,7 +61,7 @@ So core opens the connection and passes the bytes through:
 2. Core checks that the program behind the port is the OpenRGB we installed. Any other program on the port gets nothing.
 3. **Core lets through lighting messages only.** It reads the header of each message (kind, device, size) and refuses a kind that isn't on the list, a device that isn't there, or a size that doesn't fit the device. The list is what today's client sends: say hello, list devices, set the size of a light connector, switch to direct colours, choose a mode, set colours. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused.
 
-If that turns out too slow, core builds the colour messages itself from the finished frame, and the plugin keeps the rest. S3 tests both. The sandbox stays closed either way: we don't use Windows' switch.
+If that turns out too slow in a game, core builds the colour messages itself from the finished frame, and the plugin keeps the rest. The sandbox stays closed either way: we don't use Windows' switch.
 
 **Optional.** The installer offers OpenRGB as a choice, already ticked. Finding lights is OpenRGB's job, so we can't know beforehand if a PC needs it. If it finds none, setup says so and offers to remove it. Adding or removing it later asks for Windows' permission once, because it installs or removes a service. Removing the plugin removes the service too, but never an OpenRGB that the user installed.
 
@@ -120,7 +117,7 @@ In CI, without lights: a pretend OpenRGB, a pretend ASUS chip, the guard with re
 
 | # | On the owner's PC | Pass |
 |---|---|---|
-| **S3** (before stage 4. Speed first in cloud Windows) | Frames to a boxed plugin and on to OpenRGB, with a game using all of the processor | 60 frames a second, 99 of 100 frames within 5 ms, under 1% of the processor for core and plugin together. The 10% cap and low priority cause no stutter, or lighting plugins get normal priority |
+| **S3** (before stage 4. The speed without a game is measured in CI) | Frames to a boxed plugin and on to OpenRGB, with a game using all of the processor | 60 frames a second, 99 of 100 frames within 5 ms, under 1% of the processor for core and plugin together. The 10% cap and low priority cause no stutter, or lighting plugins get normal priority |
 | **C4** (before stage 4) | OpenRGB as its own service, driven by the plugin | RAM, graphics card and board light up with core at low rights. No flicker in 1 h. Killing the plugin leaves the last colours on |
 | **R1** (4d) | Our plugin drives the board and both connectors for 1 h | Same picture as with OpenRGB. No flicker |
 | **R2** (4d) | Our plugin on the board, OpenRGB on RAM and the graphics card | No device gets colours from both. Survives sleep, a restart, and stopping either one |
@@ -129,7 +126,7 @@ In CI, without lights: a pretend OpenRGB, a pretend ASUS chip, the guard with re
 
 ## 9. Risks
 
-1. **The extra hop makes lights stutter in games.** S3 runs before anything is built on it. If it fails, setup's switch for OpenRGB, then normal priority, then shared memory.
+1. **The extra hop makes lights stutter in games.** S3 decides. If it fails: normal priority first, then core builds the colour messages, then shared memory.
 2. **Both programs write to one device.** The list in core, and OpenRGB's own switch.
 3. **OpenRGB renames a device in an update.** We pin its version, and a test checks the names we switch off.
 4. **A wrong message to the board's light chip.** An allow list, tested models only, and no saving into the chip.

@@ -9,7 +9,7 @@ use std::time::Duration;
 use cs_ipc::core::{self as wire, By, Health, PluginState, Snapshot};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
-use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones};
 use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::HealthState;
@@ -24,6 +24,7 @@ pub struct Hub {
     control: Control,
     plugins: BTreeMap<PluginId, Plugin>,
     devices: BTreeMap<DeviceId, Known>,
+    lights: Option<wire::Lights>,
     changed: bool,
     told: Snapshot,
 }
@@ -47,6 +48,7 @@ struct Known {
     pointer: Option<Pointer>,
     network: Option<Network>,
     appliance: Option<Appliance>,
+    zones: Option<Zones>,
     /// What the lamp says it shows.
     shows: LightState,
     /// What it was told, or changed to by itself. Only the difference to what it should show is ever sent.
@@ -92,6 +94,12 @@ impl Hub {
             plugin.setup = setup;
             self.changed = true;
         }
+    }
+
+    /// What the lights of the PC show. The hub only passes it on.
+    pub fn lights(&mut self, lights: wire::Lights) {
+        self.lights = Some(lights);
+        self.changed = true;
     }
 
     /// The user changes a light.
@@ -180,6 +188,7 @@ impl Hub {
                     pointer: None,
                     network: None,
                     appliance: None,
+                    zones: None,
                     shows: LightState::default(),
                     told: LightState::default(),
                     sent: Sent::default(),
@@ -223,6 +232,10 @@ impl Hub {
             Event::Appliance { device, state } => {
                 let Some(known) = self.devices.get_mut(&device) else { return };
                 known.appliance = Some(state);
+            }
+            Event::Zones { device, state } => {
+                let Some(known) = self.devices.get_mut(&device) else { return };
+                known.zones = Some(state);
             }
             // Nobody listens to these yet, and [`Event::Answered`] never gets here.
             _ => return,
@@ -292,6 +305,7 @@ impl Hub {
                 pointer: known.pointer,
                 network: known.network.clone(),
                 appliance: known.appliance,
+                zones: known.zones.clone(),
             }
         });
         let plugins = self.plugins.iter().map(|(id, plugin)| wire::Plugin {
@@ -301,7 +315,7 @@ impl Hub {
             why: plugin.why.clone(),
             setup: plugin.setup.clone(),
         });
-        Snapshot { devices: devices.collect(), plugins: plugins.collect() }
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights: self.lights.clone() }
     }
 }
 

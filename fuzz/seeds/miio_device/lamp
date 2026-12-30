@@ -1,0 +1,10 @@
+0h
+r{"model":"yeelink.light.color5","fw_ver":"1.0","mac":"02:00:00:00:00:01"}
+r["on","40","16711680","4000","1"]
+c12k
+e{"code":-1,"message":"busy"}
+s
+r["ok"]
+o
+h
+r["off",10,0,3000,2]

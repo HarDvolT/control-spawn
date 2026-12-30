@@ -35,7 +35,7 @@ mod serve;
 use std::future::Future;
 
 use cs_ipc::rpc::{self, RpcError};
-use cs_model::{CapabilityKind, LightSet};
+use cs_model::{CapabilityKind, LightSet, Rgb};
 use cs_plugin_protocol::code;
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -46,7 +46,8 @@ pub use serve::{Broken, run, serve};
 pub mod prelude {
     pub use crate::{Device, Error, Host, Plugin, Result, Settings};
     pub use cs_model::{
-        Appliance, Battery, Brightness, CapabilityKind, Kelvin, LightSet, LightState, Network, Phase, Pointer, Rgb,
+        Appliance, Battery, Brightness, CapabilityKind, Kelvin, LightSet, LightState, Network, PartKind, Phase, Pointer, Rgb,
+        Zone, Zones,
     };
     pub use cs_plugin_protocol::messages::{HealthState, HidDevice, LogLevel};
 }
@@ -107,6 +108,12 @@ pub trait Plugin: Send + 'static {
 
     /// Change a lamp. You have 5 seconds. Fields that are missing stay as they are.
     fn light(&mut self, _host: &Host, _device: &str, _set: LightSet) -> impl Future<Output = Result<()>> + Send {
+        async { Err(Error::Unsupported) }
+    }
+
+    /// Show these colours: one for each light, zone after zone, as you told the app with [`Host::zones`]. This comes up to
+    /// 60 times a second for each device, and the next one waits until you are done.
+    fn colors(&mut self, _host: &Host, _device: &str, _colors: &[Rgb]) -> impl Future<Output = Result<()>> + Send {
         async { Err(Error::Unsupported) }
     }
 
