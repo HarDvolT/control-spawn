@@ -112,7 +112,7 @@ Test L0 decides if it all works. 1.0.8 isn't released, and no Rust code writes a
 3. The same speed is never written twice. If sleep resets the chip, our value doesn't come back, pump included.
 4. A reading counts as fresh from the moment the round **ends**, not when its first sensor was read (`S/SensorModule.cs:39`). A slow round hides old values.
 5. An empty answer from the GPU child counts as a good one (`H/GpuSensorClient.cs:78`). A sensor that disappears must count as failed.
-6. Speed readback for headers 6 and 7 uses 0x017 and 0x029. Linux, for this chip family, reads [0xA09 and 0xB09](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c). The spike must compare them.
+6. Duty readback for headers 6 and 7 uses 0x017 and 0x029. Linux, for this chip family, reads [0xA09 and 0xB09](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c). The spike must compare them.
 
 ## 2. Reading and writing the hardware
 
@@ -128,6 +128,8 @@ Test L0 decides if it all works. 1.0.8 isn't released, and no Rust code writes a
 | Board, memory use, network | `GetSystemFirmwareTable`, `GlobalMemoryStatusEx`, `GetIfTable2` | None | Board text matches exactly |
 
 **GPU.** Start with ADL, which works today. [ADLX](https://gpuopen.com/adlx/) is newer and MIT, but how it behaves in a service is not confirmed. The [`adlx` crate](https://crates.io/crates/adlx) is one alpha from May 2024. Don't depend on it.
+
+**`cs-hw-sensors`.** It decodes CPU Tctl and CCD1, fan mode, duty and speed, six board temperatures, and memory, disk and network values. It reads no hardware by itself, and nothing in it was tried on the PC. Where LHM and Linux differ it says "unknown": Tctl with bits 17:16 set and bit 19 clear, and the fan chip's temperature slot at 0x4A0.
 
 **PawnIO crate.** [`pawnio-rs`](https://crates.io/crates/pawnio-rs) 0.1.0 appeared on 2026-12-24 and doesn't know chip 0xD806. Write our own small wrapper with the [`windows`](https://crates.io/crates/windows) crate.
 
@@ -191,7 +193,7 @@ enum State { Probing, ReadOnly(Reason), WaitingForGuard, Driving(Chip<Armed>), H
 ```
 
 (Example values.) Rules. PR 60 already does 1 to 4 and most of 5, and PR 61 does 6 and 7:
-1. Same boot means the same Windows `BootId` (registry, `PrefetchParameters`). If one is missing, boot times within 2 minutes.
+1. Same boot means the same Windows `BootId` (registry, `PrefetchParameters`). If one is missing, boot times within 2 minutes mean the same boot. Any other time then means "we can't tell", because a changed clock moves it: a mark counts as present, and a baseline isn't used. If Windows gives no `BootId` right now, drive no fan and save nothing.
 2. Before the first write after a boot, read mode and duty for all 7 headers under the bus lock. Refuse all-0xFF or all-zero data.
 3. Folder writable by SYSTEM and administrators only. Ignore a file with another owner, from another boot, or with bad values.
 4. In the same boot, reuse the saved baseline. Never capture again.

@@ -1077,12 +1077,14 @@ name = "cs-core"
 version = "0.0.0"
 dependencies = [
  "cs-ipc",
+ "cs-lighting",
  "cs-model",
  "cs-plugin-host",
  "cs-plugin-protocol",
  "cs-plugin-sdk",
  "cs-win",
  "logitech",
+ "openrgb",
  "proptest",
  "semver",
  "serde_json",
@@ -1107,6 +1109,13 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "cs-hw-sensors"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -1189,6 +1198,21 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.27",
  "tokio",
+]
+
+[[package]]
+name = "cs-plugin-trust"
+version = "0.0.0"
+dependencies = [
+ "cs-model",
+ "cs-plugin-protocol",
+ "minisign-verify",
+ "proptest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3218,6 +3242,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3786,6 +3816,14 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 dependencies = [
  "critical-section",
  "portable-atomic",
+]
+
+[[package]]
+name = "openrgb"
+version = "0.1.0"
+dependencies = [
+ "cs-plugin-sdk",
+ "tokio",
 ]
 
 [[package]]

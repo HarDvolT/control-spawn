@@ -16,6 +16,7 @@ use cs_plugin_protocol::messages::{HexBytes, HidAnswer, HidDevice, HidDevices};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::desk::Question;
 use crate::guard::Hidpp20;
 
 /// A mouse that is awake answers in a few hundredths of a second.
@@ -43,13 +44,6 @@ pub trait Line {
     fn send(&mut self, message: &[u8]) -> io::Result<()>;
     /// The next thing it says. None when it says nothing for this long.
     fn next(&mut self, within: Duration) -> io::Result<Option<Vec<u8>>>;
-}
-
-pub struct Question {
-    /// Both as in [`Order::Answer`].
-    pub run: u64,
-    pub id: u64,
-    pub ask: Ask,
 }
 
 /// Answers one plugin's questions, one after the other, until nobody can ask any more. It waits for devices, so it

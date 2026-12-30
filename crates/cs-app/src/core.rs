@@ -116,6 +116,10 @@ fn gather(waiting: &mut Vec<Ask>, ask: Ask) {
         *set = merged(set.get(), newer.get());
         return;
     }
+    if let (Some(Ask::SetLights { on, look }), Ask::SetLights { on: now, look: newer }) = (waiting.last_mut(), &ask) {
+        (*on, *look) = (*now, newer.clone());
+        return;
+    }
     waiting.push(ask);
 }
 
@@ -144,6 +148,7 @@ async fn open() -> io::Result<tokio::io::DuplexStream> {
 
 #[cfg(test)]
 mod tests {
+    use cs_ipc::core::{Lights, LightsLook};
     use serde_json::json;
 
     use super::*;
@@ -164,6 +169,11 @@ mod tests {
         gather(&mut waiting, Ask::FindDevices {});
         gather(&mut waiting, set(json!({ "on": false })));
         assert_eq!(waiting.len(), 3, "what was asked in between keeps its place");
+        for brightness in [0.1, 0.2, 0.3] {
+            gather(&mut waiting, Ask::SetLights { on: true, look: LightsLook { brightness, ..LightsLook::default() } });
+        }
+        let last = Ask::SetLights { on: true, look: LightsLook { brightness: 0.3, ..LightsLook::default() } };
+        assert_eq!((waiting.len(), waiting.last()), (4, Some(&last)));
     }
 
     /// With the real core on the other end.
@@ -181,7 +191,9 @@ mod tests {
             heard.len() < 2
         });
         assert_eq!(end.await.unwrap(), End::NobodyLeft);
-        assert_eq!(heard, [News::Snapshot(Snapshot::default()), News::Refused("That device isn't there any more.".into())]);
+        let lights = Lights { on: false, look: LightsLook::default(), waits: None };
+        let first = Snapshot { lights: Some(lights), ..Snapshot::default() };
+        assert_eq!(heard, [News::Snapshot(first), News::Refused("That device isn't there any more.".into())]);
         core.abort();
     }
 }

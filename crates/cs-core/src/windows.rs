@@ -81,6 +81,7 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
         let pipe = only_core(as_service).await?;
         let (mut core, door) = Core::new();
         core.use_usb(Arc::new(WindowsUsb));
+        core.ask_who_lights(Box::new(|| todays_app_runs().then(|| TODAYS_APP.to_owned())));
         core.use_store(Store::new(data.clone(), WindowsVault));
         for found in plugins::find(&installed)? {
             let manifest = match found.manifest {
@@ -113,6 +114,15 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
         }
         Ok(())
     })
+}
+
+const TODAYS_APP: &str = "Today's Control Spawn runs and sets the colours. Stop its service first.";
+
+/// Its service always has this pipe. Reading the list of all pipes doesn't open one, so the service notices nothing. If
+/// the list can't be read, we leave the lights alone.
+fn todays_app_runs() -> bool {
+    let Ok(pipes) = std::fs::read_dir(r"\\.\pipe\") else { return true };
+    pipes.flatten().any(|pipe| pipe.file_name().eq_ignore_ascii_case(cs_ipc::app::PIPE_NAME))
 }
 
 struct WindowsVault;
@@ -249,4 +259,22 @@ async fn let_in(window: Arc<OurWindow>, caller: io::Result<Caller>) -> io::Resul
     let caller = caller?;
     let check = move || caller.check(&window.program, &window.hashes).map(|()| caller);
     tokio::task::spawn_blocking(check).await.map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only where today's app doesn't run, such as in CI.
+    #[tokio::test]
+    async fn notices_today_s_app() {
+        if todays_app_runs() {
+            return;
+        }
+        let name = format!(r"\\.\pipe\{}", cs_ipc::app::PIPE_NAME);
+        let pipe = ServerOptions::new().first_pipe_instance(true).create(name).unwrap();
+        assert!(todays_app_runs());
+        drop(pipe);
+        assert!(!todays_app_runs());
+    }
 }

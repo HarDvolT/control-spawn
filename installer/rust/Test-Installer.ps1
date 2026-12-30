@@ -20,7 +20,7 @@ $dataRoot = Join-Path $env:ProgramData 'Control Spawn Preview'
 $data = Join-Path $dataRoot 'core'
 $theirs = (Join-Path $env:ProgramFiles 'Control Spawn'), (Join-Path $env:ProgramData 'Control Spawn')
 $account = 'NT SERVICE\ControlSpawnCore'
-$plugins = 'logitech', 'mihome', 'yeelight', 'zlt'
+$plugins = 'logitech', 'mihome', 'openrgb', 'yeelight', 'zlt'
 
 function Assert([bool]$True, [string]$What) {
     if (!$True) { throw "FAILED: $What" }
