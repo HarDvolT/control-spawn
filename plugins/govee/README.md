@@ -74,8 +74,6 @@ The page is drawn by a script, so its facts were **read in a browser** on 30 Dec
 
 ## Run the tests
 
-There is no `Cargo.lock` yet. The first run makes it:
-
 ```
-cargo test
+cargo test --locked
 ```

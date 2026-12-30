@@ -210,6 +210,7 @@ proptest! {
         let reply = packet("scan", json!({ "ip": "192.168.1.23", "device": id, "sku": sku }));
         let light = read_scan(&reply, sender()).unwrap();
         prop_assert!(light.model().is_none_or(|m| m.len() <= 16 && m.bytes().all(|b| b.is_ascii_alphanumeric())));
-        prop_assert_eq!(light.ask_status().body(), br#"{"msg":{"cmd":"devStatus","data":{}}}"#.as_slice());
+        let question = light.ask_status();
+        prop_assert_eq!(question.body(), br#"{"msg":{"cmd":"devStatus","data":{}}}"#.as_slice());
     }
 }
