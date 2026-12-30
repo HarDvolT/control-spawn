@@ -50,6 +50,22 @@
         }
       }
     },
+    "setup": {
+      "description": "What the user types in before the plugin can work. The answers come as settings, and those of the kind secret through secret.get",
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "label", "kind"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "hint": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "kind": { "enum": ["text", "secret"] }
+        }
+      }
+    },
     "backend": {
       "type": "object",
       "additionalProperties": false,

@@ -1,0 +1,15 @@
+{
+  "id": "com.controlspawn.zlt",
+  "name": "ZLT 5G router",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["network@1"] },
+  "permissions": { "network.lan": true, "secrets": ["password", "session", "certificate"] },
+  "setup": [
+    { "name": "address", "label": "Address", "hint": "What you type in the browser to open the router's page", "kind": "text" },
+    { "name": "password", "label": "Password", "hint": "The one of the router's page, not of the Wi-Fi", "kind": "secret" }
+  ],
+  "backend": { "run": "zlt.exe" }
+}

@@ -99,7 +99,7 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `ping` | request | Liveness. Sent every 5 s. Three missed replies mean the plugin is hung and gets restarted |
 | `discover` | request | Look for devices now (the user pressed Find devices) |
 | `device.command` | request | Run one capability action on one device the plugin owns, such as `light@1` `set` |
-| `settings.changed` | notification | The user changed this plugin's settings |
+| `settings.changed` | notification | The user pressed Save in this plugin's form. Carries all settings. It also comes when only a secret is new, or nothing: then the user wants the plugin to try again |
 
 ### 5.2 Plugin to host
 
@@ -111,7 +111,7 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `state.update` | notification | Changed capability state for one device. For a light only the fields that changed, for the others all that is known |
 | `event.emit` | notification | Something happened, such as "cooking finished". Goes to the event history and automations |
 | `secret.get` | request | Read one of this plugin's own secrets, by a name its manifest declares |
-| `secret.set` | request | Store one of its own secrets (DPAPI, as `SecretStore` does today) |
+| `secret.set` | request | Store one of its own secrets (DPAPI, as `SecretStore` does today). An empty one is forgotten |
 | `log` | notification | A log line. Rate limited. The host strips anything that looks like a declared secret |
 | `notify` | request | Ask to show a notification. Needs the `notifications` permission |
 | `hid.list` | request | Which USB devices of the manifest's `hid` permission are plugged in now |
@@ -195,13 +195,14 @@ installed -> starting -> running -> stopping -> stopped
 - **Restart backoff:** 1, 2, 4, 8, 16, then 30 s, as `HostedModule` does. A minute of good running resets it.
 - **Disabled:** after 5 failures in 10 minutes. The user sees "Yeelight stopped working and was turned off" with a Try again button. Other plugins aren't touched.
 - **Safe mode:** if the service crashes twice in 5 minutes while plugins run, the next start runs no plugins and names the likely one (plan, 3.11). Fans keep running throughout.
-- **Settings:** each plugin has its own file in `C:\ProgramData\Control Spawn\plugins\<id>\settings.json`, written with `AtomicFile`. One plugin can't damage another's.
+- **Settings:** each plugin has its own file, `core\settings\<id>.json`, and its secrets lie in `core\secrets\<id>\`. Both are outside the plugin's own folder, so a plugin can't change them behind the core's back or damage another's.
 
 ## 9. Manifest, permissions and trust
 
 The manifest is the one in the RFC, with these rules added:
 
 - `id` is reverse-DNS and must match the folder name.
+- `setup` lists what the user types in, line by line: `name`, `label`, an optional `hint`, and `kind`, which is `text` or `secret`. The app draws the form. Text comes to the plugin with its settings, a secret through `secret.get`. A `secret` line has to be one of the declared `secrets`.
 - `backend.run` is a path inside the plugin folder. No arguments, no paths outside.
 - Each permission maps to something the host can enforce, or it's marked as review-only:
 

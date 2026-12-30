@@ -90,11 +90,9 @@ mod tests {
 
     #[test]
     fn already_logged_in_is_found_anywhere() {
-        for value in [
-            json!({"message": "alreadyLogin"}),
-            json!({"ALREADY_LOGIN": 1}),
-            json!({"data": [{"why": "user alreadylogin"}]}),
-        ] {
+        for value in
+            [json!({"message": "alreadyLogin"}), json!({"ALREADY_LOGIN": 1}), json!({"data": [{"why": "user alreadylogin"}]})]
+        {
             assert_eq!(login(&reply(value)), Err(RouterError::LoggedInElsewhere));
         }
     }

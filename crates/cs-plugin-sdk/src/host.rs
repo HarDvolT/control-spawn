@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cs_ipc::line;
 use cs_ipc::rpc::{Message, RpcError};
-use cs_model::{Battery, CapabilityKind, LightState, Pointer};
+use cs_model::{Battery, CapabilityKind, LightState, Network, Pointer};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, HidDevice, LogLevel, ToHost};
 use serde::Serialize;
@@ -128,6 +128,11 @@ impl Host {
     /// How a mouse is set, whole each time.
     pub async fn pointer(&self, device: &str, state: &Pointer) {
         self.update(device, CapabilityKind::Pointer, state).await;
+    }
+
+    /// How a router is connected, whole each time.
+    pub async fn network(&self, device: &str, state: &Network) {
+        self.update(device, CapabilityKind::Network, state).await;
     }
 
     async fn update(&self, device: &str, capability: CapabilityKind, state: &impl Serialize) {

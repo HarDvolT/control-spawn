@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
-use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, PluginId, Pointer};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
 use cs_plugin_protocol::manifest::Manifest;
 use cs_plugin_protocol::messages::{self as msg, HealthState, LogLevel, ToHost, ToPlugin, params};
 use cs_plugin_protocol::{PROTOCOL_VERSION, code, limits};
@@ -75,6 +75,10 @@ pub enum Event {
     Pointer {
         device: DeviceId,
         state: Pointer,
+    },
+    Network {
+        device: DeviceId,
+        state: Network,
     },
     Happened {
         event: String,
@@ -166,6 +170,8 @@ pub struct Session {
     liveness: Liveness,
     /// Seen in this run, so they can be blacked out of the log.
     secrets: BTreeSet<String>,
+    /// Changed before it was ready for them.
+    late_settings: Option<Map<String, Value>>,
     out: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
 }
@@ -188,6 +194,7 @@ impl Session {
             patience: Patience::default(),
             liveness: Liveness::default(),
             secrets: BTreeSet::new(),
+            late_settings: None,
             out: VecDeque::new(),
             events: VecDeque::new(),
         };
@@ -265,9 +272,14 @@ impl Session {
 
     /// All settings, not only the new ones.
     pub fn settings_changed(&mut self, settings: Map<String, Value>) {
-        if self.phase == Phase::Running {
-            let params = json!(msg::SettingsChanged { settings });
-            self.send(&Message::Notification { method: ToPlugin::SettingsChanged.as_str().into(), params });
+        match self.phase {
+            Phase::Running => {
+                let params = json!(msg::SettingsChanged { settings });
+                self.send(&Message::Notification { method: ToPlugin::SettingsChanged.as_str().into(), params });
+            }
+            // It was sent the old ones with `initialize`, and may be working with them by now.
+            Phase::Starting { .. } => self.late_settings = Some(settings),
+            Phase::Stopping { .. } | Phase::Over => {}
         }
     }
 
@@ -450,9 +462,10 @@ impl Session {
                             self.events.push_back(Event::Light { device, state: known.light.clone() });
                         }
                     }
-                    // These two are read whole each time, so there is nothing to keep from before.
+                    // These are read whole each time, so there is nothing to keep from before.
                     CapabilityKind::Battery => self.events.push_back(Event::Battery { device, state: params(state)? }),
                     CapabilityKind::Pointer => self.events.push_back(Event::Pointer { device, state: params(state)? }),
+                    CapabilityKind::Network => self.events.push_back(Event::Network { device, state: params(state)? }),
                     other => return Err(RpcError::new(code::NOT_ALLOWED, format!("{other} can't be shown yet."))),
                 }
             }
@@ -515,6 +528,9 @@ impl Session {
         }
         self.phase = Phase::Running;
         self.events.push_back(Event::Ready { sdk: clean(&hello.sdk, 40) });
+        if let Some(settings) = self.late_settings.take() {
+            self.settings_changed(settings);
+        }
     }
 
     fn call(&mut self, method: ToPlugin, params: &impl Serialize, until: Moment) -> Result<u64, RpcError> {

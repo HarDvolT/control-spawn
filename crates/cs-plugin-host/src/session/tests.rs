@@ -268,6 +268,19 @@ fn before_hello_nothing_works_and_a_wrong_hello_ends_it() {
     assert_eq!(talk.events(), [Event::Over(Ending::Refused("No network.".into()))]);
 }
 
+/// Somebody presses Save while the plugin is still starting with the old address.
+#[test]
+fn settings_that_change_before_hello_come_right_after_it() {
+    let mut talk = Talk::new();
+    talk.sent();
+    let settings = json!({ "address": "192.0.2.1" });
+    talk.0.settings_changed(settings.as_object().unwrap().clone());
+    assert!(talk.sent().is_empty());
+    talk.says(json!({"id":1,"result":{"sdk":"0.1.0","capabilities":["light@1"]}}), s(0));
+    let sent = talk.sent();
+    assert_eq!((sent.len(), &sent[0]["method"], &sent[0]["params"]["settings"]), (1, &json!("settings.changed"), &settings));
+}
+
 #[test]
 fn an_endless_line_ends_it() {
     let mut talk = Talk::running();

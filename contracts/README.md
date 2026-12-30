@@ -5,7 +5,7 @@ What the parts of Control Spawn 2 send each other, as [JSON Schema](https://json
 | File | What it describes |
 |---|---|
 | `light@1.schema.json` | The state of a lamp, and the arguments of `set` |
-| `battery@1.schema.json`, `pointer@1.schema.json` | The state of a battery and of a mouse. Only readings so far |
+| `battery@1.schema.json`, `pointer@1.schema.json`, `network@1.schema.json` | The state of a battery, a mouse and a router. Only readings so far |
 | `plugin.schema.json` | A plugin's `plugin.json` |
 
 The Rust types are written by hand for now, and a test compares them with these files. Generating them, as the [plan](../docs/rust/crates-and-ci.md) says, pays off when there are more contracts.

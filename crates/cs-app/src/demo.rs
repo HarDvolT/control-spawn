@@ -1,7 +1,7 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
-use cs_ipc::core::{self, Device, Plugin, PluginState, Snapshot};
-use cs_model::{Battery, CapabilityKind, LightState, Pointer};
+use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
+use cs_model::{Battery, CapabilityKind, LightState, Network, Pointer};
 
 use crate::state::*;
 
@@ -60,24 +60,54 @@ pub fn state(scene: &str) -> State {
 }
 
 fn plugins() -> Snapshot {
-    let running =
-        |id: &str, name: &str| id.parse().ok().map(|id| Plugin { id, name: name.into(), state: PluginState::Running, why: None });
-    let mouse = "com.controlspawn.logitech:pretend".parse().ok().map(|id| Device {
-        id,
-        name: "PRO X Superlight 2".into(),
-        model: Some("Logitech".into()),
-        capabilities: vec![CapabilityKind::Pointer, CapabilityKind::Battery],
-        health: core::Health::Online,
-        reason: None,
-        light: LightState::default(),
-        wanted: LightState::default(),
-        by: None,
-        by_hand: false,
+    let running = |id: &str, name: &str, setup| {
+        id.parse().ok().map(|id| Plugin { id, name: name.into(), state: PluginState::Running, why: None, setup })
+    };
+    let device = |id: &str, name: &str, model: &str, capabilities| {
+        id.parse().ok().map(|id| Device {
+            id,
+            name: name.into(),
+            model: Some(model.into()),
+            capabilities,
+            health: core::Health::Online,
+            reason: None,
+            light: LightState::default(),
+            wanted: LightState::default(),
+            by: None,
+            by_hand: false,
+            battery: None,
+            pointer: None,
+            network: None,
+        })
+    };
+    let desk = vec![CapabilityKind::Pointer, CapabilityKind::Battery];
+    let mouse = device("com.controlspawn.logitech:pretend", "PRO X Superlight 2", "Logitech", desk).map(|mouse| Device {
         battery: Battery::new(Some(87), Some(false)).ok(),
         pointer: Pointer::new(Some(1600), Some(2000)).ok(),
+        ..mouse
     });
-    let plugins = [running("com.controlspawn.logitech", "Logitech"), running("com.controlspawn.yeelight", "Yeelight")];
-    Snapshot { devices: mouse.into_iter().collect(), plugins: plugins.into_iter().flatten().collect() }
+    let mut network = Network::new(Some(true), Some("5G NSA, n78".into()), Some(64), Some(4)).ok();
+    if let Some(network) = &mut network {
+        network.devices = Some(11);
+    }
+    let router = device("com.controlspawn.zlt:pretend", "5G router", "ZLT X17M", vec![CapabilityKind::Network]);
+    let router = router.map(|router| Device { network, ..router });
+    let field = |name: &str, label: &str, hint: &str, filled| Field {
+        name: name.into(),
+        label: label.into(),
+        hint: Some(hint.into()),
+        filled,
+    };
+    let form = vec![
+        field("address", "Address", "What you type in the browser to open the router's page", Filled::Text("192.0.2.1".into())),
+        field("password", "Password", "The one of the router's page, not of the Wi-Fi", Filled::Secret(true)),
+    ];
+    let plugins = [
+        running("com.controlspawn.logitech", "Logitech", Vec::new()),
+        running("com.controlspawn.yeelight", "Yeelight", Vec::new()),
+        running("com.controlspawn.zlt", "ZLT 5G router", form),
+    ];
+    Snapshot { devices: mouse.into_iter().chain(router).collect(), plugins: plugins.into_iter().flatten().collect() }
 }
 
 /// Lamps that match the PC take its new colour, as the service would tell them to.

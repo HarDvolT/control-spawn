@@ -1,36 +1,46 @@
 [package]
-name = "controlspawn-zlt"
+name = "zlt"
+description = "The ZLT X17M 5G router for Control Spawn: network, signal and how many devices use it. Reads only."
 version = "0.1.0"
-description = "Read-only client for the ZLT X17M 5G router, the base of Control Spawn's router plugin"
-edition = "2024"
+edition.workspace = true
 rust-version = "1.95"
-license = "MPL-2.0"
-publish = false
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+default-run = "zlt"
 
-# Standalone for now. Delete this line when plugins/zlt joins the repository's Cargo workspace.
-[workspace]
+[lints]
+workspace = true
 
-# Not in src/bin: the repository ignores every folder named "bin".
+[[bin]]
+name = "zlt"
+path = "src/main.rs"
+
+# A small tool to try the router part alone. Not in src/bin: the repository ignores every folder named "bin".
 [[bin]]
 name = "zlt-status"
 path = "src/zlt-status.rs"
 
-[lints.rust]
-unsafe_code = "forbid"
-
 [dependencies]
+cs-plugin-sdk.workspace = true
 getrandom = "0.4.4"
 # The operating system's own TLS (Schannel on Windows), the same one the C# version uses.
 native-tls = "0.2.18"
 rpassword = "8.0.0"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde.workspace = true
+serde_json.workspace = true
 sha2 = "0.11.3"
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # net.rs uses ureq's "unversioned" transport API, which may change in a minor release: stay on 3.6.
 ureq = { version = "~3.6.1", default-features = false }
 zeroize = "1.9.2"
 
 [dev-dependencies]
+cs-core = { path = "../../crates/cs-core" }
+cs-ipc.workspace = true
+cs-model.workspace = true
+cs-plugin-host.workspace = true
+cs-plugin-protocol.workspace = true
 rcgen = "0.14"
 # Only for the pretend router in the tests. It works the same on Windows and Linux.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

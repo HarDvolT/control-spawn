@@ -4,7 +4,10 @@
 //! time, so a window that missed one has lost nothing.
 
 use cs_model::control::Source;
-use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, PluginId, Pointer};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
+use std::collections::BTreeMap;
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -53,6 +56,8 @@ pub struct Device {
     pub battery: Option<Battery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<Pointer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Network>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +106,34 @@ pub struct Plugin {
     /// What went wrong last, for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// What the user can type in for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<Field>,
+}
+
+/// One line of a plugin's form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    pub name: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// What was typed in. For a secret only whether there is one: it never leaves the core.
+    pub filled: Filled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Filled {
+    /// Empty when there is nothing yet.
+    Text(String),
+    Secret(bool),
+}
+
+impl Field {
+    pub fn is_empty(&self) -> bool {
+        matches!(&self.filled, Filled::Secret(false)) || matches!(&self.filled, Filled::Text(text) if text.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +165,19 @@ pub enum Ask {
     /// On is also "Try again" for a plugin that failed too often.
     #[serde(rename = "plugin.turn")]
     TurnPlugin { plugin: PluginId, on: bool },
+    #[serde(rename = "plugin.setUp")]
+    SetUpPlugin { plugin: PluginId, answers: Answers },
+}
+
+/// By the name of the field. A field that is missing stays as it is, and an empty one is forgotten.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answers(pub BTreeMap<String, String>);
+
+// Written by hand, so a password can't end up in a log through `{:?}`.
+impl fmt::Debug for Answers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Answers({:?}, hidden)", self.0.keys())
+    }
 }
 
 impl Ask {
@@ -143,7 +189,7 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 5] = ["hello", "light.set", "device.giveBack", "devices.find", "plugin.turn"];
+        const METHODS: [&str; 6] = ["hello", "light.set", "device.giveBack", "devices.find", "plugin.turn", "plugin.setUp"];
         if !METHODS.contains(&method) {
             return Err(RpcError::new(code::METHOD_NOT_FOUND, "The core doesn't know that request."));
         }
@@ -175,7 +221,15 @@ mod tests {
                 Ask::TurnPlugin { plugin: lamp.plugin().clone(), on: false },
                 r#"{"jsonrpc":"2.0","id":3,"method":"plugin.turn","params":{"on":false,"plugin":"com.example.lamp"}}"#,
             ),
+            (
+                Ask::SetUpPlugin {
+                    plugin: lamp.plugin().clone(),
+                    answers: Answers([("key".to_owned(), "geheim".to_owned())].into()),
+                },
+                r#"{"jsonrpc":"2.0","id":3,"method":"plugin.setUp","params":{"answers":{"key":"geheim"},"plugin":"com.example.lamp"}}"#,
+            ),
         ] {
+            assert!(!format!("{ask:?}").contains("geheim"));
             assert_eq!(serde_json::to_string(&ask.clone().into_request(3)).unwrap(), line);
             let Ok(Message::Request { method, params, .. }) = Message::parse(line) else { panic!("{line}") };
             assert_eq!(Ask::from_request(&method, params), Ok(ask));
@@ -193,7 +247,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_reads_back() {
-        let line = r##"{"devices":[{"id":"com.example.lamp:1","name":"Desk lamp","capabilities":["light@1"],"health":"online","light":{"on":true,"color":"#112233"},"wanted":{"on":true},"by":{"who":"scene","name":"Night"},"byHand":false}],"plugins":[{"id":"com.example.lamp","name":"Lamps","state":"gaveUp","why":"It failed."}]}"##;
+        let line = r##"{"devices":[{"id":"com.example.lamp:1","name":"Desk lamp","capabilities":["light@1"],"health":"online","light":{"on":true,"color":"#112233"},"wanted":{"on":true},"by":{"who":"scene","name":"Night"},"byHand":false}],"plugins":[{"id":"com.example.lamp","name":"Lamps","state":"gaveUp","why":"It failed.","setup":[{"name":"address","label":"Address","filled":{"text":"192.0.2.1"}},{"name":"key","label":"Key","hint":"On its box","filled":{"secret":false}}]}]}"##;
         let snapshot: Snapshot = serde_json::from_str(line).unwrap();
         assert_eq!(serde_json::to_string(&snapshot).unwrap(), line);
         assert_eq!(snapshot.devices[0].by, Some(By::Scene("Night".into())));

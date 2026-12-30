@@ -365,10 +365,7 @@ mod tests {
         assert_eq!(trend(&up, 15.0), Some(Trend::Up));
         assert_eq!(trend(&down, 10.0), Some(Trend::Down));
         assert_eq!(trend(&steady, 15.0), Some(Trend::Steady));
-        assert_eq!(
-            trend(&[(0.0, Some(40.0)), (5.0, None), (10.0, Some(50.0)), (15.0, Some(60.0))], 15.0),
-            Some(Trend::Up)
-        );
+        assert_eq!(trend(&[(0.0, Some(40.0)), (5.0, None), (10.0, Some(50.0)), (15.0, Some(60.0))], 15.0), Some(Trend::Up));
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! Keeps the plugins running, and carries what the [`Hub`] decides to them and to the window.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cs_ipc::core::{Ask, Snapshot};
+use cs_ipc::core::{Answers, Ask, Field, Filled, Snapshot};
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::PluginId;
 use cs_model::control::Moment;
@@ -12,14 +13,15 @@ use cs_plugin_host::runner::{Launcher, Order, Report, Runner};
 use cs_plugin_host::session::Ask as Wants;
 use cs_plugin_host::{Allowed, Ending, Event, State};
 use cs_plugin_protocol::code;
-use cs_plugin_protocol::manifest::Manifest;
-use cs_plugin_protocol::messages::LogLevel;
-use serde_json::Map;
+use cs_plugin_protocol::manifest::{self, FieldKind, Manifest};
+use cs_plugin_protocol::messages::{LogLevel, Secret};
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::hub::{Change, Hub, Went};
+use crate::store::{LONGEST_SECRET, Store};
 use crate::usb::{self, Question, Usb};
 
 /// One change per lamp is on its way at most, so this is plenty for a scene with many lamps.
@@ -59,6 +61,8 @@ pub struct Core {
     usb: Option<Arc<dyn Usb>>,
     /// One thread for each plugin that may use a USB device. It ends when this end is dropped.
     usb_desks: BTreeMap<PluginId, std::sync::mpsc::Sender<Question>>,
+    store: Option<Store>,
+    forms: BTreeMap<PluginId, Vec<manifest::Field>>,
     runners: JoinSet<()>,
     reports: mpsc::Receiver<(PluginId, Report)>,
     for_plugins: mpsc::Sender<(PluginId, Report)>,
@@ -78,6 +82,8 @@ impl Core {
             plugins: BTreeMap::new(),
             usb: None,
             usb_desks: BTreeMap::new(),
+            store: None,
+            forms: BTreeMap::new(),
             runners: JoinSet::new(),
             reports,
             for_plugins,
@@ -94,12 +100,18 @@ impl Core {
         self.usb = Some(usb);
     }
 
+    /// Before the plugins. Without it, nothing can be typed in for them.
+    pub fn use_store(&mut self, store: Store) {
+        self.store = Some(store);
+    }
+
     /// Has to be called inside Tokio.
     pub fn add_plugin<L: Launcher + 'static>(&mut self, manifest: &Manifest, launcher: L, data_dir: String) {
         let id = manifest.id.clone();
         let (orders, for_runner) = mpsc::channel(ORDERS);
         let (tell, mut told) = mpsc::channel(8);
-        let runner = Runner::new(launcher, Allowed::from(manifest), data_dir, Map::new(), for_runner, tell);
+        let settings = self.store.as_ref().map(|store| store.settings(&id)).unwrap_or_default();
+        let runner = Runner::new(launcher, Allowed::from(manifest), data_dir, settings, for_runner, tell);
         self.runners.spawn(runner.run());
         let (everyone, name) = (self.for_plugins.clone(), id.clone());
         self.runners.spawn(async move {
@@ -119,7 +131,9 @@ impl Core {
             }
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
-        self.plugins.insert(id, orders);
+        self.plugins.insert(id.clone(), orders);
+        self.forms.insert(id.clone(), manifest.setup.clone());
+        self.show_form(&id);
     }
 
     /// Runs until `stop` is done. The plugins' processes are gone when this returns.
@@ -187,14 +201,16 @@ impl Core {
             Report::Plugin { event: Event::Over(Ending::Stopped), .. } => {}
             Report::Plugin { event: Event::Over(ending), .. } => self.hub.plugin_trouble(id, format!("Last time, {ending}.")),
             Report::Plugin { event: Event::Asks { id: ask, ask: wants }, run } => {
-                if matches!(wants, Wants::HidList | Wants::HidRequest(_))
-                    && let Some(desk) = self.usb_desks.get(id)
-                    && desk.send(Question { run, id: ask, ask: wants }).is_ok()
-                {
-                    return;
+                let usb = matches!(wants, Wants::HidList | Wants::HidRequest(_));
+                let mut question = Question { run, id: ask, ask: wants };
+                if let Some(desk) = self.usb_desks.get(id).filter(|_| usb) {
+                    match desk.send(question) {
+                        Ok(()) => return,
+                        Err(back) => question = back.0,
+                    }
                 }
-                let no = Err(RpcError::new(code::NOT_ALLOWED, "This version of the core can't do that yet."));
-                self.order(id, Order::Answer { run, id: ask, result: no });
+                let result = self.kept(id, question.ask);
+                self.order(id, Order::Answer { run, id: ask, result });
             }
             // The window shows it as long as the plugin has nothing better to show.
             Report::Plugin { event: Event::Log { level: LogLevel::Warning | LogLevel::Error, text }, .. } => {
@@ -216,11 +232,83 @@ impl Core {
                 }
                 Ok(())
             }
+            Ask::SetUpPlugin { plugin, answers } => self.set_up(&plugin, &answers),
             Ask::TurnPlugin { plugin, on } => {
                 let sent = self.order(&plugin, if on { Order::TurnOn } else { Order::TurnOff });
                 if sent { Ok(()) } else { Err(RpcError::new(code::NOT_ALLOWED, "That plugin can't be turned on or off now.")) }
             }
         }
+    }
+
+    /// Small files, so this doesn't get a thread of its own.
+    fn kept(&mut self, plugin: &PluginId, wants: Wants) -> Result<Value, RpcError> {
+        let Some(store) = &self.store else { return Err(cannot()) };
+        // The host checked that the manifest names the secret.
+        match wants {
+            Wants::SecretGet(name) => {
+                let value = store.secret(plugin, &name).map_err(|why| not_kept("read", &why))?;
+                Ok(json!(Secret { value }))
+            }
+            Wants::SecretSet(set) => {
+                if set.value.len() > LONGEST_SECRET {
+                    return Err(RpcError::new(rpc::code::INVALID_PARAMS, "That secret is too long."));
+                }
+                store.save_secret(plugin, &set.name, &set.value).map_err(|why| not_kept("saved", &why))?;
+                self.show_form(plugin);
+                Ok(json!({}))
+            }
+            _ => Err(cannot()),
+        }
+    }
+
+    fn set_up(&mut self, plugin: &PluginId, answers: &Answers) -> Result<(), RpcError> {
+        let wrong = |words: String| RpcError::new(rpc::code::INVALID_PARAMS, words);
+        let (Some(store), Some(form)) = (&self.store, self.forms.get(plugin)) else { return Err(cannot()) };
+        // All of it is checked before any of it is kept.
+        for (name, text) in &answers.0 {
+            let Some(field) = form.iter().find(|field| field.name == *name) else {
+                return Err(wrong("The plugin doesn't ask for that.".into()));
+            };
+            if text.len() > LONGEST_SECRET || text.chars().any(char::is_control) {
+                return Err(wrong(format!("{} can't be used like that.", field.label)));
+            }
+        }
+        let mut settings = store.settings(plugin);
+        for field in form {
+            let Some(text) = answers.0.get(&field.name) else { continue };
+            match field.kind {
+                FieldKind::Secret => {
+                    store.save_secret(plugin, &field.name, text).map_err(|why| not_kept("saved", &why))?;
+                }
+                FieldKind::Text if text.trim().is_empty() => drop(settings.remove(&field.name)),
+                FieldKind::Text => drop(settings.insert(field.name.clone(), text.trim().into())),
+            }
+        }
+        store.save_settings(plugin, &settings).map_err(|why| not_kept("saved", &why))?;
+        self.show_form(plugin);
+        // Also when only a secret is new, or nothing: to the plugin it means that the user wants it to try again.
+        if self.order(plugin, Order::Settings(settings)) {
+            Ok(())
+        } else {
+            Err(RpcError::new(code::OFFLINE, "It's saved, but the plugin is busy. Turn it off and on again."))
+        }
+    }
+
+    fn show_form(&mut self, plugin: &PluginId) {
+        let (Some(store), Some(form)) = (&self.store, self.forms.get(plugin)) else { return };
+        let settings = store.settings(plugin);
+        let fields = form.iter().map(|field| Field {
+            name: field.name.clone(),
+            label: field.label.clone(),
+            hint: field.hint.clone(),
+            filled: match field.kind {
+                FieldKind::Text => Filled::Text(settings.get(&field.name).and_then(Value::as_str).unwrap_or_default().to_owned()),
+                // One that can't be opened has to be typed in again.
+                FieldKind::Secret => Filled::Secret(matches!(store.secret(plugin, &field.name), Ok(Some(_)))),
+            },
+        });
+        let fields = fields.collect();
+        self.hub.plugin_setup(plugin, fields);
     }
 
     /// What it finds comes as news. If it can't look now, it looks again by itself or when somebody asks.
@@ -231,4 +319,13 @@ impl Core {
     fn order(&self, id: &PluginId, order: Order) -> bool {
         self.plugins.get(id).is_some_and(|plugin| plugin.try_send(order).is_ok())
     }
+}
+
+fn cannot() -> RpcError {
+    RpcError::new(code::NOT_ALLOWED, "This version of the core can't do that yet.")
+}
+
+/// The reason is Windows' own words about a file. It never holds what is in it.
+fn not_kept(what: &str, why: &io::Error) -> RpcError {
+    RpcError::new(rpc::code::INTERNAL, format!("It couldn't be {what}: {why}"))
 }

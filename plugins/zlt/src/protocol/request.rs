@@ -52,24 +52,13 @@ struct Body<'a> {
 
 impl Request {
     pub fn login(username: &str, password: &str, token: &str) -> Self {
-        Self::Login {
-            username: username.to_owned(),
-            password_hash: hash_password(token, password),
-            token: token.to_owned(),
-        }
+        Self::Login { username: username.to_owned(), password_hash: hash_password(token, password), token: token.to_owned() }
     }
 
     /// The JSON body. All four messages go out as an HTTP POST; `method` is the router's own field.
     pub fn to_json(&self) -> Vec<u8> {
-        let read = |cmd, session| Body {
-            cmd,
-            method: "GET",
-            username: None,
-            passwd: None,
-            token: None,
-            session,
-            single_login: None,
-        };
+        let read =
+            |cmd, session| Body { cmd, method: "GET", username: None, passwd: None, token: None, session, single_login: None };
         let body = match self {
             Self::GetToken => read(CMD_GET_TOKEN, ""),
             Self::Signal { session } => read(CMD_SIGNAL, session),
@@ -123,10 +112,7 @@ mod tests {
     #[test]
     fn bodies_match_the_csharp_version() {
         let json = |request: Request| String::from_utf8(request.to_json()).unwrap();
-        assert_eq!(
-            json(Request::GetToken),
-            r#"{"cmd":"3830c61a-620d-47da-ae47-33d8401401c4","method":"GET","sessionId":""}"#
-        );
+        assert_eq!(json(Request::GetToken), r#"{"cmd":"3830c61a-620d-47da-ae47-33d8401401c4","method":"GET","sessionId":""}"#);
         assert_eq!(
             json(Request::Signal { session: "s".into() }),
             r#"{"cmd":"89af35c9-b448-4fc7-a477-828a3e9467f8","method":"GET","sessionId":"s"}"#

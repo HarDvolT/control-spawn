@@ -1,15 +1,16 @@
 //! The client and the poller against a pretend router. All data is made up.
+#![allow(clippy::unwrap_used)] // Clippy lets #[test] functions unwrap, but not the helpers beside them.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use controlspawn_zlt::client::{RouterClient, Transport};
-use controlspawn_zlt::error::RouterError;
-use controlspawn_zlt::poll::Poller;
-use controlspawn_zlt::protocol::request::Request;
 use serde_json::{Value, json};
+use zlt::client::{RouterClient, Transport};
+use zlt::error::RouterError;
+use zlt::poll::Poller;
+use zlt::protocol::request::Request;
 
 const PASSWORD: &str = "made-up";
 const TOKEN: &str = "example-token";

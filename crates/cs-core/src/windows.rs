@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cs_core::core::{Core, Door};
+use cs_core::store::{Store, Vault};
 use cs_core::usb::{Line, Plugged, Usb};
 use cs_core::{plugins, serve};
 use cs_plugin_protocol::manifest::Hid;
-use cs_win::{Boxed, hid};
+use cs_win::{Boxed, hid, secret};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
@@ -36,6 +37,7 @@ pub fn run() -> io::Result<()> {
         let pipe = only_core().await?;
         let (mut core, door) = Core::new();
         core.use_usb(Arc::new(WindowsUsb));
+        core.use_store(Store::new(data.clone(), WindowsVault));
         for found in plugins::find(&installed)? {
             let manifest = match found.manifest {
                 Ok(manifest) => manifest,
@@ -62,6 +64,17 @@ pub fn run() -> io::Result<()> {
         .await;
         Ok(())
     })
+}
+
+struct WindowsVault;
+
+impl Vault for WindowsVault {
+    fn seal(&self, text: &[u8], purpose: &[u8]) -> io::Result<Vec<u8>> {
+        secret::seal(text, purpose)
+    }
+    fn open(&self, sealed: &[u8], purpose: &[u8]) -> io::Result<Vec<u8>> {
+        secret::open(sealed, purpose)
+    }
 }
 
 struct WindowsUsb;

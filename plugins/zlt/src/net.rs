@@ -15,8 +15,7 @@ use native_tls::{TlsConnector, TlsStream};
 use sha2::{Digest, Sha256};
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
-    Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, TcpConnector, Transport as Socket,
-    TransportAdapter,
+    Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, TcpConnector, Transport as Socket, TransportAdapter,
 };
 use ureq::{Agent, Error};
 
@@ -82,11 +81,8 @@ impl HttpsTransport {
 impl Transport for HttpsTransport {
     fn send(&mut self, request: &Request) -> Result<Vec<u8>, RouterError> {
         lock(&self.certificate).changed = false;
-        let result = self
-            .agent
-            .post(&self.url)
-            .content_type("application/json; charset=utf-8")
-            .send(request.to_json().as_slice());
+        let result =
+            self.agent.post(&self.url).content_type("application/json; charset=utf-8").send(request.to_json().as_slice());
         let mut response = result.map_err(|error| {
             if lock(&self.certificate).changed { RouterError::CertificateChanged } else { unreachable(&error) }
         })?;
@@ -122,13 +118,9 @@ fn host_of(address: &str) -> Result<&str, RouterError> {
             && !label.starts_with('-')
             && !label.ends_with('-')
     };
-    let port_ok = port
-        .is_none_or(|port| port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0));
-    if host.len() <= 253 && host.split('.').all(label_ok) && port_ok {
-        Ok(host)
-    } else {
-        Err(RouterError::InvalidAddress)
-    }
+    let port_ok =
+        port.is_none_or(|port| port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0));
+    if host.len() <= 253 && host.split('.').all(label_ok) && port_ok { Ok(host) } else { Err(RouterError::InvalidAddress) }
 }
 
 fn lock(certificate: &Mutex<Certificate>) -> MutexGuard<'_, Certificate> {

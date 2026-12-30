@@ -1,6 +1,8 @@
 //! What the Plugins page says.
 
-use cs_ipc::core::{Plugin, PluginState};
+use std::collections::BTreeMap;
+
+use cs_ipc::core::{Answers, Device, Field, Filled, Health, Plugin, PluginState};
 use cs_model::PluginId;
 
 use crate::state::State;
@@ -13,20 +15,29 @@ pub struct Row {
     /// Whether the switch is on: somebody wants it to run, also while it is starting again.
     pub on: bool,
     pub trouble: bool,
+    /// What it asks the user to type in. Often nothing.
+    pub setup: Vec<Field>,
+    /// It can't work before something is typed in.
+    pub waits: bool,
 }
 
 pub fn rows(state: &State) -> Vec<Row> {
     let Some(core) = &state.core else { return Vec::new() };
-    let devices = |id: &PluginId| core.devices.iter().filter(|d| d.id.plugin() == id).count();
-    core.plugins.iter().map(|plugin| row(plugin, devices(&plugin.id))).collect()
+    let devices = |id: &PluginId| core.devices.iter().filter(|d| d.id.plugin() == id).collect::<Vec<_>>();
+    core.plugins.iter().map(|plugin| row(plugin, &devices(&plugin.id))).collect()
 }
 
-fn row(plugin: &Plugin, devices: usize) -> Row {
+fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
+    let empty: Vec<&str> = plugin.setup.iter().filter(|f| f.is_empty()).map(|f| f.label.as_str()).collect();
+    let waits = !empty.is_empty() || devices.iter().any(|d| d.health == Health::NeedsSetup);
     let why = |words: &str| match &plugin.why {
         Some(why) => format!("{words} {why}"),
         None => words.to_owned(),
     };
-    let words = match (plugin.state, devices) {
+    let words = match (plugin.state, devices.len()) {
+        (PluginState::Running, _) if !empty.is_empty() => {
+            format!("Press Set up and type in: {}.", empty.join(", ").to_lowercase())
+        }
         // The one thing everybody trips over, so it is said right here.
         (PluginState::Running, 0) if plugin.id.as_str() == "com.controlspawn.yeelight" => {
             why("Running. Nothing found yet. A lamp only answers when LAN Control is on in the Yeelight app.")
@@ -35,7 +46,10 @@ fn row(plugin: &Plugin, devices: usize) -> Row {
             why("Running. Nothing found yet. It knows the PRO X Superlight 2, and a sleeping mouse shows up when you move it.")
         }
         (PluginState::Running, 0) => why("Running. Nothing found yet."),
-        (PluginState::Running, 1) => "Running. One device.".into(),
+        (PluginState::Running, 1) => match &devices[0].reason {
+            Some(reason) => format!("Running. {reason}"),
+            None => "Running. One device.".into(),
+        },
         (PluginState::Running, n) => format!("Running. {n} devices."),
         (PluginState::Starting, _) => why("Starting."),
         (PluginState::Restarting, _) => why("Starting again."),
@@ -48,7 +62,29 @@ fn row(plugin: &Plugin, devices: usize) -> Row {
         words,
         on: !matches!(plugin.state, PluginState::Off | PluginState::GaveUp),
         trouble: matches!(plugin.state, PluginState::Restarting | PluginState::GaveUp),
+        setup: plugin.setup.clone(),
+        waits,
     }
+}
+
+/// What to know before filling in the form.
+pub fn note(plugin: &PluginId) -> &'static str {
+    match plugin.as_str() {
+        "com.controlspawn.zlt" => {
+            "The router lets in one program at a time. So first turn the router off in the settings of today's app, or \
+             the two throw each other out. The password stays on this PC, locked with your Windows account."
+        }
+        _ => "Passwords stay on this PC, locked with your Windows account.",
+    }
+}
+
+/// Only what is new. A secret that was left empty stays the one it was.
+pub fn answers(setup: &[Field], typed: &[String]) -> Answers {
+    let new = setup.iter().zip(typed).filter(|(field, typed)| match &field.filled {
+        Filled::Text(old) => old != *typed,
+        Filled::Secret(_) => !typed.is_empty(),
+    });
+    Answers(new.map(|(field, typed)| (field.name.clone(), typed.clone())).collect::<BTreeMap<_, _>>())
 }
 
 #[cfg(test)]
@@ -72,5 +108,33 @@ mod tests {
             assert_eq!((row.words.as_str(), row.on, row.trouble), (words, on, trouble));
         }
         assert_eq!(rows(&State::default()), []);
+    }
+
+    #[test]
+    fn a_plugin_says_what_it_waits_for() {
+        let mut state = demo::state("Gaming");
+        let router = |state: &State| rows(state).into_iter().find(|row| row.id.as_str() == "com.controlspawn.zlt").unwrap();
+        assert!(!router(&state).waits);
+        let core = state.core.as_mut().unwrap();
+        let device = core.devices.iter_mut().find(|d| d.id.plugin().as_str() == "com.controlspawn.zlt").unwrap();
+        (device.health, device.reason) = (Health::NeedsSetup, Some("The router refused the password.".into()));
+        let row = router(&state);
+        assert_eq!((row.words.as_str(), row.waits), ("Running. The router refused the password.", true));
+        for plugin in &mut state.core.as_mut().unwrap().plugins {
+            for field in &mut plugin.setup {
+                field.filled = if field.name == "password" { Filled::Secret(false) } else { Filled::Text(String::new()) };
+            }
+        }
+        assert_eq!(router(&state).words, "Press Set up and type in: address, password.");
+    }
+
+    #[test]
+    fn only_what_is_new_is_sent() {
+        let field = |name: &str, filled| Field { name: name.into(), label: name.into(), hint: None, filled };
+        let form = [field("address", Filled::Text("192.0.2.1".into())), field("password", Filled::Secret(true))];
+        let new = |address: &str, password: &str| answers(&form, &[address.to_owned(), password.to_owned()]).0;
+        assert!(new("192.0.2.1", "").is_empty());
+        assert_eq!(new("", "").into_iter().collect::<Vec<_>>(), [("address".to_owned(), String::new())]);
+        assert_eq!(new("192.0.2.1", "x").into_keys().collect::<Vec<_>>(), ["password"]);
     }
 }
