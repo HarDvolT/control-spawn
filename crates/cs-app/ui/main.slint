@@ -424,14 +424,14 @@ export component MainWindow inherits Window {
             padding: 32px;
             spacing: 12px;
             Label {
-                text: root.page < 0 ? "Control Spawn preview" : !root.lost ? root.pages[root.page] + " comes next" :root.link == Link.connecting ? "Looking for your PC" : "Control Spawn's service isn't running";
+                text: root.page < 0 ? "Control Spawn preview" : !root.lost ? root.pages[root.page] + " comes next" : root.link == Link.connecting ? "Looking for your PC" : "Control Spawn's service isn't running";
                 font-size: 24px;
                 font-weight: 500;
                 wrap: word-wrap;
                 overflow: clip;
             }
             Label {
-                text: root.page < 0 ? root.about-words : !root.lost ? "This page isn't built yet.Today's app still has everything." : root.link == Link.connecting ? "This takes a second." : "We can't check your fans from here. Start today's app, or look around with pretend numbers.";
+                text: root.page < 0 ? root.about-words : !root.lost ? "This page isn't built yet. Today's app still has everything." : root.link == Link.connecting ? "This takes a second." : "We can't check your fans from here. Start today's app, or look around with pretend numbers.";
                 font-size: 16px;
                 color: Look.soft;
                 wrap: word-wrap;
@@ -445,7 +445,8 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 if root.page != 0: Button { text: "Back to Overview"; main: true; clicked => { root.page = 0; } }
                 if root.page == 0: Button { text: "Try again"; main: true; clicked => { root.look-again(); } }
-                if root.page == 0: Button { text: "Use pretend numbers"; clicked => { root.pretend(); } }            }
+                if root.page == 0: Button { text: "Use pretend numbers"; clicked => { root.pretend(); } }
+            }
         }
     }
 
