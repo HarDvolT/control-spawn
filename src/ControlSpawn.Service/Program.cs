@@ -76,7 +76,20 @@ public static class Program
                 }
             });
         }
+        if (!mock && !observe && OperatingSystem.IsWindows()) RestoreLeftoverFans(host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("fans"));
         await host.RunAsync();
+    }
+
+    /// <summary>Before the first fan write: hand back whatever an earlier run of this boot left on the chip.</summary>
+    private static void RestoreLeftoverFans(ILogger logger)
+    {
+        try
+        {
+            if (LhmFanReset.RestoreLeftover() is not { } result) return;
+            if (result.Confirmed) logger.LogInformation("Fans written earlier this boot are back on BIOS control: {Handback}", result.Detail);
+            else logger.LogError("Fans written earlier this boot may not be back on BIOS control (headers {Headers}): {Handback}", string.Join(", ", result.Unconfirmed), result.Detail);
+        }
+        catch (Exception e) { logger.LogError("Could not hand back fans left from an earlier run ({ErrorType})", e.GetType().Name); }
     }
 
     private static void ConnectLibraryLogging(ILoggerFactory factory)

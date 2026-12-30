@@ -23,6 +23,7 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
     private readonly IGpuSensorClient? gpuClient;
     private Computer? computer;
     private readonly Dictionary<int, IControl> controls = new();
+    private readonly Dictionary<int, int> fullTicks = new();
     private readonly FanBaselineGate baseline = new(new FanBaselineStore(), BootIdentity.Current);
     private LhmFanChipDefaults? fanChip;
     private readonly Dictionary<IHardware, DateTime> dimmReads = new();
@@ -188,10 +189,24 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
             // LHM saves the "BIOS" values on its first write in this process. After a crash that is our own last speed, so
             // the values saved earlier this boot are given to it instead. No baseline, no write.
             baseline.BeforeWrite(header, fanChip ?? throw new InvalidOperationException("The fan chip is not available."));
-            control.SetSoftware(header == 7 ? 100 : Math.Clamp(percent, 0, 100));
+            float value = header == 7 ? 100 : Math.Clamp(percent, 0, 100);
+            control.SetSoftware(value);
+            if (value >= 100) ConfirmFull(header); else fullTicks.Remove(header);
         }
     }
-    public void SetDefault(int header) { lock (gate) { controls[header].SetDefault(); ConfirmDefault(header); baseline.Restored(header); } }
+    public void SetDefault(int header) { lock (gate) { fullTicks.Remove(header); controls[header].SetDefault(); ConfirmDefault(header); baseline.Restored(header); } }
+    /// <summary>
+    /// Full speed is the safety answer (hot CPU, lost sensors, the pump), so it must not be one of LHM's silently dropped writes.
+    /// LHM also skips a value it thinks it already sent, so a lost write would stay lost. Read back on the first full-speed
+    /// tick and every 5 s after; write again straight to the chip when it isn't manual mode at 255.
+    /// </summary>
+    private void ConfirmFull(int header)
+    {
+        int ticks = fullTicks.GetValueOrDefault(header); fullTicks[header] = ticks + 1;
+        if (ticks % 5 != 0 || fanChip is null) return;
+        try { if (!FanReadback.ConfirmFull(fanChip, header - 1)) ControlSpawnLog.Warning("fans", $"Fan header {header} did not confirm full speed."); }
+        catch (Exception e) { ControlSpawnLog.Failure("fans", e); }
+    }
     /// <summary>LHM drops a write when the chip's bus lock is busy for 10 ms, without saying so. Read back; try once more.</summary>
     private void ConfirmDefault(int header)
     {
@@ -200,9 +215,9 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
         int i = header - 1;
         try
         {
-            if (fanChip.Read().Modes[i] == bios.Modes[i]) return;
+            if (FanReadback.Matches(fanChip.Read(), bios, i)) return;
             fanChip.Restore(i, bios.Modes[i], bios.Duties[i]);
-            if (fanChip.Read().Modes[i] != bios.Modes[i]) ControlSpawnLog.Warning("fans", $"Fan header {header} did not go back to its BIOS setting.");
+            if (!FanReadback.Matches(fanChip.Read(), bios, i)) ControlSpawnLog.Warning("fans", $"Fan header {header} did not go back to its BIOS setting.");
         }
         catch (Exception e) { ControlSpawnLog.Failure("fans", e); }
     }

@@ -16,6 +16,11 @@ public sealed class StallWatch
     private readonly HashSet<int> seenSpinning = new(), stalled = new();
     public IReadOnlyCollection<int> Stalled => stalled;
     public bool PumpStalled => stalled.Contains(Pump);
+    /// <summary>True once the pump has spun in this run.</summary>
+    public bool PumpSeen => seenSpinning.Contains(Pump);
+    /// <summary>A header that spun in an earlier run: if it never starts in this one, that is a stall too. Without this, a pump
+    /// dead from power-on would never be flagged, because an empty header also reads 0 rpm.</summary>
+    public void SpunBefore(int header) => seenSpinning.Add(header);
 
     /// <returns>Headers that stalled on this call, for logging once.</returns>
     public IReadOnlyList<int> Observe(HardwareSnapshot current, IEnumerable<int> headers, TimeSpan now, Func<int, bool> measuring, Func<int, double> floor)

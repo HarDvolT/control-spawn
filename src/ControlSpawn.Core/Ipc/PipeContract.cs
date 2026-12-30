@@ -178,7 +178,9 @@ public sealed record RouterDetails(RadioCell? Nr = null, RadioCell? Lte = null,
 
 /// <summary>Conflicts and warnings the UI should surface (e.g. "AsusFanControlService is running").</summary>
 public sealed record ServiceHealth(bool Mock, bool Elevated, IReadOnlyList<string> Warnings, bool FanFailsafeActive,
-    string? Version = null, DateTimeOffset? LastFailsafe = null, string? LastFailsafeReason = null);
+    string? Version = null, DateTimeOffset? LastFailsafe = null, string? LastFailsafeReason = null, HandbackStatus? Handback = null);
+/// <summary>Whether FanGuard stands ready to give the fans back to the BIOS if the service stops. Null from an older service.</summary>
+public enum HandbackStatus { Armed, NotNeeded, NotRunning, Asleep }
 
 // Additive protocol-1 spatial lighting types. Coordinates use top-left origin.
 public sealed record MapPoint(double X, double Y);

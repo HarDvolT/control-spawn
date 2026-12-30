@@ -14,6 +14,16 @@ public sealed partial class ServiceRuntime : IServiceRuntime, IAsyncDisposable
     private readonly bool mock;
     private FanGuardKeeper? fanGuard;
     private TimeSpan sensorCycle = TimeSpan.FromSeconds(-1);
+    // Sleep: the fans go to the BIOS before Windows sleeps, and stay there until sensors have read again after wake.
+    private readonly object powerGate = new();
+    private bool asleep;
+    private volatile bool guardReady;
+    /// <summary>What the Fans page says about the BIOS hand-back: from the guard's real state, never a fixed "Armed".</summary>
+    private HandbackStatus Handback =>
+        Observe || controls.Headers.Count == 0 ? HandbackStatus.NotNeeded
+        : Volatile.Read(ref asleep) ? HandbackStatus.Asleep
+        : mock || guardReady ? HandbackStatus.Armed : HandbackStatus.NotRunning;
+    private TimeSpan wokeAt = TimeSpan.MinValue;
     private readonly bool enableFanGuard;
     private readonly IClock clock = new SystemClock();
     private readonly ISensorSource sensors;
@@ -236,7 +246,7 @@ public sealed partial class ServiceRuntime : IServiceRuntime, IAsyncDisposable
             CustomEnabled = value.LedLayers.GetValueOrDefault(d.Id)?.CustomEnabled == true }).ToArray();
         // The app's top bar shows the first warning, and a stopped pump outranks everything else.
         var health = new ServiceHealth(mock, isElevated, warnings.Values.OrderBy(w => w == PumpWarning ? 0 : 1).ThenBy(w => w, StringComparer.Ordinal).ToArray(), isFailsafe,
-            typeof(ServiceRuntime).Assembly.GetName().Version?.ToString(), lastFailsafe, lastFailsafeReason);
+            typeof(ServiceRuntime).Assembly.GetName().Version?.ToString(), lastFailsafe, lastFailsafeReason, Handback);
         var lamps = value.ConfiguredLamps.Select(c => (liveLamps.TryGetValue(c.Id, out var liveLamp) ? (liveLamp.HandedOff ? liveLamp with { Follow = c.Follow, Name = c.Name } : liveLamp with { On = c.On, Brightness = c.Brightness, Follow = c.Follow, Color = c.Color, Kelvin = c.Follow == "own" ? c.Kelvin : null, Name = c.Name }) : null) ?? new LampState("yeelink.light.color5", false, c.On, c.Brightness, c.Color, c.Follow, "not configured", c.Id, c.Name, c.DeviceId, c.LastHost ?? c.Host)).ToArray();
         var state = StateAssembler.Assemble(sensors, value, controls.Headers, synced, lamps.FirstOrDefault(), router, health) with { Lamps = lamps, History = samples };
         state = state with { Fans = WithInsight(state.Fans), FanRpm = new Dictionary<int, FanRpmMap>(fanRpm) };
@@ -260,6 +270,7 @@ public sealed partial class ServiceRuntime : IServiceRuntime, IAsyncDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stop.Token);
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; RestoreDefaults(); linked.Cancel(); };
         Console.CancelKeyPress += cancel;
+        using var power = mock ? null : PowerEvents.Register(OnSuspend, OnResume);
         List<IControlSpawnModule> modules = [new SensorModule(this), new FanModule(this), new RgbModule(this), new LampModule(this), new RouterModule(this),
             new HealthModule(this), new CaptureModule(this, true), new CaptureModule(this, false), new DiscoveryModule(this), new ApplianceModule(this)];
         if (!mock)
@@ -760,6 +771,24 @@ public sealed partial class ServiceRuntime : IServiceRuntime, IAsyncDisposable
         finally { Interlocked.Exchange(ref speedRunning, 0); }
     }
     public void RestoreDefaults() => fans.RestoreDefaults();
+
+    /// <summary>Windows is about to sleep: give the fans to the BIOS and tell FanGuard not to time out while we are away.</summary>
+    internal void OnSuspend()
+    {
+        lock (powerGate)
+        {
+            if (asleep) return;
+            asleep = true;
+            RestoreDefaults();
+            fanGuard?.Pause();
+        }
+        ControlSpawnLog.Warning("fans", "The PC is going to sleep, so the fans are back on BIOS control.");
+    }
+
+    internal void OnResume()
+    {
+        lock (powerGate) { if (!asleep) return; asleep = false; wokeAt = clock.Elapsed; }
+    }
     internal void RestoreDefaultsForForcedExit() => fans.RestoreDefaultsForForcedExit();
     public async ValueTask DisposeAsync()
     {

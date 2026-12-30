@@ -29,6 +29,16 @@ public sealed class StallWatchTests
     }
 
     [Fact]
+    public void PumpThatSpunInAnEarlierRunButNeverStartsIsAStall()
+    {
+        var watch = new StallWatch();
+        watch.SpunBefore(StallWatch.Pump);
+        for (int t = 0; t < 5; t++) Assert.Empty(Tick(watch, Fans((7, 0, 100)), t));
+        Assert.Equal([7], Tick(watch, Fans((7, 0, 100)), 5));
+        Assert.True(watch.PumpStalled);
+    }
+
+    [Fact]
     public void PumpThatNeverSpunOrVanishedReadingFollowTheSameRulesAsFans()
     {
         var never = new StallWatch();

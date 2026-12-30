@@ -10,6 +10,10 @@ public interface IFanGuard : IDisposable
     bool Stalled => false;
     /// <summary>Never blocks. Throws <see cref="IOException"/> when the guard has exited.</summary>
     void Beat();
+    /// <summary>Before sleep, once the fans are back with the BIOS: the guard waits for the next beat instead of timing out.
+    /// Beats are dropped until <see cref="Resume"/>, so a fan tick racing the suspend can't end the pause.</summary>
+    void Pause() { }
+    void Resume() { }
 }
 
 /// <summary>
@@ -58,6 +62,8 @@ public sealed class FanGuardKeeper(Func<IFanGuard> start, TimeProvider? time = n
     }
 
     public void Beat() { lock (gate) guard?.Beat(); }
+    public void Pause() { lock (gate) guard?.Pause(); }
+    public void Resume() { lock (gate) guard?.Resume(); }
 
     public void Dispose()
     {
@@ -88,9 +94,10 @@ public sealed class FanGuardProcess : IFanGuard
     private readonly Process process;
     private readonly SemaphoreSlim pending = new(0, 1);
     private readonly Thread writer;
+    private readonly object writeGate = new();
     private long writeStartedAt;
     private bool writeFailed;
-    private volatile bool disposed;
+    private volatile bool disposed, paused;
 
     public FanGuardProcess()
     {
@@ -113,7 +120,24 @@ public sealed class FanGuardProcess : IFanGuard
     public void Beat()
     {
         if (process.HasExited) throw new IOException("Fan guard exited.");
+        if (paused) return;
         try { if (pending.CurrentCount == 0) pending.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    public void Pause()
+    {
+        paused = true;
+        // Windows sleeps soon after the suspend notice returns, so wait a little for the line to go out. If it doesn't, the
+        // guard's clock still stops during sleep; on wake it times out and hands back again, which is safe.
+        var write = Task.Run(() => Write("pause"));
+        try { write.Wait(500); } catch (AggregateException) { }
+    }
+
+    public void Resume() => paused = false;
+
+    private void Write(string line)
+    {
+        lock (writeGate) { process.StandardInput.WriteLine(line); process.StandardInput.Flush(); }
     }
 
     private void WriteBeats()
@@ -123,7 +147,7 @@ public sealed class FanGuardProcess : IFanGuard
             pending.Wait();
             if (disposed) return;
             Volatile.Write(ref writeStartedAt, Stopwatch.GetTimestamp());
-            try { process.StandardInput.WriteLine("beat"); process.StandardInput.Flush(); }
+            try { Write("beat"); }
             catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { Volatile.Write(ref writeFailed, true); return; }
             finally { Volatile.Write(ref writeStartedAt, 0); }
         }

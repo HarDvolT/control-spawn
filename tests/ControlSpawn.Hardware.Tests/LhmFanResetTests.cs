@@ -159,6 +159,13 @@ public sealed class LhmFanResetTests
             if (SkipWrites > 0) { SkipWrites--; return; }
             Modes[index] = mode; Duties[index] = duty;
         }
+        public int Writes { get; private set; }
+        public void Write(int index, byte duty)
+        {
+            Writes++;
+            if (SkipWrites > 0) { SkipWrites--; return; }
+            Modes[index] = 0; Duties[index] = duty;
+        }
     }
 
     private sealed class FakeComputer : LhmFanReset.IFanResetComputer
