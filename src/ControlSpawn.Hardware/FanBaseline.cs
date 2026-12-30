@@ -136,8 +136,14 @@ internal sealed class FanBaselineGate(FanBaselineStore store, Func<BootIdentity>
         if (Baseline is null)
         {
             var now = boot();
-            Baseline = store.Load(now);
-            if (Baseline is null && store.WroteThisBoot(now))
+            var saved = store.Load(now);
+            if (saved is not null)
+            {
+                // A save that failed after the baseline was written left no mark: set it before any write, or refuse the write.
+                if (!store.WroteThisBoot(now)) store.MarkWritten(now);
+                Baseline = saved;
+            }
+            else if (store.WroteThisBoot(now))
             {
                 // We already drove the fans this boot, so the chip holds our speed, not the BIOS one. Never save that.
                 var full = FanBaseline.FullSpeed(now);

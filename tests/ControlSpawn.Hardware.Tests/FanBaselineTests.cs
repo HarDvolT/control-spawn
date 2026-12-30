@@ -104,6 +104,28 @@ public sealed class FanBaselineTests : IDisposable
     }
 
     [Fact]
+    public void AMarkThatFailedToSaveIsSavedBeforeTheNextWrite()
+    {
+        int marks = 0;
+        var store = new FanBaselineStore(directory, path =>
+        {
+            Directory.CreateDirectory(path);
+            // Second call is MarkWritten on the first try: fail it once.
+            if (++marks == 2) throw new IOException("disk full");
+        }, _ => true);
+        var gate = new FanBaselineGate(store, () => ThisBoot);
+        var chip = new FakeChip(Bios());
+
+        Assert.Throws<IOException>(() => gate.BeforeWrite(2, chip));
+        Assert.Empty(chip.Seeds);
+        Assert.False(store.WroteThisBoot(ThisBoot));
+
+        gate.BeforeWrite(2, chip);
+        Assert.True(store.WroteThisBoot(ThisBoot));
+        Assert.Single(chip.Seeds);
+    }
+
+    [Fact]
     public void AMarkFromAnotherBootDoesNotCount()
     {
         var store = Store();
