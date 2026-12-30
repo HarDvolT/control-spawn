@@ -1,0 +1,375 @@
+//! Every device we know, what it shows, what it should show, and who asked for that. No I/O and no clock.
+//!
+//! A lamp has at most one change on its way. While that one runs, newer wishes only change what the lamp should show
+//! in the end. So dragging a slider sends a lamp as many steps as it can take, and always the last one.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use cs_ipc::core::{self as wire, By, Health, PluginState, Snapshot};
+use cs_ipc::rpc::RpcError;
+use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
+use cs_model::{CapabilityKind, DeviceId, LightSet, LightState, PluginId};
+use cs_plugin_host::{Event, State};
+use cs_plugin_protocol::code;
+use cs_plugin_protocol::messages::HealthState;
+
+/// A lamp that shows something else this soon after our own change is still busy with ours: it fades, or it answers late.
+const SETTLES_WITHIN: Duration = Duration::from_secs(5);
+/// How long a change waits that the plugin had no room for.
+const TRY_AGAIN_AFTER: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Default)]
+pub struct Hub {
+    control: Control,
+    plugins: BTreeMap<PluginId, Plugin>,
+    devices: BTreeMap<DeviceId, Known>,
+    changed: bool,
+    told: Snapshot,
+}
+
+#[derive(Debug)]
+struct Plugin {
+    name: String,
+    state: PluginState,
+    why: Option<String>,
+}
+
+#[derive(Debug)]
+struct Known {
+    name: String,
+    model: Option<String>,
+    capabilities: Vec<CapabilityKind>,
+    health: Health,
+    reason: Option<String>,
+    /// What the lamp says it shows.
+    shows: LightState,
+    /// What it was told, or changed to by itself. Only the difference to what it should show is ever sent.
+    told: LightState,
+    /// When we last had to do with each field.
+    sent: Sent,
+    /// A change is on its way.
+    busy: bool,
+    not_before: Moment,
+}
+
+#[derive(Debug, Default)]
+struct Sent {
+    on: Option<Moment>,
+    brightness: Option<Moment>,
+    tone: Option<Moment>,
+}
+
+/// One change for the plugin of this device. Tell [`Hub::done`] how it went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub device: DeviceId,
+    pub set: LightSet,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Went {
+    Well,
+    Wrong(RpcError),
+    /// The plugin never got it, because it had no room.
+    NoRoom,
+}
+
+impl Hub {
+    pub fn add_plugin(&mut self, id: PluginId, name: String) {
+        self.plugins.insert(id, Plugin { name, state: PluginState::Starting, why: None });
+        self.changed = true;
+    }
+
+    /// The user changes a light.
+    pub fn set(&mut self, device: &DeviceId, set: &LightSet) -> Result<(), RpcError> {
+        let Some(known) = self.devices.get(device) else { return Err(gone()) };
+        if !known.capabilities.contains(&CapabilityKind::Light) {
+            return Err(RpcError::new(code::NOT_ALLOWED, "This device has no light."));
+        }
+        self.control.ask(device.clone(), want(set.get()), Source::App, Until::GiveBack);
+        self.changed = true;
+        Ok(())
+    }
+
+    /// The scene, or whatever else is below the user's own change, shows again.
+    pub fn give_back(&mut self, device: &DeviceId) -> Result<(), RpcError> {
+        if !self.devices.contains_key(device) {
+            return Err(gone());
+        }
+        self.changed |= self.control.give_back(device);
+        Ok(())
+    }
+
+    pub fn control(&mut self) -> &mut Control {
+        self.changed = true;
+        &mut self.control
+    }
+
+    pub fn plugin_state(&mut self, id: &PluginId, state: State) {
+        let Some(plugin) = self.plugins.get_mut(id) else { return };
+        plugin.state = match state {
+            State::Installed | State::Starting => PluginState::Starting,
+            State::Running { .. } => PluginState::Running,
+            State::Failed { .. } => PluginState::Restarting,
+            State::Stopping | State::Stopped => PluginState::Off,
+            State::Disabled => PluginState::GaveUp,
+        };
+        self.changed = true;
+        if plugin.state == PluginState::Running {
+            plugin.why = None;
+            return;
+        }
+        let name = &plugin.name;
+        let reason = match plugin.state {
+            PluginState::Off => format!("{name} is turned off."),
+            PluginState::GaveUp => format!("{name} failed too often. Turn it on again to use this."),
+            _ => format!("{name} is starting again."),
+        };
+        for (_, known) in self.devices.iter_mut().filter(|(device, _)| device.plugin() == id) {
+            // Nobody can say how the lamp is until the plugin finds it again.
+            (known.health, known.reason, known.busy) = (Health::Offline, Some(reason.clone()), false);
+        }
+    }
+
+    /// Why it stopped or didn't start, for the user.
+    pub fn plugin_trouble(&mut self, id: &PluginId, why: String) {
+        if let Some(plugin) = self.plugins.get_mut(id) {
+            plugin.why = Some(why);
+            self.changed = true;
+        }
+    }
+
+    pub fn heard(&mut self, event: Event, now: Moment) {
+        match event {
+            Event::Added { device, name, model, capabilities } => {
+                let known = self.devices.entry(device).or_insert_with(|| Known {
+                    name: String::new(),
+                    model: None,
+                    capabilities: Vec::new(),
+                    health: Health::Unknown,
+                    reason: None,
+                    shows: LightState::default(),
+                    told: LightState::default(),
+                    sent: Sent::default(),
+                    busy: false,
+                    not_before: Moment::ZERO,
+                });
+                (known.name, known.model, known.capabilities) = (name, model, capabilities);
+            }
+            Event::Removed(device) => {
+                self.devices.remove(&device);
+            }
+            Event::Health { device, state, reason } => {
+                let Some(known) = self.devices.get_mut(&device) else { return };
+                let was_here = matches!(known.health, Health::Online | Health::Slow);
+                (known.health, known.reason) = (health(state), reason);
+                if !was_here && matches!(known.health, Health::Online | Health::Slow) {
+                    // While it was gone, somebody may have changed it, or it lost power and forgot. So it is told
+                    // everything again, and its first words aren't a change by hand.
+                    (known.told, known.shows) = (LightState::default(), LightState::default());
+                }
+            }
+            Event::Light { device, state } => {
+                let Some(known) = self.devices.get_mut(&device) else { return };
+                let by_hand = known.hears(&state, now);
+                if by_hand != Want::default() {
+                    self.control.ask(device, by_hand, Source::Outside, Until::GiveBack);
+                }
+            }
+            // Nobody listens to these yet, and [`Event::Answered`] never gets here.
+            _ => return,
+        }
+        self.changed = true;
+    }
+
+    /// The next change that has to go out now. Call it until it returns None.
+    pub fn next_change(&mut self, now: Moment) -> Option<Change> {
+        for (device, known) in &mut self.devices {
+            let ready = !known.busy && now >= known.not_before && matches!(known.health, Health::Online | Health::Slow);
+            if !ready {
+                continue;
+            }
+            let Some(set) = known.missing(&wanted(&self.control, device)) else { continue };
+            known.sends(&set, now);
+            return Some(Change { device: device.clone(), set });
+        }
+        None
+    }
+
+    pub fn done(&mut self, change: &Change, went: &Went, now: Moment) {
+        let Some(known) = self.devices.get_mut(&change.device) else { return };
+        known.busy = false;
+        known.touches(change.set.get(), now);
+        if *went == Went::NoRoom {
+            known.not_before = now + TRY_AGAIN_AFTER;
+            known.forgets(change.set.get());
+        }
+        // After an error, the same change isn't sent again by itself: a lamp that says no would hear it forever. When
+        // the lamp was only away, it is told everything as soon as it is back.
+    }
+
+    /// When [`Hub::next_change`] may have something new although nothing happened.
+    pub fn wake_at(&self, now: Moment) -> Option<Moment> {
+        self.devices.values().map(|d| d.not_before).filter(|at| *at > now).min()
+    }
+
+    /// What the window shows, if it changed since the last time.
+    pub fn news(&mut self) -> Option<Snapshot> {
+        if !std::mem::take(&mut self.changed) {
+            return None;
+        }
+        let now = self.snapshot();
+        (now != self.told).then(|| {
+            self.told.clone_from(&now);
+            now
+        })
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let devices = self.devices.iter().map(|(id, known)| {
+            let outcome = self.control.outcome(id);
+            let by = outcome.controlled_by();
+            wire::Device {
+                id: id.clone(),
+                name: known.name.clone(),
+                model: known.model.clone(),
+                capabilities: known.capabilities.clone(),
+                health: known.health,
+                reason: known.reason.clone(),
+                light: known.shows.clone(),
+                wanted: shown(&wanted(&self.control, id)),
+                by: by.map(By::from),
+                by_hand: by.is_some_and(|by| by.tier() == Tier::Hand),
+            }
+        });
+        let plugins = self.plugins.iter().map(|(id, plugin)| wire::Plugin {
+            id: id.clone(),
+            name: plugin.name.clone(),
+            state: plugin.state,
+            why: plugin.why.clone(),
+        });
+        Snapshot { devices: devices.collect(), plugins: plugins.collect() }
+    }
+}
+
+impl Known {
+    /// Takes what the lamp says, and returns what somebody else changed.
+    fn hears(&mut self, state: &LightState, now: Moment) -> Want {
+        let quiet = |sent: Option<Moment>| !self.busy && sent.is_none_or(|at| now.saturating_sub(at) >= SETTLES_WITHIN);
+        let (new, old, told) = (want(state), want(&self.shows), want(&self.told));
+        let on = other(new.on, old.on, told.on).filter(|_| quiet(self.sent.on));
+        let brightness = other(new.brightness, old.brightness, told.brightness).filter(|_| quiet(self.sent.brightness));
+        let tone = other(new.tone, old.tone, told.tone).filter(|_| quiet(self.sent.tone));
+        self.shows = state.clone();
+        let by_hand = Want { on, brightness, tone };
+        // It shows this already, so nobody has to tell it.
+        self.remember(&shown(&by_hand));
+        by_hand
+    }
+
+    /// What has to be sent so that the lamp shows this.
+    fn missing(&self, wanted: &Want) -> Option<LightSet> {
+        let told = want(&self.told);
+        let mut set = shown(wanted);
+        if wanted.on == told.on {
+            set.on = None;
+        }
+        if wanted.on == Some(false) {
+            // A lamp that is off refuses the rest, or goes on again. It gets the rest when it is turned on.
+            (set.brightness, set.color, set.kelvin) = (None, None, None);
+        }
+        if wanted.brightness == told.brightness {
+            set.brightness = None;
+        }
+        if wanted.tone == told.tone {
+            (set.color, set.kelvin) = (None, None);
+        }
+        if set == LightState::default() { None } else { LightSet::new(set).ok() }
+    }
+
+    fn sends(&mut self, set: &LightSet, now: Moment) {
+        self.busy = true;
+        self.remember(set.get());
+        self.touches(set.get(), now);
+    }
+
+    fn touches(&mut self, set: &LightState, now: Moment) {
+        if set.on.is_some() {
+            self.sent.on = Some(now);
+        }
+        if set.brightness.is_some() {
+            self.sent.brightness = Some(now);
+        }
+        if set.color.is_some() || set.kelvin.is_some() {
+            self.sent.tone = Some(now);
+        }
+    }
+
+    fn remember(&mut self, set: &LightState) {
+        self.told.on = set.on.or(self.told.on);
+        self.told.brightness = set.brightness.or(self.told.brightness);
+        if set.color.is_some() || set.kelvin.is_some() {
+            (self.told.color, self.told.kelvin) = (set.color, set.kelvin);
+        }
+    }
+
+    fn forgets(&mut self, set: &LightState) {
+        if set.on.is_some() {
+            self.told.on = None;
+        }
+        if set.brightness.is_some() {
+            self.told.brightness = None;
+        }
+        if set.color.is_some() || set.kelvin.is_some() {
+            (self.told.color, self.told.kelvin) = (None, None);
+        }
+    }
+}
+
+/// What the lamp says now, if it is a change and not ours. Its first words only say how it is.
+fn other<T: Copy + PartialEq>(new: Option<T>, old: Option<T>, told: Option<T>) -> Option<T> {
+    new.filter(|_| old.is_some() && old != new && told != new)
+}
+
+/// A lamp that names a colour and a white shows the colour: the white is what it remembers.
+fn want(light: &LightState) -> Want {
+    let tone = light.color.map(Tone::Color).or(light.kelvin.map(Tone::White));
+    Want { on: light.on, brightness: light.brightness, tone }
+}
+
+fn wanted(control: &Control, device: &DeviceId) -> Want {
+    let outcome = control.outcome(device);
+    Want {
+        on: outcome.on.map(|won| won.value),
+        brightness: outcome.brightness.map(|won| won.value),
+        tone: outcome.tone.map(|won| won.value),
+    }
+}
+
+fn shown(want: &Want) -> LightState {
+    let (color, kelvin) = match want.tone {
+        Some(Tone::Color(color)) => (Some(color), None),
+        Some(Tone::White(kelvin)) => (None, Some(kelvin)),
+        // Comes with the lights of the PC. Until then the lamp keeps its colour.
+        Some(Tone::FollowPc) | None => (None, None),
+    };
+    LightState { on: want.on, brightness: want.brightness, color, kelvin }
+}
+
+fn health(state: HealthState) -> Health {
+    match state {
+        HealthState::Online => Health::Online,
+        HealthState::Slow => Health::Slow,
+        HealthState::Offline => Health::Offline,
+        HealthState::NeedsSetup => Health::NeedsSetup,
+        HealthState::Unsupported => Health::Unsupported,
+    }
+}
+
+fn gone() -> RpcError {
+    RpcError::new(code::OFFLINE, "That device isn't there any more.")
+}
+
+#[cfg(test)]
+mod tests;

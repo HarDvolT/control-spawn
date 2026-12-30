@@ -1,28 +1,33 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
 //! saves what the window shows and stops, `--scene`, `--page` and `--size` choose what that is, and `--check` says in
-//! words if today's service answers.
+//! words if today's service answers, and if the plugins beside this program run.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::process::ExitCode;
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use cs_app::core;
 use cs_app::demo;
-use cs_app::devices::{self, Device, LampChange};
+use cs_app::devices::{self, Device, LampChange, Which};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
+use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
 use cs_app::state::{Lighting, State};
 use cs_app::view::{self, Home, Icon, Mood};
+use cs_ipc::core::{Ask, PluginState, Snapshot};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 /// What Slint makes of the files in `ui/`. Our own rules don't fit written-out code.
 mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{DeviceRow, EffectRow, LineRow, Link, LookRow, MainWindow, PanelRow, RoomRow, Stage};
+use ui::{DeviceRow, EffectRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
@@ -70,6 +75,19 @@ fn check() -> Result<(), Failed> {
         .block_on(async { tokio::time::timeout(Duration::from_secs(20), follow).await })
         .map_err(|_| "no service in 20 seconds")?;
     println!("{:#?}", view::home(&*seen.ok_or("no state")?));
+    let Some(_core) = start_core() else { return Ok(()) };
+    // Kept open until the end: without anybody to ask, there is nobody to listen for.
+    let (_asks, asked) = tokio::sync::mpsc::unbounded_channel();
+    let mut last = None;
+    let follow = core::follow(asked, |news| {
+        let core::News::Snapshot(snapshot) = news else { return true };
+        let run = !snapshot.plugins.is_empty() && snapshot.plugins.iter().all(|p| p.state == PluginState::Running);
+        last = Some(snapshot);
+        !run
+    });
+    let done = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(30), follow).await });
+    println!("{last:#?}");
+    done.map_err(|_| "the plugins don't run after 30 seconds")?;
     Ok(())
 }
 
@@ -79,11 +97,18 @@ fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32,
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
-    let shown = Arc::new(Shown { state: Mutex::default(), lights: lights(window.as_weak())? });
+    let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
+    let shown = Arc::new(Shown {
+        state: Mutex::default(),
+        core: Mutex::default(),
+        asks,
+        pretends: AtomicBool::default(),
+        lights: lights(window.as_weak())?,
+    });
     let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
     window.set_effects(ModelRc::new(VecModel::from(effects)));
     on_window(&window, MainWindow::on_choose_scene, &shown, |window, shown, chosen: i32| {
-        if window.get_link() != Link::Pretend {
+        if !shown.pretends() {
             return only_looks(window, "scenes");
         }
         if let Some(scene) = usize::try_from(chosen).ok().and_then(|i| demo::SCENES.get(i)) {
@@ -92,17 +117,21 @@ fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32,
     });
     listen_to_lighting(&window, &shown);
     listen_to_devices(&window, &shown);
+    listen_to_plugins(&window, &shown);
+    // Ends the core when the window ends, whichever way that is.
+    let mut core = None;
     if pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
-        shown.show(&window, demo::state(chosen.unwrap_or(demo::SCENES[0])));
+        shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
     } else {
-        follow(window.as_weak(), shown.clone())?;
+        core = start_core();
+        follow(window.as_weak(), shown.clone(), asked)?;
     }
     window.on_pretend({
         let (window, shown) = (window.as_weak(), shown.clone());
         move || {
             if let Some(window) = window.upgrade() {
-                shown.show(&window, demo::state(demo::SCENES[0]));
+                shown.pretend(&window, demo::SCENES[0]);
             }
         }
     });
@@ -119,11 +148,12 @@ fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32,
     if let Some(file) = picture {
         let weak = window.as_weak();
         let since = Instant::now();
+        let has_core = core.is_some();
         photographer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
             if let Some(window) = weak.upgrade() {
                 // Without a service there are no colours to wait for, only the dark picture itself.
                 let ready = match window.get_link() {
-                    Link::Live | Link::Pretend => window.get_settled(),
+                    Link::Live | Link::Pretend => window.get_settled() && (window.get_core() || !has_core),
                     Link::Gone => window.get_scene().size().width > 0,
                     Link::Connecting => false,
                 };
@@ -139,6 +169,7 @@ fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32,
         });
     }
     window.run()?;
+    drop(core);
     Ok(())
 }
 
@@ -151,6 +182,11 @@ fn photograph(window: &MainWindow, file: &str) -> Result<(), Failed> {
 /// What the window shows now.
 struct Shown {
     state: Mutex<State>,
+    /// What the core said last. It has a pipe of its own, so it comes at other times than the rest.
+    core: Mutex<Option<Snapshot>>,
+    asks: tokio::sync::mpsc::UnboundedSender<Ask>,
+    /// The made-up PC of this window, and nothing real. Today's service can pretend too, but then it is asked and heard.
+    pretends: AtomicBool,
     lights: mpsc::Sender<Wish>,
 }
 
@@ -167,7 +203,12 @@ struct Wish {
 const DEVICES: i32 = 1;
 
 impl Shown {
-    fn show(&self, window: &MainWindow, state: State) {
+    fn show(&self, window: &MainWindow, mut state: State) {
+        // The pretend PC brings its own.
+        if state.core.is_none() {
+            state.core = self.core().clone();
+        }
+        put_plugins(window, &state);
         put(window, view::home(&state));
         put_look(window, &state.lighting);
         self.draw(window, &state);
@@ -186,9 +227,37 @@ impl Shown {
         let _ = self.lights.send(Wish { things, room, colours });
     }
 
+    fn pretend(&self, window: &MainWindow, scene: &str) {
+        self.pretends.store(true, Ordering::Relaxed);
+        self.show(window, demo::state(scene));
+    }
+
+    fn pretends(&self) -> bool {
+        self.pretends.load(Ordering::Relaxed)
+    }
+
+    /// The core has its own news. The rest stays as it is.
+    fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>) {
+        *self.core() = core;
+        // Without the rest there is nothing to show yet.
+        if !self.pretends() && matches!(window.get_link(), Link::Live | Link::Pretend) {
+            let state = State { core: None, ..self.state().clone() };
+            self.show(window, state);
+        }
+    }
+
+    fn ask(&self, ask: Ask) {
+        // Its thread ends with the window.
+        let _ = self.asks.send(ask);
+    }
+
+    // Whoever panicked left a whole value behind: these are only ever replaced or changed in one step.
     fn state(&self) -> MutexGuard<'_, State> {
-        // Whoever panicked left a whole state behind: it is only ever replaced or changed in one step.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn core(&self) -> MutexGuard<'_, Option<Snapshot>> {
+        self.core.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -217,7 +286,7 @@ fn on_window<A>(
 /// The Lighting page. Today's service takes changes from today's app only, so just the pretend PC changes.
 fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
     fn edit(window: &MainWindow, shown: &Shown, act: impl FnOnce(&mut Lighting, Option<Light>)) {
-        if window.get_link() != Link::Pretend {
+        if !shown.pretends() {
             return only_looks(window, "the lights");
         }
         let mut state = shown.state().clone();
@@ -262,16 +331,20 @@ fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
     });
 }
 
-/// The Devices page. Lamps change only in pretend, like the lights.
+/// The Devices page. The lamps of a plugin change, and the others only in pretend, like the lights.
 fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
     fn change(window: &MainWindow, shown: &Shown, change: LampChange) {
-        if window.get_link() != Link::Pretend {
-            return only_looks(window, "the lamps");
-        }
         let mut state = shown.state().clone();
         let picked = usize::try_from(window.get_device()).ok().and_then(|i| devices::all(&state).into_iter().nth(i));
-        let lamp = picked.and_then(|d| d.panel.lamp).and_then(|l| state.lamps.as_mut()?.get_mut(l.index));
-        if let Some(lamp) = lamp {
+        let index = match picked.and_then(|device| device.panel.lamp).map(|lamp| lamp.which) {
+            Some(Which::Core(device)) => return shown.ask(Ask::SetLight { device, set: devices::to_core(&change) }),
+            Some(Which::Service(index)) => index,
+            None => return,
+        };
+        if !shown.pretends() {
+            return only_looks(window, "this lamp");
+        }
+        if let Some(lamp) = state.lamps.as_mut().and_then(|lamps| lamps.get_mut(index)) {
             devices::change(lamp, &change);
             demo::match_lamps(&mut state);
             shown.show(window, state);
@@ -304,6 +377,35 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
     on_window(window, MainWindow::on_match_lamp, shown, |window, shown, matches: bool| {
         change(window, shown, LampChange { matches_pc: Some(matches), ..LampChange::default() });
     });
+}
+
+fn listen_to_plugins(window: &MainWindow, shown: &Arc<Shown>) {
+    let (weak, for_turn) = (window.as_weak(), shown.clone());
+    window.on_turn_plugin(move |plugin, on| {
+        let Some(window) = weak.upgrade() else { return };
+        if for_turn.pretends() {
+            return window.set_hint("This is a pretend plugin.".into());
+        }
+        let row = usize::try_from(plugin).ok().and_then(|i| plugins::rows(&for_turn.state()).into_iter().nth(i));
+        if let Some(row) = row {
+            for_turn.ask(Ask::TurnPlugin { plugin: row.id, on });
+        }
+    });
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_find_devices(move || {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_hint("Looking for devices. New ones show up by themselves.".into());
+        if !shown.pretends() {
+            shown.ask(Ask::FindDevices {});
+        }
+    });
+}
+
+fn put_plugins(window: &MainWindow, state: &State) {
+    window.set_core(state.core.is_some());
+    let rows = plugins::rows(state).into_iter();
+    let rows = rows.map(|row| PluginRow { name: row.name.into(), words: row.words.into(), on: row.on, trouble: row.trouble });
+    window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
 }
 
 fn put_devices(window: &MainWindow, all: &[Device]) {
@@ -347,6 +449,7 @@ fn put_devices(window: &MainWindow, all: &[Device]) {
         code: picked.code().into(),
         hue: picked.hue() as f32,
         matches: lamp.is_some_and(|l| l.matches_pc),
+        can_match: lamp.is_some_and(|l| l.can_match),
     });
 }
 
@@ -382,15 +485,46 @@ fn effect_row(effect: &Effect) -> EffectRow {
     EffectRow { name: effect.name.into(), c0, c1, c2, c3, c4 }
 }
 
-/// Listens to the service on a thread of its own. Once somebody chose the pretend numbers, real news is left out.
-fn follow(window: Weak<MainWindow>, shown: Arc<Shown>) -> Result<(), Failed> {
+/// Starts the program that runs the plugins, when it lies beside this one. It ends when nobody holds its input any
+/// more. If one runs already, the new one sees that and ends by itself.
+fn start_core() -> Option<Child> {
+    let program = std::env::current_exe().ok()?.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
+    if !program.is_file() {
+        return None;
+    }
+    let mut command = Command::new(program);
+    command.arg("--while-watched").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    // Without it the window only looks, and the Plugins page says so.
+    command.spawn().ok()
+}
+
+/// Listens to the service and to the core on a thread of its own. Once somebody chose the pretend numbers, real news is
+/// left out.
+fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<Ask>) -> Result<(), Failed> {
     std::thread::Builder::new().name("service".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        runtime.block_on(service::follow(move |news| {
+        let (for_core, its) = (window.clone(), shown.clone());
+        let core = core::follow(asked, move |news| {
+            let shown = its.clone();
+            for_core
+                .upgrade_in_event_loop(move |window| match news {
+                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(snapshot)),
+                    core::News::Gone => shown.heard_core(&window, None),
+                    core::News::Refused(why) => window.set_hint(why.into()),
+                })
+                .is_ok()
+        });
+        let service = service::follow(move |news| {
             let shown = shown.clone();
             window
                 .upgrade_in_event_loop(move |window| {
-                    if window.get_link() == Link::Pretend {
+                    if shown.pretends() {
                         return;
                     }
                     match news {
@@ -399,7 +533,8 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>) -> Result<(), Failed> {
                     }
                 })
                 .is_ok()
-        }));
+        });
+        runtime.block_on(async { tokio::join!(core, service) });
     })?;
     Ok(())
 }

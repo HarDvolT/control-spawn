@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use cs_ipc::core::Snapshot;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -19,6 +20,9 @@ pub struct State {
     pub scenes: Option<Vec<Scene>>,
     pub automations: Option<Automations>,
     pub health: Health,
+    /// What the new core says. It comes over a pipe of its own, and not at all when no core runs.
+    #[serde(skip)]
+    pub core: Option<Snapshot>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -94,6 +98,8 @@ pub struct Lamp {
     pub follow: String,
     /// Set when it shows white of this warmth instead of `color`.
     pub kelvin: Option<i32>,
+    /// The number Xiaomi gave it.
+    pub device_id: Option<u32>,
 }
 
 impl Lamp {

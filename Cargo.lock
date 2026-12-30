@@ -935,13 +935,33 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 name = "cs-app"
 version = "0.0.0"
 dependencies = [
+ "cs-core",
  "cs-ipc",
+ "cs-model",
  "image",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
  "tokio",
+]
+
+[[package]]
+name = "cs-core"
+version = "0.0.0"
+dependencies = [
+ "cs-ipc",
+ "cs-model",
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "cs-win",
+ "proptest",
+ "semver",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "yeelight",
 ]
 
 [[package]]
@@ -958,6 +978,7 @@ dependencies = [
 name = "cs-ipc"
 version = "0.0.0"
 dependencies = [
+ "cs-model",
  "proptest",
  "serde",
  "serde_json",

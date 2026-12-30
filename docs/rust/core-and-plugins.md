@@ -366,6 +366,8 @@ The real one is in `plugins/yeelight`. Two things changed from the first sketch.
 
 ## 5. Living with the C# service
 
+**Before stage 1: the core in the preview.** `controlspawn-core` exists as a normal program that the preview window starts and that ends with it. It runs with the user's own rights, with the plugins in their boxes, and only the folder it was unpacked in is searched for plugins. The window talks to it over `controlspawn-core`, a pipe of its own (`cs-ipc`, `core.rs`), which only the same user can write to. The window keeps today's pipe for everything else. A lamp that both sides reach shows once, and the plugin's side counts. Checking the plugins' signature, checking who the window is, and the pipe's own list of who may open it come with the service.
+
 **Main choice: the plugin host starts life inside the low-rights `ControlSpawnCore` service.** So stage 1 already tests the final sandbox. Until stage 4, the C# service and core talk over a temporary pipe, `controlspawn-bridge`, with the plugin protocol's device messages. It has two more: `secret.put` (C# to core only, for a new token or password typed in the app, after C# has saved it in its own store) and `settings.changed`. The C# service creates it with the same checks as the guardian pipe. The app pipe stays at protocol 1 until stage 4, then core serves protocol 2.
 
 | Stage | What switches | Who decides | Rollback |

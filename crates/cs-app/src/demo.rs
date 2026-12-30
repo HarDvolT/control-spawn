@@ -1,5 +1,7 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
+use cs_ipc::core::{Plugin, PluginState, Snapshot};
+
 use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
@@ -21,6 +23,7 @@ pub fn state(scene: &str) -> State {
         color: color.into(),
         follow: follow.into(),
         kelvin: None,
+        device_id: None,
     };
     State {
         system: System {
@@ -51,7 +54,14 @@ pub fn state(scene: &str) -> State {
         scenes: Some(SCENES.iter().map(|name| Scene { name: (*name).into() }).collect()),
         automations: Some(Automations { scene: Some(scene.into()) }),
         health: Health { mock: true, fan_failsafe_active: false, handback: Some("Armed".into()) },
+        core: Some(plugins()),
     }
+}
+
+fn plugins() -> Snapshot {
+    let running =
+        |id: &str, name: &str| id.parse().ok().map(|id| Plugin { id, name: name.into(), state: PluginState::Running, why: None });
+    Snapshot { devices: Vec::new(), plugins: running("com.controlspawn.yeelight", "Yeelight").into_iter().collect() }
 }
 
 /// Lamps that match the PC take its new colour, as the service would tell them to.

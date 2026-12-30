@@ -4,6 +4,7 @@
 //! is the job of `cs-win`.
 
 pub mod app;
+pub mod core;
 pub mod guardian;
 pub mod line;
 pub mod rpc;

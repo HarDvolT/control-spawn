@@ -4,10 +4,10 @@ The short version of the [Rust plan](README.md). Updated 2026-12-30. Change this
 
 | | The preview window | The first Rust version (stage 1) |
 |---|---|---|
-| **What you get** | The new look with your real temperatures, fan speeds, lamps, fryer and router. It only looks: today's app keeps running and does the work | Your Yeelight lamp runs through the first plugin. Everything else stays as it is, and C# still drives the fans |
-| **State** | Home, Lighting and Devices are there. Lights and lamps change only on the pretend PC. The other pages say that they come next. GitHub's Windows machine builds it and tries it on today's service with a pretend PC | The Yeelight plugin, the part that runs plugins and the sandbox are written and tested, against a pretend lamp. Still to do: the service, the installer |
-| **What you test** | Open it beside today's app and say what looks wrong | An upgrade and a "Go back". One lamp with "LAN Control" switched on |
-| **How to go back** | Close it. It installs nothing | "Go back" in the installer |
+| **What you get** | The new look with your real temperatures, fan speeds, lamps, fryer and router. Today's app keeps running and does the work. The one thing this window changes itself are Yeelight lamps with "LAN Control" switched on, through the first plugin | Your Yeelight lamp runs through the first plugin. Everything else stays as it is, and C# still drives the fans |
+| **State** | Home, Lighting, Devices and Plugins are there. The lights of the PC, and lamps that today's app drives, change only on the pretend PC. The other pages say that they come next. GitHub's Windows machine builds it and tries it on today's service with a pretend PC | The Yeelight plugin, the sandbox, and the core that runs plugins and knows who controls a lamp are written and tested, against a pretend lamp. The core comes with the preview as a normal program. Still to do: make it a service, the installer |
+| **What you test** | Unpack the whole folder and open `ControlSpawn-Preview.exe` beside today's app. Say what looks wrong. If you like, switch on "LAN Control" for one lamp and change it on the Devices page | An upgrade and a "Go back". One lamp with "LAN Control" switched on |
+| **How to go back** | Close it. It installs nothing, and its plugins end with it | "Go back" in the installer |
 
 The window is built at the same time as the plugin part. Rust drives no fan before stage 6, and only after the [live tests](fans.md#live-tests-on-the-owners-pc).
 

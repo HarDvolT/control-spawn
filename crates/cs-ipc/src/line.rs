@@ -88,7 +88,7 @@ impl LineDecoder {
 
 #[derive(Debug, Error)]
 pub enum EncodeError {
-    #[error("the message is longer than 64 KB")]
+    #[error("the message is too long")]
     TooLong,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -96,8 +96,13 @@ pub enum EncodeError {
 
 /// One message as a line, ready to write. serde_json escapes line breaks inside text, so the only one is at the end.
 pub fn encode<T: serde::Serialize>(message: &T) -> Result<Vec<u8>, EncodeError> {
+    encode_up_to(message, MAX_LINE)
+}
+
+/// Only for a message whose reader uses [`LineDecoder::with_limit`] with the same number.
+pub fn encode_up_to<T: serde::Serialize>(message: &T, longest: usize) -> Result<Vec<u8>, EncodeError> {
     let mut line = serde_json::to_vec(message)?;
-    if line.len() > MAX_LINE {
+    if line.len() > longest {
         return Err(EncodeError::TooLong);
     }
     line.push(b'\n');

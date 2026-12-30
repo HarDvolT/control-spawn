@@ -8,6 +8,7 @@ export struct LineRow { name: string, value: string }
 export struct PanelRow {
     name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
     pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
+    can-match: bool,
 }
 
 // The thing itself is the button, with its name above it.
@@ -179,7 +180,7 @@ export component DevicesPage inherits Rectangle {
                     moved(v) => { root.brightness(v); }
                 }
             }
-            if root.panel.lamp: HorizontalLayout {
+            if root.panel.lamp && root.panel.can-match: HorizontalLayout {
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;

@@ -1,5 +1,8 @@
 //! The Devices page: what stands in the room, and what the panel beside it says about each thing.
 
+use cs_ipc::core as wire;
+use cs_model::{CapabilityKind, DeviceId, LightSet, LightState};
+
 use crate::lighting;
 use crate::room::Thing;
 use crate::scene::Rgb;
@@ -32,12 +35,21 @@ pub struct Panel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LampPanel {
-    /// Its place in the state's list.
-    pub index: usize,
+    pub which: Which,
     pub on: bool,
     pub brightness: f64,
     pub colour: Rgb,
     pub matches_pc: bool,
+    /// The core doesn't know the colours of the PC yet, so its lamps can't match them.
+    pub can_match: bool,
+}
+
+/// Who has the lamp, and how they call it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Which {
+    /// Today's service, by its place in the state's list.
+    Service(usize),
+    Core(DeviceId),
 }
 
 /// Everything in the room from left to right, with the PC beside the first lamp.
@@ -48,7 +60,29 @@ pub fn all(state: &State) -> Vec<Device> {
 }
 
 pub fn in_the_room(state: &State) -> Vec<Device> {
-    let lamps = state.lamps.iter().flatten().enumerate().map(|(i, l)| lamp(i, l));
+    let plugged: Vec<&wire::Device> = state.core.iter().flat_map(|core| &core.devices).filter(|d| is_lamp(d)).collect();
+    let mut lamps = Vec::new();
+    let mut taken = Vec::new();
+    for (i, lamp) in state.lamps.iter().flatten().enumerate() {
+        // The same bulb through a plugin counts first, because that one can be changed from here.
+        match plugged.iter().find(|d| is_same(d, lamp) && is_here(d)) {
+            Some(device) => {
+                taken.push(&device.id);
+                lamps.push((plugin_lamp(device), lamp.name.clone(), Which::Core(device.id.clone())));
+            }
+            None => {
+                taken.extend(plugged.iter().filter(|d| is_same(d, lamp)).map(|d| &d.id));
+                lamps.push((lamp.clone(), None, Which::Service(i)));
+            }
+        }
+    }
+    let new = plugged.iter().filter(|d| !taken.contains(&&d.id));
+    lamps.extend(new.map(|d| (plugin_lamp(d), None, Which::Core(d.id.clone()))));
+    let lamps = lamps.into_iter().enumerate().map(|(i, (shown, name, which))| {
+        let mut device = lamp(i, &shown, which);
+        device.row.name = name.filter(|n| !n.is_empty()).unwrap_or(device.row.name);
+        device
+    });
     let router = state.router.iter().map(|r| router(r, state));
     lamps.chain(state.appliances.iter().flatten().map(appliance)).chain(router).collect()
 }
@@ -79,7 +113,40 @@ fn pc(state: &State) -> Device {
     }
 }
 
-fn lamp(index: usize, lamp: &Lamp) -> Device {
+fn is_lamp(device: &wire::Device) -> bool {
+    device.capabilities.contains(&CapabilityKind::Light)
+}
+
+fn is_here(device: &wire::Device) -> bool {
+    matches!(device.health, wire::Health::Online | wire::Health::Slow)
+}
+
+/// Yeelight's own name for a bulb is Xiaomi's number for it, in hexadecimal. If a bulb ever breaks that, it only shows
+/// up twice.
+fn is_same(device: &wire::Device, lamp: &Lamp) -> bool {
+    let number = device.id.local().strip_prefix("0x").and_then(|hex| u32::from_str_radix(hex, 16).ok());
+    number.is_some() && number == lamp.device_id
+}
+
+/// What the user wants counts before what the lamp says: the lamp needs a second to say it, and a slider shouldn't
+/// jump back.
+fn plugin_lamp(device: &wire::Device) -> Lamp {
+    let (wanted, light) = (&device.wanted, &device.light);
+    let tone = if wanted.color.is_some() || wanted.kelvin.is_some() { wanted } else { light };
+    Lamp {
+        model: device.model.clone().unwrap_or_else(|| "Lamp".into()),
+        name: Some(device.name.clone()),
+        connected: is_here(device),
+        on: wanted.on.or(light.on).unwrap_or(false),
+        brightness: wanted.brightness.or(light.brightness).map_or(100, |b| i32::from(b.get())),
+        color: tone.color.map(|c| c.to_string()).unwrap_or_default(),
+        follow: "own".into(),
+        kelvin: tone.kelvin.map(|k| i32::from(k.get())),
+        device_id: None,
+    }
+}
+
+fn lamp(index: usize, lamp: &Lamp, which: Which) -> Device {
     let lit = lamp.connected && lamp.on;
     let colour = lamp.kelvin.map(white).or_else(|| Rgb::parse(&lamp.color)).unwrap_or(Rgb::WARM);
     let value = match (lamp.connected, lamp.on) {
@@ -108,9 +175,13 @@ fn lamp(index: usize, lamp: &Lamp) -> Device {
         panel: Panel {
             says: if lamp.connected { "Connected".into() } else { value },
             note: if lamp.connected { "" } else { "Check that the lamp has power. It comes back by itself." },
-            source: "Yeelight",
+            source: match which {
+                Which::Service(_) => "Through today's app",
+                Which::Core(_) => "Through a plugin",
+            },
             lamp: lamp.connected.then(|| LampPanel {
-                index,
+                can_match: matches!(which, Which::Service(_)),
+                which,
                 on: lamp.on,
                 brightness: f64::from(lamp.brightness) / 100.0,
                 colour,
@@ -217,11 +288,27 @@ pub struct LampChange {
     pub matches_pc: Option<bool>,
 }
 
+/// The lamps know 1 to 100. Off is a switch of its own.
+fn percent(brightness: f64) -> u8 {
+    (brightness * 100.0).round().clamp(1.0, 100.0) as u8
+}
+
+/// The same change for a lamp of the core.
+pub fn to_core(change: &LampChange) -> LightSet {
+    LightSet::new(LightState {
+        on: change.on,
+        brightness: change.brightness.and_then(|b| percent(b).try_into().ok()),
+        color: change.colour.map(|Rgb(r, g, b)| cs_model::Rgb { r, g, b }),
+        kelvin: None,
+    })
+    // Only a colour together with a white is refused.
+    .unwrap_or_default()
+}
+
 pub fn change(lamp: &mut Lamp, change: &LampChange) {
     lamp.on = change.on.unwrap_or(lamp.on);
     if let Some(brightness) = change.brightness {
-        // The lamps know 1 to 100. Off is a switch of its own.
-        lamp.brightness = ((brightness * 100.0).round() as i32).clamp(1, 100);
+        lamp.brightness = percent(brightness).into();
     }
     if let Some(colour) = change.colour {
         (lamp.color, lamp.kelvin, lamp.follow) = (colour.code(), None, "own".into());
@@ -233,6 +320,8 @@ pub fn change(lamp: &mut Lamp, change: &LampChange) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::demo;
 
@@ -265,6 +354,37 @@ mod tests {
             assert_eq!((device.row.value.as_str(), device.colours[0]), ("Not responding", Rgb::DARK));
             assert!(device.panel.lamp.is_none() && device.row.trouble);
         }
+    }
+
+    #[test]
+    fn a_lamp_of_a_plugin_takes_the_place_of_the_same_lamp() {
+        let device = |local: &str, health: &str| {
+            json!({ "id": format!("com.controlspawn.yeelight:{local}"), "name": "Yeelight lamp", "capabilities": ["light@1"],
+                "health": health, "light": { "on": true, "brightness": 50, "kelvin": 2700 }, "wanted": { "brightness": 20 } })
+        };
+        let core = |devices| Some(serde_json::from_value(json!({ "devices": devices, "plugins": [] })).unwrap());
+        let mut state = demo::state("Gaming");
+        state.lamps.as_mut().unwrap()[1].device_id = Some(0xABC);
+        state.core = core(json!([device("0x0000000000000abc", "online"), device("0x01", "online")]));
+        let room = in_the_room(&state);
+        let names: Vec<_> = room.iter().map(|d| (d.row.name.as_str(), d.panel.source)).collect();
+        let (old, new) = ("Through today's app", "Through a plugin");
+        assert_eq!(names[..3], [("Room lamp", old), ("Desk lamp", new), ("Yeelight lamp", new)]);
+        let lamp = room[1].panel.lamp.as_ref().unwrap();
+        assert_eq!((lamp.brightness, lamp.can_match, lamp.colour), (0.2, false, white(2700)));
+        assert_eq!(room[2].thing, Thing::Globe);
+
+        state.core = core(json!([device("0x0000000000000abc", "offline")]));
+        let room = in_the_room(&state);
+        assert_eq!((room.len(), room[1].panel.source), (4, old), "while the plugin can't reach it, today's app has it");
+    }
+
+    #[test]
+    fn a_change_for_the_core_says_only_what_changed() {
+        let set = |change| serde_json::to_value(to_core(&change)).unwrap();
+        assert_eq!(set(LampChange { brightness: Some(0.0), ..LampChange::default() }), json!({ "brightness": 1 }));
+        assert_eq!(set(LampChange { colour: Some(Rgb(1, 2, 255)), ..LampChange::default() }), json!({ "color": "#0102FF" }));
+        assert_eq!(set(LampChange { matches_pc: Some(true), ..LampChange::default() }), json!({}));
     }
 
     #[test]
