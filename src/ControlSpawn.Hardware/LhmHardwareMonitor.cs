@@ -191,7 +191,21 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
             control.SetSoftware(header == 7 ? 100 : Math.Clamp(percent, 0, 100));
         }
     }
-    public void SetDefault(int header) { lock (gate) { controls[header].SetDefault(); baseline.Restored(header); } }
+    public void SetDefault(int header) { lock (gate) { controls[header].SetDefault(); ConfirmDefault(header); baseline.Restored(header); } }
+    /// <summary>LHM drops a write when the chip's bus lock is busy for 10 ms, without saying so. Read back; try once more.</summary>
+    private void ConfirmDefault(int header)
+    {
+        // Only headers we wrote: one the BIOS still has needs nothing, and must not be forced to 100% by a lost baseline.
+        if (fanChip is null || baseline.Baseline is not { } bios || !baseline.Seeded(header)) return;
+        int i = header - 1;
+        try
+        {
+            if (fanChip.Read().Modes[i] == bios.Modes[i]) return;
+            fanChip.Restore(i, bios.Modes[i], bios.Duties[i]);
+            if (fanChip.Read().Modes[i] != bios.Modes[i]) ControlSpawnLog.Warning("fans", $"Fan header {header} did not go back to its BIOS setting.");
+        }
+        catch (Exception e) { ControlSpawnLog.Failure("fans", e); }
+    }
     public void Dispose()
     {
         lock (readGate)
@@ -203,8 +217,8 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
                 lock (gate)
                 {
                     disposed = true;
-                    foreach (var control in controls.Values)
-                        try { control.SetDefault(); } catch (Exception ex) { ControlSpawnLog.Failure("fans", ex); }
+                    foreach (var (header, control) in controls)
+                        try { control.SetDefault(); ConfirmDefault(header); } catch (Exception ex) { ControlSpawnLog.Failure("fans", ex); }
                     baseline.Reset();
                 }
                 bool slowStopped = slowReader?.Stop(SlowReaderStopTimeout) ?? true;
