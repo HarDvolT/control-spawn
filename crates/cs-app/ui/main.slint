@@ -457,7 +457,8 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 if root.page != 0: Button { text: "Back to Overview"; main: true; clicked => { root.page = 0; } }
                 if root.page == 0: Button { text: "Try again"; main: true; clicked => { root.look-again(); } }
-                if root.page == 0: Button { text: "Use pretend numbers"; clicked => { root.pretend(); } }            }
+                if root.page == 0: Button { text: "Use pretend numbers"; clicked => { root.pretend(); } }
+            }
         }
     }
 
