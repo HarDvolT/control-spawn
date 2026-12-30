@@ -34,6 +34,7 @@
         "network.internet": { "type": "boolean" },
         "notifications": { "type": "boolean" },
         "secrets": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" } },
+        "local.service": { "enum": ["openrgb"], "description": "A program on this PC that the core talks to for the plugin. Only for plugins that ship with the app" },
         "hid": {
           "type": "array",
           "items": {

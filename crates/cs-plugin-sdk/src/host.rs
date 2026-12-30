@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cs_ipc::line;
 use cs_ipc::rpc::{Message, RpcError};
-use cs_model::{Appliance, Battery, CapabilityKind, LightState, Network, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, LightState, Network, Pointer, Zones};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, HidDevice, LogLevel, ToHost};
 use serde::Serialize;
@@ -140,6 +140,11 @@ impl Host {
         self.update(device, CapabilityKind::Appliance, state).await;
     }
 
+    /// The lights of a device, whole each time.
+    pub async fn zones(&self, device: &str, state: &Zones) {
+        self.update(device, CapabilityKind::Zones, state).await;
+    }
+
     async fn update(&self, device: &str, capability: CapabilityKind, state: &impl Serialize) {
         if let Ok(Value::Object(state)) = serde_json::to_value(state) {
             self.notify_host(ToHost::StateUpdate, &msg::StateUpdate { device: device.into(), capability, state }).await;
@@ -182,6 +187,16 @@ impl Host {
         let value = self.request(ToHost::HidRequest, &ask).await?;
         let answer: msg::HidAnswer = serde_json::from_value(value).map_err(|_| Error::other("The app sent no answer."))?;
         Ok(answer.message.0)
+    }
+
+    /// Talks to the program your manifest names in `local.service`: sends whole messages, and gives back what arrives
+    /// within `wait`, 2 seconds at most. That can be nothing. `fresh` starts a new connection.
+    pub async fn ask_service(&self, message: &[u8], fresh: bool, wait: Duration) -> Result<Vec<u8>> {
+        let wait_ms = wait.as_millis().try_into().unwrap_or(u16::MAX);
+        let ask = msg::ServiceRequest { fresh, message: HexBytes(message.to_vec()), wait_ms };
+        let value = self.request(ToHost::ServiceRequest, &ask).await?;
+        let answer: msg::ServiceAnswer = serde_json::from_value(value).map_err(|_| Error::other("The app sent no answer."))?;
+        Ok(answer.received.0)
     }
 
     /// Goes to your plugin's log. Don't put keys or passwords in it.

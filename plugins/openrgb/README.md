@@ -1,8 +1,10 @@
-# OpenRGB plugin: the messages
+# OpenRGB plugin
 
 OpenRGB is a separate program that knows how to drive the lights of many PC parts. This code speaks its network language: it builds the messages and reads the answers, all as plain bytes. It is the Rust version of `OpenRgbProtocol.cs` and `OpenRgbClient.cs`.
 
-It opens no connection. The app connects to OpenRGB, sends the bytes and hands the answers back. It isn't connected to the app yet, and there is no plugin program around it yet.
+It opens no connection. The app connects to OpenRGB, sends the bytes and hands the answers back.
+
+**As a plugin it only finds the lights so far, and changes nothing.** The messages for colours are written and tested, but the app's core refuses them: today's app still colours the same lights, and two programs at once would make them flicker.
 
 ## Tested or not
 
@@ -14,7 +16,8 @@ It opens no connection. The app connects to OpenRGB, sends the bytes and hands t
 | OpenRGB 1.0 | Not run. Its protocol document is the same as that of 1.1 |
 | OpenRGB 0.8 and older | Not run. Only the pretend server |
 | **Real lights**, OpenRGB on Windows, the owner's PC | **Not tested at all** |
-| Through the app and the plugin sandbox | Not possible yet, those parts aren't written |
+| The plugin with the app's core | Automatic tests with a pretend OpenRGB on a real connection: not there yet, found, a longer list, closed, and back again. Only questions were sent |
+| The plugin in its sandbox | Not tested with an OpenRGB |
 
 ## What it can do
 
@@ -51,16 +54,18 @@ We ask for 3, as the C# version does. A server steps down to what the client ask
 
 Version 6 gives each device a fixed number, so a device can't be mixed up when the list changes. That is a good reason to move up later.
 
-## How the app uses it
+## How to use the messages
+
+`plugin.rs` does the first four of these. The rest is for the colours.
 
 1. `Client::connect` gives the first bytes. Everything that comes back goes into `receive`, which says what to send and what happened.
 2. If nothing comes within `reply_timeout`, call `no_answer`. `NoGreeting` means: new connection, then `connect_oldest`.
-3. After `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`.
-4. After `Event::ListChanged`: `refresh`, at most once a second. Don't reconnect, that makes the lights flash.
-5. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses. Don't try again and again: each try sets the device up again.
-6. An error from `receive` or `no_answer`, or `NoAnswer` from `refresh`, ends the connection. Wait 5 s, as today, and start over.
+3. After `Event::ListChanged`: `refresh`, at most once a second. Don't reconnect, that makes the lights flash.
+4. An error from `receive` or `no_answer`, or `NoAnswer` from `refresh`, ends the connection. Wait 5 s, as today, and start over.
+5. For colours, after `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`.
+6. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses. Don't try again and again: each try sets the device up again.
 
-Names and serial numbers come from the server as they are. The saved light ids of today's app can be made from them, but that code belongs to the app.
+Names and serial numbers come from the server as they are. The plugin makes a device's name from them that stays the same after a restart, and never passes on a serial number.
 
 ## What the real OpenRGB taught us
 
@@ -88,5 +93,5 @@ The document doesn't say this, and OpenRGB 1.1 does it:
 ## Run the tests
 
 ```
-cargo test --locked
+cargo test --locked -p openrgb
 ```
