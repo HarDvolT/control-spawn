@@ -35,7 +35,7 @@ public static class Program
             logger.LogError("Fan heartbeat expired; stopping the controller and restoring BIOS fan defaults");
             // Prevent a hung controller from resuming software writes after the BIOS handoff.
             try { if (!parent.HasExited) { parent.Kill(); parent.WaitForExit(1000); } }
-            finally { LhmFanReset.RestoreAll(); }
+            finally { HandBack(logger); }
         }, clock.Elapsed);
         Console.Out.WriteLine("ready"); Console.Out.Flush();
         Task<string?> read = Task.Run(Console.ReadLine);
@@ -46,11 +46,18 @@ public static class Program
             {
                 var line = await read;
                 if (line == "stop") return;
-                if (line is null) { logger.LogError("Service heartbeat stream closed; restoring BIOS fan defaults"); LhmFanReset.RestoreAll(); return; }
+                if (line is null) { logger.LogError("Service heartbeat stream closed; restoring BIOS fan defaults"); HandBack(logger); return; }
                 if (line == "beat") watchdog.Beat(clock.Elapsed);
                 read = Task.Run(Console.ReadLine);
             }
             if (watchdog.Check(clock.Elapsed)) return;
         }
+    }
+
+    private static void HandBack(ILogger logger)
+    {
+        var result = LhmFanReset.RestoreAll();
+        if (result.Confirmed || !result.HadBaseline) logger.LogInformation("{Handback}", result.Detail);
+        else logger.LogError("Fans may not be back on BIOS control (headers {Headers}): {Handback}", string.Join(", ", result.Unconfirmed), result.Detail);
     }
 }

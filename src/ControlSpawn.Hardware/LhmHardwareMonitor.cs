@@ -23,6 +23,8 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
     private readonly IGpuSensorClient? gpuClient;
     private Computer? computer;
     private readonly Dictionary<int, IControl> controls = new();
+    private readonly FanBaselineGate baseline = new(new FanBaselineStore(), BootIdentity.Current);
+    private LhmFanChipDefaults? fanChip;
     private readonly Dictionary<IHardware, DateTime> dimmReads = new();
     private readonly BoardVerification boardVerification = new();
     private volatile bool disposed;
@@ -157,7 +159,11 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
             if (boardVerification.Verified && type == "SuperIO" &&
                 hardware.Name.Contains("NCT6701D", StringComparison.OrdinalIgnoreCase) &&
                 sensor.SensorType == SensorType.Control && sensor.Control is not null && sensor.Index is >= 0 and < 7)
+            {
                 controls[sensor.Index + 1] = sensor.Control;
+                // A library that changed leaves fanChip null: sensors still read, and no fan is ever written.
+                if (fanChip is null) try { fanChip = LhmFanChipDefaults.For(hardware); } catch (TypeInitializationException e) { ControlSpawnLog.Failure("fans", e); }
+            }
             readings.Add(SensorProjection.FromLhm(hardware, sensor, category));
         }
         foreach (var child in hardware.SubHardware) Visit(child, readings, stalls, update);
@@ -178,10 +184,14 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (!float.IsFinite(percent)) throw new ArgumentOutOfRangeException(nameof(percent));
-            controls[header].SetSoftware(header == 7 ? 100 : Math.Clamp(percent, 0, 100));
+            var control = controls[header];
+            // LHM saves the "BIOS" values on its first write in this process. After a crash that is our own last speed, so
+            // the values saved earlier this boot are given to it instead. No baseline, no write.
+            baseline.BeforeWrite(header, fanChip ?? throw new InvalidOperationException("The fan chip is not available."));
+            control.SetSoftware(header == 7 ? 100 : Math.Clamp(percent, 0, 100));
         }
     }
-    public void SetDefault(int header) { lock (gate) controls[header].SetDefault(); }
+    public void SetDefault(int header) { lock (gate) { controls[header].SetDefault(); baseline.Restored(header); } }
     public void Dispose()
     {
         lock (readGate)
@@ -195,6 +205,7 @@ public sealed class LhmSensorSource : ISensorSource, IFanControlPort
                     disposed = true;
                     foreach (var control in controls.Values)
                         try { control.SetDefault(); } catch (Exception ex) { ControlSpawnLog.Failure("fans", ex); }
+                    baseline.Reset();
                 }
                 bool slowStopped = slowReader?.Stop(SlowReaderStopTimeout) ?? true;
                 lock (gate)
