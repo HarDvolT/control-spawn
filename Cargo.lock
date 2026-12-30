@@ -6686,6 +6686,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wled"
+version = "0.1.0"
+dependencies = [
+ "cs-core",
+ "cs-ipc",
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "write-fonts"
 version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
