@@ -60,7 +60,7 @@ The Cargo workspace sits at the repo root, beside `ControlSpawn.sln`, until the 
 | Toasts | [tauri-winrt-notification](https://crates.io/crates/tauri-winrt-notification) | 0.9.0, 2026-12-23 | MIT/Apache-2.0 | Active | Installer must register an AppUserModelID. App only, not a service. |
 | Autostart | [windows-registry](https://crates.io/crates/windows-registry) | 0.101.0, 2026-11-30 | MIT/Apache-2.0 | Active | One Run key. [auto-launch](https://crates.io/crates/auto-launch) 0.6.1 adds cross-platform code we do not need. |
 | Signed updates and plugin signatures | Own: signed manifest with [minisign-verify](https://crates.io/crates/minisign-verify), then run the signed installer | 0.3.2, 2026-12-10 | MIT | Active | [velopack](https://crates.io/crates/velopack) 1.2.161 (2026-09-29, MIT) checks hashes from the feed; we saw no signature check in its Rust source. Its default per-user install does not suit a SYSTEM service. Plugins and updates use two different keys. |
-| Code signing | [SignPath Foundation](https://signpath.io) first, then a paid certificate | n/a | n/a | n/a | SignPath is free for open source. Our eligibility is not confirmed, and Slint's royalty-free licence may be a problem. Paid option: Azure's [signing action](https://github.com/Azure/artifact-signing-action), about $9.99 a month, individuals only in USA and Canada, organisations also in EU and UK ([Microsoft](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options)). Neither gives instant SmartScreen trust. Apply before the first public 2.0 build. |
+| Code signing | [SignPath Foundation](https://signpath.io) first, then a paid certificate | n/a | n/a | n/a | SignPath is free for open source. Our eligibility is not confirmed, and Slint's royalty-free licence may be a problem. Paid option: Azure's [signing action](https://github.com/Azure/artifact-signing-action), about $9.99 a month, individuals only in USA and Canada, organisations also in EU and UK ([Microsoft](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options)). Neither gives instant SmartScreen trust. Ask in stage 0, before the toolkit is final. Apply before the first public 2.0 build. |
 | OpenRGB client | Own, from the SDK protocol document | n/a | n/a | n/a | [openrgb2](https://crates.io/crates/openrgb2) 0.4.1 (2026-09-05) and `openrgb` are **GPL-2.0**. Do not link or copy them. |
 | USB HID | [hidapi](https://crates.io/crates/hidapi) | 2.6.7, 2026-08-27 | MIT | Active | Wraps the C library. First needed in stage 4c, in core only. Or own calls in `cs-win`: decide in review. [nusb](https://crates.io/crates/nusb) 0.2.11 is raw USB, not HID. |
 | Audio levels | [wasapi](https://crates.io/crates/wasapi) | 0.29.0, 2026-12-28 | MIT | Active | Loopback, in the app. [cpal](https://crates.io/crates/cpal) 0.18.2 is wider than we need. |
@@ -127,7 +127,7 @@ allow-unwrap-in-tests = true
 
 ### Jobs on every pull request
 
-Pull requests go into `main`. The owner merges and releases. The C# build and tests stay in CI until stage 7.
+Pull requests go into `main`. The owner merges and releases. The C# build and tests stay in CI until stage 7, with C# warnings counted as errors.
 
 | Job | Runner | Commands |
 |---|---|---|
@@ -161,7 +161,7 @@ We keep [Inno Setup](https://github.com/jrsoftware/issrc) and `installer/Control
 
 | Stage | What the installer gains |
 |---|---|
-| 0 | CI builds it unsigned, with today's content plus the C# fan fixes |
+| 0 | CI builds it unsigned, with today's content plus the 1.0.8 fixes. An install never opens the secrets folder, not even for a moment, and CI checks that |
 | 1 | The `ControlSpawnCore` service, the `previous` folder and "Go back". Permissions per folder instead of a reset ([why](core-and-plugins.md#upgrades)) |
 | 2 | `cs migrate` for lamp, fryer and router secrets |
 | 3 | The Rust app, with the WPF app beside it for one release |

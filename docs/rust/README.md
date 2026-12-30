@@ -6,6 +6,7 @@ Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the ser
 
 | File | What it holds |
 |---|---|
+| [NEXT.md](NEXT.md) | **Start here.** What comes next, what the owner tests, how to go back |
 | [fans.md](fans.md) | Sensors, fan logic, BIOS handback, live tests L0 to L8 |
 | [core-and-plugins.md](core-and-plugins.md) | Services, pipes, who's in control, rules, plugin sandbox, SDK, handover from C# |
 | [lighting.md](lighting.md) | The PC's lights as plugins: OpenRGB first, then our own, one driver for each device |
@@ -24,7 +25,7 @@ Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the ser
 4. Release builds use `panic = "abort"`. A guardian error hands the fans back itself. A guardian panic ends the process at once, and FanGuard hands them back.
 5. The BIOS gets the fans back within 1 s after a panic or kill, and within 5 s after a freeze. These are budgets until L4 measures them.
 6. Every fan goes to 100% at 90 °C. For GPU hotspot and memory junction the limit is 105 °C. The pump is always at 100%.
-7. C# and Rust share the saved BIOS fan values (PR 60's file), the mark that says "we wrote this boot" (PR 61's file `fans-written.json`), and a mutex, so only one of them can drive. If the values are lost while the mark is set, the fans go to 100%.
+7. C# and Rust share the saved BIOS fan values (PR 60's file), the mark that says "we wrote this boot" (PR 61's file `fans-written.json`), and from stage 4 a mutex, so only one of them can drive. If the values are lost while the mark is set, the fans go to 100%.
 8. `unsafe` is allowed only in `cs-hw-pawnio`, `cs-hw-adl` and `cs-win`.
 9. A change by hand lasts until the user presses Give back, picks a scene, or a rule changes the scene.
 10. Only lock, game and night rules may change the fan mode. This is fan rule 9.
@@ -39,6 +40,9 @@ Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the ser
 19. Buttons and keys are changed on the device. No key hooks in 2.0.
 20. Proposed: the reviewed list of plugins from others opens with 2.0, if its checklist is done.
 21. **The PC's lights go through plugins.** Effects, colours and scenes stay in the app. OpenRGB is the first lighting plugin and is optional. Later our own Rust plugin drives the devices it knows, starting with the owner's board, and OpenRGB keeps the rest. One plugin drives a device at a time. Agreed with the owner on 2026-12-30.
+22. **One last small C# release, 1.0.8**: fan safety and the secrets folder, nothing else. Everything else the two reviews found is solved in Rust, and writing Rust doesn't wait for it. Agreed with the owner on 2026-12-30.
+23. We drive only the fan headers the user confirmed. The BIOS keeps the rest, on the verified board too.
+24. Core lets a plugin send OpenRGB lighting messages only, never its other commands.
 
 ## Processes
 
@@ -55,15 +59,15 @@ Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the ser
 
 ## Stages
 
-Stage 0 ends with a C# release. Each stage from 1 on is a release too, except 5, which only runs on test builds. The next one starts when the exit gate is met. 4b, 4c, 4d and 5b may run beside the stages after them. "Go back" is the installer's return to the `previous` folder.
+Stage 0 has two halves side by side: the C# release 1.0.8, and the Rust ground work. Each stage from 1 on is a release too, except 5, which only runs on test builds. A stage is **released** when its exit gate and the ones before it are met. Its code can be written earlier. Fans have [their own release checklist](fans.md#4-test-plan), and lamps, desk gear and other people's plugins never hold it up. 4b, 4c, 4d and 5b may run beside the stages after them. "Go back" is the installer's return to the `previous` folder.
 
 | Stage | What ships | Exit gate | Rollback |
 |---|---|---|---|
-| **0. Ground work** | A C# release with safer fan handback ([list](fans.md#what-c-still-needs-in-stage-0)). Workspace, CI, contracts, unsigned installer built in CI. Spikes: Slint, sandbox (S1), rights (C1), memory (S4), PawnIO read | CI green on Windows and Linux. PR 61 is merged: C# reads back every clean handback and never saves its own speed as the BIOS one. The rest of that list is done. Reading back every normal write waits for Rust. L0 passed after a restart, Fast Startup and sleep. Toolkit chosen. S1 passed, or its fallback chosen. PawnIO read matches C# once | The 1.0.7 installer |
+| **0. Ground work** | C# 1.0.8: safer fans and a locked secrets folder ([list](fans.md#what-c-still-needs-in-stage-0)). Workspace, CI, contracts, unsigned installer built in CI. Spikes: Slint, sandbox (S1), rights (C1), memory (S4), PawnIO read | CI green on Windows and Linux. The 1.0.8 list is done, or what is left is written down as a known gap. Every jump to 100% is read back. Reading back every normal write waits for Rust. L0 passed after a restart, Fast Startup and sleep. Toolkit chosen, with SignPath's answer about its licence. S1 passed, or its fallback chosen. PawnIO read matches C# once | **Not 1.0.7**: its handback after a crash does nothing. Uninstall and restart the PC, and the BIOS has the fans until a fixed version |
 | **1. Plugin host, Yeelight** | `ControlSpawnCore` service, plugin host, Yeelight plugin. Installer with `previous` folder and Go back | Upgrade test C2, also once on real Windows 11. A real lamp works. Killing core or the plugin doesn't touch the fans | Setting `yeelight: builtin`, or Go back |
 | **2. Mi Home, fryer, router** | Two more plugins, secrets moved. New secrets go to both stores until stage 4 | C3 (secrets), with Go back. The fryer starts only after the confirmation. Lamps, fryer and router work for a week | The same setting per plugin. Old secrets stay in place |
 | **3. The new app** | Rust app over today's pipe. Search that runs commands, ten-second undo. First start shows the readings and sets up the lights. The WPF app stays for one release | Budgets in app.md. Narrator and keyboard. Stage 3 rows in parity.md | Start the WPF app |
-| **4. Core** | Scenes, sentence rules with "go back when it ends", Who's in control with Give back, light effects, the OpenRGB plugin, history (90 days or 50 MB), backup file, Plugins page, Xiaomi sign-in, signed updater. C# shrinks to a guardian | S3, C4 and C5. No light flicker in 1 h. Settings survive upgrade and Go back. Fan rule tests pass | Go back, with settings exported in today's format |
+| **4. Core** | Scenes, sentence rules with "go back when it ends", Who's in control with Give back, light effects, the OpenRGB plugin, history (90 days or 50 MB), backup file, Plugins page, Xiaomi sign-in, signed updater. C# shrinks to a guardian | S3, S5, C4 and C5. No light flicker in 1 h. Settings survive upgrade and Go back. Fan rule tests pass | Go back, with settings exported in today's format |
 | **4b. Your own plugins** | Plugins loaded from a folder | S1 passed on the owner's PC, sandbox tests | Switch local plugins off |
 | **4c. Desk gear** | Logitech plugin, the Desk half, USB access through core. Lights of other gear through OpenRGB | S2, then H1 to H6 on the owner's mouse. No plugin sees a key | Switch the plugin off. "Put back" restores the mouse |
 | **4d. Our own board lights** | A Rust plugin for the owner's ASUS board and its light connectors. OpenRGB keeps RAM and the graphics card | S2, then [R1 to R4](lighting.md#8-tests) | "Driven by: OpenRGB" for that device |
@@ -91,7 +95,8 @@ The cloud can't test:
 ## What is known
 
 - Today's behaviour and limits, read from the code at 67c4c74.
-- In 1.0.7, FanGuard's handback after a crash writes nothing. This is from source, not seen on the PC. PR 60 fixes it and was merged on 2026-12-30. PR 61 closes gaps and was still open that day. Neither is live-tested or released, and a few more C# fixes are needed.
+- In 1.0.7, FanGuard's handback after a crash writes nothing. This is from source, not seen on the PC. PR 60 and PR 61 fix it and were merged on 2026-12-30. Neither is live-tested or released, and 1.0.8 adds a few more fixes.
+- Two reviews on 2026-12-30, by a fresh Claude and by Astra 6.3, read the app and this plan. What held up against the code is in the files above.
 - The Home look can be drawn in Slint 1.19 on Linux, on the CPU.
 - The owner's mouse is the Logitech PRO X Superlight 2. Its settings protocol is known, and an open libratbag change was tested on that model by others.
 - OpenRGB switched off two keyboard detectors because they broke Redragon keyboards. So we send nothing to the owner's keyboard before we know the exact model.
@@ -108,6 +113,9 @@ The cloud can't test:
 - Opening a USB device from a low-rights service (S2).
 - What the owner's Redragon keyboard and headset can do.
 - BIOS fan values after Fast Startup and sleep (L2).
+- What today's app does when the PC wakes. From the code, FanGuard may stop a healthy service (L0).
+- Why the lamps drop out. We have a [likely cause](parity.md#dropped), not a proven one.
+- Light writes and sensor reads from two programs on one bus without flicker (S5).
 - OpenRGB as its own service (C4). Smooth light frames through a sandboxed plugin while a game runs (S3).
 - Our own plugin driving the board's lights while OpenRGB drives the rest (R1 to R4).
 - Signing in to Xiaomi in the browser (C5).
@@ -115,8 +123,8 @@ The cloud can't test:
 
 ## Open questions for the owner
 
-1. When can live test L0 run? It needs a restart, a Fast Startup and a sleep, with a short test after each. Later, L3 to L7 need about 3 hours at the PC.
-2. If the BIOS values are ever lost, PR 61 and the plan use 100% fans until a restart. Is that fine?
+1. When can live test L0 run, on the 1.0.8 build? It needs a restart, a Fast Startup and a sleep, with a short test after each. Later, L3 to L7 need about 3 hours at the PC.
+2. If the BIOS values are ever lost, the app uses 100% fans until a restart. Is that fine?
 3. Is Fast Startup on? Does the PC sleep, or only shut down?
 4. Do you play on FACEIT or anything else with strict anti-cheat? It may block PawnIO.
 5. Is the home network set to Private in Windows? On Public, sandboxed plugins can't find lamps.

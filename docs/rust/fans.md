@@ -14,7 +14,7 @@ Paths: `H/` = `src/ControlSpawn.Hardware/`, `S/` = `src/ControlSpawn.Service/`, 
 
 **In 1.0.7, the handoff after a crash writes nothing.** This is known from source, not yet seen on the PC. LHM's `SetDefault()` puts back the two register values it saved before its own first write, in memory, per process ([Nct677X.cs](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/Nct677X.cs), `SaveDefaultFanControl` and `RestoreDefaultFanControl`). FanGuard is another process, so it had nothing to put back. The fans kept their last speed, and the restarted service then took that speed for the BIOS setting.
 
-**PR 60 fixes this in C#.** It was merged on 2026-12-30. **[PR 61](https://github.com/HarDvolT/control-spawn/pull/61) closes gaps in it, and was still open on 2026-12-30.** Neither is live-tested or in a release yet.
+**PR 60 and [PR 61](https://github.com/HarDvolT/control-spawn/pull/61) fix this in C#.** Both were merged on 2026-12-30. Neither is live-tested or in a release yet.
 
 PR 60:
 
@@ -22,24 +22,35 @@ PR 60:
 - A restart in the same boot reuses the file. FanGuard restores from it, reads the chip back, and tries once more if a mode is wrong.
 - Only SYSTEM and administrators can write the folder. A file with another owner is ignored.
 
-PR 61, once merged:
+PR 61:
 
-- A second file, `fans-written.json`, says "we wrote fans this boot". If it is there and the baseline is lost, the headers we wrote go to 100% on handback, and the log asks for a restart. Our own speed is never saved as the BIOS one.
+- A second file, `fans-written.json`, says "we wrote fans this boot". If it is there and the baseline is lost, FanGuard puts every header at 100%, and the log asks for a restart. Our own speed is never saved as the BIOS one.
 - After a normal stop, the service reads back each header it wrote and tries once more.
 - The logs show the boot id and start time.
 
 ### What C# still needs, in stage 0
-C# drives the fans until stage 6, so these come first in C#, and are released before stage 1:
+C# drives the fans until stage 6, so these come first in C#. They go out as version **1.0.8**, agreed with the owner on 2026-12-30: only fan safety and the secrets folder. Every other finding from the two reviews of that day is solved in Rust. Writing Rust code doesn't wait for 1.0.8. Shipping stage 1 does, because its installer carries the C# service.
 
-1. **Merge PR 61** (above). One small gap is left in it, from reading the code: the mark is saved only when the baseline is captured (`BeforeWrite`). If saving the mark fails that one time, or the baseline came from a build without PR 61, the next write goes ahead with no mark. Save the mark whenever it is missing.
-2. **FanGuard checks on `stop`.** It exits without looking (`G/Program.cs:48`). The service now checks its own stop, so this is a second look.
-3. **Baseline before FanGuard.** The service saves it before it starts FanGuard, and FanGuard loads it before it says `ready`. Today it is saved at the first write and loaded only when restoring.
-4. **Restore at start.** If the mark is from this boot, the service writes the baseline back before anything else. Today it only gives LHM the values for later.
-5. **The fan owner mutex** (section 3), so C# and Rust can never both drive.
+| # | Change | Why, read in the code at 02c8ed8 |
+|---|---|---|
+| 1 | **Sleep.** FanGuard counts on a clock that stops during sleep. The service hands back before sleep and arms again after | FanGuard counts with `Stopwatch` (`G/Program.cs:32`), which runs on through sleep, and the service has no sleep handling. On wake the guard may kill a healthy service. Not seen live yet, L0 looks for it |
+| 2 | **Only the headers the user set up.** The rest stay with the BIOS | A header with no settings gets the Standard curve (`H/FanController.cs:74`). On the owner's PC those are empty. On another PC with this board, one could hold a pump |
+| 3 | **Read back every jump to 100%, and the pump.** Try again until the chip has it | LHM skips a write without a word when the bus is busy for 10 ms, and never sends the same value twice |
+| 4 | **Restore at start.** If the mark is from this boot, write the baseline back before anything else | If the service and FanGuard both die, the fans keep their last speed |
+| 5 | **Check duty too.** When the expected mode is manual, the duty must match as well | Only the mode is compared today. The 100% fallback is manual, so a header stuck at 30% would pass |
+| 6 | **FanGuard checks on `stop`** before it exits | It leaves without looking (`G/Program.cs:48`). The service checks its own stop, so this is a second look |
+| 7 | **Safer measuring.** One fan at a time. A missing reading ends the hold on that tick. The speed where the fan stopped becomes its lowest speed | Two fans can be at 15% together. A hold beats a missing temperature until the third failure. A curve can go below the speed where the fan stops |
+| 8 | **Warn about a pump that never starts** | `StallWatch` only knows a pump that has spun before |
+| 9 | **Show the real state** of the handback | The Fans page always says "Armed" (`FansViewModel.cs:423`) |
+| 10 | **Keep the secrets folder locked** during an install | The installer resets its permissions, so any user can read it until the service locks it again (`Configure-ControlSpawn.ps1:258`) |
 
-**Not in C#: reading back every normal fan write.** LHM skips a write without a word when the bus is busy for 10 ms (`SetControl`), and never sends the same value twice. So one skipped write, a jump to 100% included, can stay lost until the target changes. This is a real risk until stage 6. The Rust guardian reads back every write on every tick. L1 also looks for it: the Rust reader compares the chip's duty with what C# says it set, and logs each difference.
+Rows 4 to 8 were passed on for 1.0.8 as well. If one is left out, it stays a known gap until stage 6 and moves to section 5.
 
-Test L0 decides if it all works. No Rust code writes a fan before L0 passes. The Rust version uses the same file and mark.
+**Not in C#: reading back every normal fan write.** Row 3 covers the writes that matter most. A skipped change on a normal curve can stay lost until the target changes again, and at 90 °C row 3 takes over. The Rust guardian reads back every write on every tick. L1 also looks for it: the Rust reader compares the chip's duty with what C# says it set, and logs each difference.
+
+**The fan owner mutex** (section 3) isn't needed while only C# can drive. It goes into the C# guardian in stage 4, before any Rust fan writer exists.
+
+Test L0 decides if it all works. 1.0.8 isn't released, and no Rust code writes a fan, before L0 passes. The Rust version uses the same file and mark.
 
 ## 1. What must survive
 
@@ -97,7 +108,9 @@ Test L0 decides if it all works. No Rust code writes a fan before L0 passes. The
 1. A write or read that can't get the bus lock in 10 ms is skipped silently.
 2. A failed driver call returns zeros. A CPU at "0 °C" looks healthy and slows the fans.
 3. The same speed is never written twice. If sleep resets the chip, our value doesn't come back, pump included.
-4. Speed readback for headers 6 and 7 uses 0x017 and 0x029. Linux, for this chip family, reads [0xA09 and 0xB09](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c). The spike must compare them.
+4. A reading counts as fresh from the moment the round **ends**, not when its first sensor was read (`S/SensorModule.cs:39`). A slow round hides old values.
+5. An empty answer from the GPU child counts as a good one (`H/GpuSensorClient.cs:78`). A sensor that disappears must count as failed.
+6. Speed readback for headers 6 and 7 uses 0x017 and 0x029. Linux, for this chip family, reads [0xA09 and 0xB09](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nct6775-core.c). The spike must compare them.
 
 ## 2. Reading and writing the hardware
 
@@ -138,17 +151,18 @@ pub struct Duty(f64);                                // private field, finite, 1
 impl Duty { pub const FULL: Duty; pub fn hold(p: f64) -> Result<Duty, BadDuty>; }
 pub struct Curve([Point; 8]);                        // only built by Curve::new -> Result
 pub enum Reading<T> { Fresh(T), Stale, Failed }      // a failure can never become 0
-pub struct FanFrame { pub fans: [Duty; 6] }          // no pump field: the writer adds 100%
+pub struct FanFrame { pub fans: [Option<Duty>; 6] }  // None: the BIOS keeps it. No pump field: the writer adds 100%
 pub fn tick(s: &mut LogicState, i: &TickInput) -> (FanFrame, SafetyStatus);
 
 // cs-hw-nct67xx
 pub struct VerifiedBoard(());                        // made only by verify()
+pub struct Roles { /* private */ }                   // the headers the user confirmed. Never empty, never the pump
 pub fn verify(product: &str, id: ChipId, base: u16) -> Result<VerifiedBoard, NotVerified>;
 pub struct Baseline { boot: BootIdentity, regs: [HeaderRegs; 7] } // the same file as C#
 pub struct Chip<S> { /* private */ }                 // S = ReadOnly or Armed
 impl Chip<ReadOnly> {
     pub fn read(&mut self) -> Result<ChipReadings, HwError>;
-    pub fn arm(self, b: VerifiedBoard, base: SavedBaseline, g: GuardReady)
+    pub fn arm(self, b: VerifiedBoard, r: Roles, base: SavedBaseline, g: GuardReady)
         -> Result<Chip<Armed>, (Chip<ReadOnly>, HwError)>;
 }
 impl Chip<Armed> {
@@ -162,18 +176,24 @@ enum State { Probing, ReadOnly(Reason), WaitingForGuard, Driving(Chip<Armed>), H
 
 **Pump below 100%:** no public type or function pairs header 7 with a speed. **Unverified board:** `apply` exists only on `Chip<Armed>`, and arming needs a `VerifiedBoard`. Types can't stop wrong code inside the hardware crates, so those stay small and reviewed. A second board would have its pump elsewhere. Then the pump comes from the board profile, and these types change first ([other-pcs.md](other-pcs.md#3-fan-control-on-another-board)).
 
+**Which headers.** We drive a header only if the user confirmed what is on it, and the pump header at 100%. Everything else stays with the BIOS, and `apply` refuses a speed for it. A header becomes confirmed when the user turns it on after the fan test showed which fan it is, or when C# already had settings for it. If the user isn't sure whether it is a pump, we leave it alone. Groups such as "Case fans" are the user's own names, not fixed ones.
+
+**Which temperatures.** The guardian arms only when the CPU temperature and every temperature a curve follows have been read. The list of sensors is fixed at that moment. If one disappears later, that is a failed reading, not a shorter list. A reading's age counts from the start of its read.
+
+**Lowest speed.** A fan's curve never goes below 20%, or below the speed where the fan test saw it stop plus 5 points, whichever is higher. An unfinished fan test changes nothing.
+
 **Baseline.** One file, shared with C#: `%ProgramData%\Control Spawn\fans\fan-baseline.json`. The Rust guardian and FanGuard read and write the same path and format as PR 60, now and after 2.0. During the handover, the Rust version reads the file C# wrote in that boot, and the other way round after a rollback. So whichever version starts first in a boot saves it, and the other reuses it.
 
 ```json
 {"BootId":412,"BootStartedAt":"2026-12-30T08:09:00+00:00","Modes":[0,4,0,0,0,4,0],"Duties":[0,120,0,0,0,110,255]}
 ```
 
-(Example values.) Rules. PR 60 already does 1 to 5, and PR 61 does 6 and 7:
+(Example values.) Rules. PR 60 already does 1 to 4 and most of 5, and PR 61 does 6 and 7:
 1. Same boot means the same Windows `BootId` (registry, `PrefetchParameters`). If one is missing, boot times within 2 minutes.
 2. Before the first write after a boot, read mode and duty for all 7 headers under the bus lock. Refuse all-0xFF or all-zero data.
 3. Folder writable by SYSTEM and administrators only. Ignore a file with another owner, from another boot, or with bad values.
 4. In the same boot, reuse the saved baseline. Never capture again.
-5. Every handoff is read back and logged. A match means the mode bytes. Duty is logged only, because the chip may change it in BIOS mode.
+5. Every handoff is read back and logged. A match means the mode bytes. If the expected mode is manual (0), the duty must match too, and that includes the 100% fallback in rule 7. In the other modes duty is only logged, because the chip changes it by itself.
 6. **The mark: "we wrote this boot".** It is PR 61's file, `%ProgramData%\Control Spawn\fans\fans-written.json`, and Rust uses the same one: `{"BootId":412,"BootStartedAt":"2026-12-30T08:09:00+00:00"}`. Order: baseline, mark, first fan write. It counts only for the boot it names (rule 1), so nobody clears it: it ends with a restart. A mark that can't be read counts as present. Its owner isn't checked, because a planted mark can only make the fans louder.
 7. Mark present but baseline lost: 100% on every header we hand back, ask for a restart, don't call it BIOS control. Never capture again. C# then saves a baseline of "manual, 100%" (all `Modes` 0, all `Duties` 255) for the rest of the boot. Rust does the same, and reads such a file as "lost", so the app shows the banner. No mark and no baseline: nothing of ours is on the chip, so capture before the first write.
 8. The service saves the baseline before it starts FanGuard. FanGuard says `ready` only when it holds the baseline, the owner mutex and (in Rust) an open driver handle. If the baseline is lost (rule 7), it still starts, and its handback is 100% on every fan.
@@ -204,7 +224,11 @@ These are budgets, not measurements. L4 measures them. A bus lock stuck for long
 - If someone else made the mutex first, or an old FanGuard never lets go, we don't arm. The app says why.
 - FanGuard waits 0.5 s for the bus lock. After that it keeps the owner mutex, tries again every 100 ms, logs it and warns in Windows' event log. It never writes without the lock. The pump is already at 100%, and the other fans keep their last speed until the lock is free.
 
-**FanGuard's messages.** `beat` and `stop` as today, plus two:
+**A frozen FanGuard.** A FanGuard that is alive but stuck protects nobody, and today nobody would notice. So it answers every beat with the beat's number. No answer for 3 s: the guardian hands back, ends it and starts a new one. Writing a beat never blocks the fan thread. FanGuard logs from a separate thread with a short queue, and drops lines when it is full, so a stuck disk can't delay a handback.
+
+**What nothing covers.** If the guardian and FanGuard both *freeze* at the same moment, the fans keep their last speed and the pump stays at 100%. If both *die*, Windows starts the service again after 5 s and rule 9 restores the BIOS values.
+
+**FanGuard's messages.** `beat` and `stop` as today, the answer to a beat, plus two:
 - `armed`, sent before the first fan write. The 3 s rule counts only while armed.
 - `released`, sent after a handback that was read back. So a guardian that waits to try again isn't killed. In C# today it is killed after 3 s of waiting, which is safe but needless.
 - On `stop` or closed stdin, armed or not, FanGuard compares the chip with the baseline and restores if they differ.
@@ -244,12 +268,18 @@ Everything up to the live tests runs on GitHub's Windows and Linux runners. The 
 - Any limit reached gives 100% on the same tick.
 - On a rising curve, hotter never gives a lower target.
 - A failed reading never lowers a fan.
+- A header nobody confirmed never gets a speed.
+- No curve goes below the fan's lowest speed.
 
-**Golden.** A small C# program runs today's fan classes and `StallWatch` over 100,000 scripted ticks and one recorded day. Rust must match speeds within 1e-9, and reasons and chip bytes exactly. Section 0 and the LHM faults are wanted differences.
+**Golden.** A small C# program from 1.0.8 runs today's fan classes and `StallWatch` over 100,000 scripted ticks and one recorded day. Rust must match speeds within 1e-9, and reasons and chip bytes exactly. Section 0 and the LHM faults are wanted differences.
 
 **Simulated chip.** Banks, a lock, 0xFF mode, reset on sleep, dropped writes, slow calls. Header 7 may only ever get 0xFF or its baseline.
 
 **Fault injection.** Kill, panic or freeze at every step from "open" to "beat", against a release build with the simulated chip. The chip must end at the baseline or 100%.
+
+**The watchdog itself.** With the same build: FanGuard frozen but alive, FanGuard's log disk blocked, FanGuard killed halfway through a restore, guardian and FanGuard killed together, and a chip that keeps the right mode but the wrong duty. Each must end at the baseline or 100%, or in a new FanGuard that is armed.
+
+**Sleep.** The clock jumps by eight hours between two beats. Nothing is killed, and no old reading is used.
 
 **Stuck lock.** A helper holds the bus lock for 10 s while the guardian is killed. FanGuard must write nothing without the lock, keep the owner mutex, and restore within 1 s after the lock is free. A new guardian must not arm before that.
 
@@ -268,11 +298,11 @@ Owner present. Inject hot readings, never heat real parts. Stop if CPU ≥ 85 °
 
 | # | Test | Pass |
 |---|---|---|
-| L0 | C# with the section 0 fixes: set Silent, kill the service, read the mode registers before it restarts. Three rounds: after a restart, after a Fast Startup, after sleep. Log the boot ID each time | Mode bytes equal the BIOS values. If not, fix C# first |
+| L0 | The 1.0.8 build: let it take the fans, check on the chip that it did, kill the service, read the chip before it restarts. Three rounds: after a restart, after a Fast Startup, after sleep. Log the boot ID each time. Then one plain sleep and wake with the service running | Before the kill, the chip shows our values. After it, the mode equals the BIOS one, and the duty too where the BIOS mode is manual. The sleep causes no "heartbeat expired" line. If not, fix C# first |
 | L1 | 24 h read only, beside C# | 10 s medians: rpm within 2%, temperatures within 1 °C, in 99% of windows. No failed CPU read. No tick over 1 s |
 | L2 | Baseline: 3 cold boots, 3 Fast Startups, 3 sleeps | Same mode bytes each time, or the difference is explained |
 | L3 | Case fans alone, then radiator: 100, 50, 20%, BIOS | Settled in 10 s. At 100%: 1,636 and 2,987 rpm, within 10%. Case at 20%: 480 within 15%. Registers end at the baseline. Pump stays 0xFF and ≥ 2,500 rpm |
-| L4 | 10 times each: kill guardian, panic in guardian, freeze guardian, kill FanGuard, kill core, kill GPU child. Once: kill guardian while a helper holds the bus lock for 10 s | Baseline read back within 1 s of a kill or panic and 5 s of a freeze. Stuck lock: within 1 s after it is free. FanGuard gone: BIOS within 2 s. Core gone: curves continue. GPU child gone: 100% within 3 s |
+| L4 | 10 times each: kill guardian, panic in guardian, freeze guardian, kill FanGuard, freeze FanGuard, kill core, kill GPU child. Once: kill guardian while a helper holds the bus lock for 10 s | Baseline read back within 1 s of a kill or panic and 5 s of a freeze. Stuck lock: within 1 s after it is free. FanGuard gone: BIOS within 2 s. FanGuard frozen: within 5 s. Core gone: curves continue. GPU child gone: 100% within 3 s |
 | L5 | Injected: CPU 90, GPU core 90, hotspot 104, hotspot 105, CPU missing once, CPU missing three times | 100% within 2 s for all except hotspot 104. Three misses also declare the failsafe |
 | L6 | 5 times each: sleep, wake, restart, upgrade, uninstall | Baseline whenever we aren't driving. No false guard trip on wake |
 | L7 | 1 h with OpenRGB effects and a second monitoring tool | No silent miss, no guard trip, no GPU or RAM flicker |
@@ -280,9 +310,18 @@ Owner present. Inject hot readings, never heat real parts. Stop if CPU ≥ 85 °
 
 **Who gets which build.** L1 and L2 run in stage 5a and L3 to L8 before stage 6 is released, all on a test build that only the owner installs. Nobody else gets a Rust fan writer before L8 passes. The switch that causes a panic exists only in that build. Any failure returns to read only.
 
-**L0.** On 1.0.7 we expect it to fail. [`scripts/live-crash-handback.ps1`](../../scripts/live-crash-handback.ps1) runs the kill twice and logs the readback. Its pass is two "restored and read back" lines and at most one "Saved the BIOS fan settings" line. PR 61 adds the boot id to the logs, and tells you how to run the sleep and Fast Startup rounds.
+**L0.** On 1.0.7 we expect it to fail. [`scripts/live-crash-handback.ps1`](../../scripts/live-crash-handback.ps1) does the crash twice and prints PASS or FAIL. It sends no commands, because the service takes them only from the verified app, so a script that "sets Silent" would test nothing. Each run starts the fans at 100% instead. It fails if the log has no line saying that the service was about to take the fans. That line comes just before the first write, so 1.0.8 should also log a read-back of that write, and the script should wait for it. `scripts/live-fan-test.ps1` still sends commands that are refused. Don't use it as proof until it is fixed.
 
 **L1 runs two programs on one chip.** The C# service keeps driving, and it doesn't read back normal writes. So the reader takes the bus lock for one short read at a time, never longer than 5 ms, and logs any duty that isn't what C# set. The Rust reader runs as SYSTEM from a test script in `--observe` mode, with no write code path armed.
+
+**Release checklist for fans.** Fans have their own gate. Lamps, desk gear and plugins from others never hold it up, and never push it through:
+1. The simulated chip, fault, watchdog and sleep tests pass on the exact build.
+2. The live tests for that stage passed on that build, and their logs are in the repo.
+3. The way back was tried on the owner's PC, not only written down.
+4. Every gap that is left is in the release notes, in plain words.
+5. The owner says yes.
+
+**Never go back to 1.0.7 or older.** Their handback after a crash does nothing. From 1.0.8 on, 1.0.8 is the oldest version to go back to. If 1.0.8 itself is bad: uninstall it and restart the PC. The BIOS then has the fans, and there is no fan control until a fixed version.
 
 **Rollback.** There is one service key, `ControlSpawn`, so only one version can drive. Both program folders stay on disk until one release after stage 6, each with its own FanGuard beside it. One script stops the service, checks that the chip matches the baseline, points the key at the other version and asks for a PC restart. The shared file and mark already protect the BIOS values, and the restart is a second safety. Test the rollback before L3.
 
@@ -290,14 +329,15 @@ Owner present. Inject hot readings, never heat real parts. Stop if CPU ≥ 85 °
 
 | # | Risk | Mitigation |
 |---|---|---|
-| 1 | The handoff does nothing after a crash (section 0), true of 1.0.7 by its source | PR 60, PR 61, the C# fixes in stage 0, then L0 |
-| 2 | Until stage 6, C# can lose a normal fan write without noticing | Known and accepted. L1 counts it. If it happens, add a read-back to C# after all |
-| 3 | Guardian and FanGuard both die: fans keep their last speed | Windows restarts the service after 5 s, as today. C# doesn't restore the baseline at start yet, so that is on the stage 0 list. The Rust guardian does it too. The pump stays at 100% |
-| 4 | Wrong register for this chip | Read only first, compare two sources, one fan at a time |
-| 5 | Zeros or 0xFF taken as real data | `Reading` type, range checks, chip ID checked again after wake |
-| 6 | Another tool holds the bus or changes a fan | Named locks, readback each tick, 3 s rule, owner mutex, stuck-lock test |
-| 7 | AMD library crashes or lacks a sensor under SYSTEM | Child process, 24 h test, 100% when missing |
-| 8 | Memory reads disturb RAM lights across processes | 10 s limit, shared bus page, L7. If it still flickers, drop them |
-| 9 | PawnIO changes, or an anti-cheat blocks it | Pin versions. If it won't load, the BIOS keeps the fans |
+| 1 | The handoff does nothing after a crash (section 0), true of 1.0.7 by its source | PR 60, PR 61, 1.0.8, then L0. Never go back to an older version |
+| 2 | Until stage 6, C# can lose a normal fan write without noticing | Jumps to 100% and the pump are read back from 1.0.8. The rest is known and accepted. L1 counts it. If it happens, C# reads back every write after all |
+| 3 | Guardian and FanGuard both die: fans keep their last speed | Windows restarts the service after 5 s, and it restores the baseline first (stage 0 list, and in Rust). If both freeze, nothing does. The pump stays at 100% |
+| 4 | A pump on a header we drive, on somebody else's PC | Only confirmed headers. Not sure means leave it alone |
+| 5 | Wrong register for this chip | Read only first, compare two sources, one fan at a time |
+| 6 | Zeros or 0xFF taken as real data | `Reading` type, range checks, chip ID checked again after wake |
+| 7 | Another tool holds the bus or changes a fan | Named locks, readback each tick, 3 s rule, owner mutex, stuck-lock test |
+| 8 | AMD library crashes or lacks a sensor under SYSTEM | Child process, 24 h test, 100% when missing |
+| 9 | Memory reads disturb RAM lights across processes | 10 s limit, shared bus page, L7. If it still flickers, drop them |
+| 10 | PawnIO changes, or an anti-cheat blocks it | Pin versions. If it won't load, the BIOS keeps the fans |
 
 Questions for the owner are in the [README](README.md#open-questions-for-the-owner).

@@ -165,6 +165,8 @@ pub trait Module: Send {
 
 **Logs.** `tracing`, JSON lines, one file per process and day. 7 days and 10 MB a file, as today. `tracing-appender` has no size cap, so the file writer is our own. Log the error's kind, never its payload, because it can hold tokens.
 
+**Live readings.** Core keeps the last hour in a ring buffer with fixed fields. A client gets the hour once, then only what is new. Today the service copies all 3,600 samples every second for each client, and the app copies them again (`src/ControlSpawn.Service/ServiceRuntime.cs:231`, `src/ControlSpawn.App/Services/PipeControlSpawnClient.cs:126`).
+
 **History.** One SQLite file (`rusqlite`): 90 days or 50 MB, whichever comes first. A damaged file is set aside. Safety never reads it.
 
 **Backup.** Settings can be exported to one file and restored, from stage 4. It holds scenes, rules, devices, pins, fan settings and plugin settings. It never holds secrets, so tokens and passwords are typed in again on a new PC. The guardian checks restored fan settings like any other request.
@@ -197,12 +199,16 @@ Secrets keep machine-wide DPAPI plus entropy. The folder permission is the real 
 
 **Probably yes, and spike S1 decides.** `CreateProcessW` takes the AppContainer as a [start attribute](https://learn.microsoft.com/en-us/windows/desktop/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute), and no special privilege is documented. The child gets core's own token, boxed in, so SYSTEM is never underneath. No docs were found on doing this from a virtual-account service. `CreateAppContainerProfile` works [for the current user](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createappcontainerprofile) and also registers with the firewall, which has [failed in another two-account setup](https://learn.microsoft.com/en-us/answers/questions/6048744/createappcontainerprofile-under-cross-user-imperso).
 
+The sandbox matters most for plugins from other people, and they come after stage 4. So a slow S1 doesn't hold up stage 1: our own plugins can start on fallback 3, and the sandbox must work before 4b.
+
 If S1 fails, in this order:
 1. Setup creates the profiles while acting as core's account.
 2. Use the derived SID with no profile. It may work, but it is [not supported](https://learn.microsoft.com/en-us/answers/questions/6054536/supported-profileless-lpac-creation-using-an-unreg).
 3. Restricted token plus job object, official plugins only.
 
 The guardian never starts plugins.
+
+**Is this really our app?** The check on path and hash proves which file is running. It doesn't prove that no other program put code into it. So every command from the app gets the same checks as any other, the fryer keeps its own confirmation, and the app can never ask for less fan safety.
 
 ### Start order
 
@@ -281,7 +287,7 @@ A plugin never opens a USB device. It declares `hid` with the exact vendor and p
 
 ### Lights of the PC
 
-Lighting plugins get finished colours over a second, one-way pipe, never as JSON. Core makes the effects and the timing. A sandboxed plugin can't reach a program on the same PC, so core connects to OpenRGB and passes the bytes through, for the official OpenRGB plugin only. One plugin drives a device at a time. Full design: [lighting.md](lighting.md).
+Lighting plugins get finished colours over a second, one-way pipe, never as JSON. Core makes the effects and the timing. A sandboxed plugin can't reach a program on the same PC, so core connects to OpenRGB for the official OpenRGB plugin only, and lets through lighting messages and nothing else. One plugin drives a device at a time. Full design: [lighting.md](lighting.md).
 
 ### Trust
 
@@ -393,8 +399,9 @@ fn main() -> ExitCode { run(Yeelight::default()) }
 | **C5 Xiaomi sign-in** (before stage 4, needs the owner's account) | Signing in on Xiaomi's own page in the browser gives the device keys. If not, the plugin asks for the password in our app, as today, and never stores it |
 | **S3 light frames** (before stage 4, cloud, then the owner's PC) | A sandboxed plugin takes 60 frames a second and passes them to OpenRGB through core, also while a game uses the whole processor ([numbers](lighting.md#8-tests)) |
 | **C4 OpenRGB service** (before stage 4, owner's PC) | RAM, GPU and board light up through the OpenRGB plugin with core at low rights, and no flicker in 1 h |
+| **S5 shared bus page** (before stage 4, owner's PC) | The C# guardian reads the graphics card and memory while a second program writes their lights, 1 h with a game. No flicker, and the guardian never waits longer than 120 ms |
 | **S2 USB devices** (before stage 4c, owner's PC) | Core opens the mouse's vendor part from its service account, or the app does it instead. A boxed plugin can't reach any key press |
-| **S4 memory** (stage 0, cloud) | Idle Rust plugin under 10 MB (target, not measured) |
+| **S4 memory** (stage 0, cloud) | Idle Rust plugin under 10 MB (target, not measured). Each process inside its share of the [memory budget](app.md#6-tests-and-budgets), or the budget changes before stage 1 |
 
 **Always in CI:** every test in DESIGN-plugins.md section 13, the winner logic with random inputs, migration from saved v1 files, and C# and Rust reading the same protocol samples. **On the owner's PC:** the [live fan tests](fans.md#live-tests-on-the-owners-pc).
 

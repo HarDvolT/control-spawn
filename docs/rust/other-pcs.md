@@ -64,7 +64,7 @@ A look-alike is not enough. Another board with the same chip can have its pump w
 
 How a board becomes verified:
 1. **Report, read only.** Its owner runs `cs report`. It asks which plug goes where and saves the exact board name, BIOS version, chip id, base address, every header's mode and speed, and the baseline after a restart, a Fast Startup and a sleep. No serial numbers, addresses or user names.
-2. **Review.** The report and a board profile file come in as a pull request. The profile names the pump headers. A header nobody can explain counts as a pump: it is never driven.
+2. **Review.** The report and a board profile file come in as a pull request. The profile names the pump headers. A header nobody can explain counts as a pump: it is never driven. The same goes for the verified board in somebody else's PC: the board is known, but what is plugged into it isn't. So each user confirms their own headers ([fans.md](fans.md#3-crate-design)).
 3. **Test build.** We build one with that profile, for that board name only. It has an end date.
 4. **Supervised fan test.** The board's owner sits at the PC and follows L0 and L3 to L6 from [fans.md](fans.md#live-tests-on-the-owners-pc): one fan at a time, then the crash tests, then seven days. We never ask for a test we didn't run on our own board first.
 5. **Merge.** Results go in the pull request. The project owner approves. The profile is compiled into the next release.
@@ -76,6 +76,8 @@ Never automatic: no guessing from the chip, no "try anyway" button, no profile l
   "headers": [ { "id": 2, "role": "fan" }, { "id": 6, "role": "fan" }, { "id": 7, "role": "pump" } ],
   "conflicts": ["AsusFanControlService"], "evidence": "docs/boards/rog-strix-b850-f.md" }
 ```
+
+A verified board isn't a verified PC. With another processor or graphics card, the guardian still arms only if it can read the CPU temperature and every temperature a curve follows. If not, the BIOS keeps the fans.
 
 Things in today's design that a second board would break:
 - The types in fans.md give header 7 no speed, because it is the pump here. With more boards, the pump comes from the profile, and the type must still make a pump speed impossible.

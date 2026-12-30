@@ -5,7 +5,7 @@ Part of the [Rust plan](README.md). Read from `origin/main` at 67c4c74 (version 
 How to read the tables:
 - Paths: `S/` = `src/ControlSpawn.Service`, `A/` = `src/ControlSpawn.App`, `V/` = `A/Views/Pages`, `L/` = `src/ControlSpawn.Lighting`, `H/` = `src/ControlSpawn.Hardware`, `R/` = `src/ControlSpawn.Router`, `C/` = `src/ControlSpawn.Core`.
 - Stage = when the Rust version takes the job over. Until then, C# keeps doing it. Two numbers mean that it moves in parts. "kept" means that it stays as it is.
-- "PR 60" is merged, but not live-tested and not in a release yet. "PR 61" was still open on 2026-12-30.
+- "PR 60" and "PR 61" are merged, but not live-tested and not in a release yet. They go out in 1.0.8.
 - Mockups = the Night scene mockups. "yes" means a screen shows it. A name says which screen.
 
 ## 1. Sensors and monitor
@@ -252,7 +252,7 @@ State message pushed every 1 s: history once, then only new samples (S/PipeServe
 | Cook history | %ProgramData%\Control Spawn\cooks.json | S/CookingHistory.cs:11 | cs-core | 4 |
 | Lamps left state | %ProgramData%\Control Spawn\lamps-left.json | S/LampMemory.cs:9 | cs-core | 4 |
 | Service logs | %ProgramData%\Control Spawn\logs\controlspawn-yyyy-MM-dd.jsonl, 7 days, 10 MB; errors to Windows Event Log | S/RollingLogProvider.cs:8 | all services, one file each | 1 |
-| BIOS fan baseline (PR 60) and the "we wrote this boot" mark (PR 61, still open) | %ProgramData%\Control Spawn\fans\fan-baseline.json and fans-written.json, SYSTEM and Admins only | PR 60, PR 61 | cs-guardian, cs-fanguard: same file, format and mark | 6 |
+| BIOS fan baseline (PR 60) and the "we wrote this boot" mark (PR 61) | %ProgramData%\Control Spawn\fans\fan-baseline.json and fans-written.json, SYSTEM and Admins only | PR 60, PR 61 | cs-guardian, cs-fanguard: same file, format and mark | 6 |
 | App settings | %APPDATA%\Control Spawn\settings.json | A/Services/SettingsStore.cs | cs-app, import | 3 |
 | Widget layout | %APPDATA%\Control Spawn\widgets.json | A/Widgets/WidgetLayout.cs:235 | cs-app, import | 3 |
 | LED layouts | %APPDATA%\Control Spawn\led-presets.json | A/Services/LedPresetStore.cs:6 | cs-app, import | 3 |
@@ -320,6 +320,10 @@ Kept although only tests use it today: `Scanner.BestTracker` (R/Scanner.cs:273).
 
 Faults not to copy:
 - The app knows only four scenes (A/Models/SceneCatalog.cs), so tray, search and widgets miss Focus and Away. In 2.0 all six show everywhere.
+- **Lamps drop out for 30 s after one bad answer** (read in the code, not proven to be the cause). A late answer to an earlier try, or a bulb saying no, counts as "offline" (L/MiioLampClient.cs:95, :101, S/ServiceRuntime.cs:729). In Rust: skip answers with the wrong number and keep listening until the time is up, ask again once after a "no", and look for a lost lamp after 2, 5, 10, then 30 s. Only silence makes a lamp offline.
+- **Mi Home lamps get up to 120 commands a minute** (L/LampSync.cs:21). The Yeelight way stays under 60. In Rust both stay under 60, polls included, until a test on a real bulb shows that more is fine. Stage 2 counts dropouts for a week with a lamp following the PC, and a week with its own colour.
+- Fan speeds read as 0 until a restart when ASUS' fan service was just switched off (`docs/HARDWARE.md`). Say "Restart to see fan speeds", never 0 rpm.
+- The router code starts `arp` by its bare name as SYSTEM (R/Devices.cs:95). Use the Windows call, with no outside program.
 - "Measure fan speeds" in search only opens the Fans page (A/ViewModels/MainViewModel.cs:271). From stage 6 it opens the fan test.
 
 ## Counts

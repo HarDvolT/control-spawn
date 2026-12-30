@@ -23,6 +23,8 @@ Tested: the Home render, three tinted light layers and glass panels were drawn i
 
 Custom title bars and several small windows are possible in all six. In Slint, click-through widgets need Win32 calls. No trustworthy figures were found for memory or for 60 fps with large images. [WebView2 adds browser, renderer and GPU processes][wv], so Tauri starts behind on memory. The text, keyboard and window points are a judgement. Versions and licences come from crates.io.
 
+**Settle the licence before the toolkit is final.** Slint's free licence isn't an open-source one, and free code signing may ask for that. So stage 0 also gets an answer from SignPath. If it is no, the choice is a paid certificate or another toolkit, and the owner decides.
+
 **Licence.** Slint's [royalty-free licence][lic] covers desktop apps. We must show its `AboutSlint` box in About, or its badge on our download page. We may not expose Slint's API, so `cs-plugin-sdk` must contain no Slint types. Our files stay MPL-2.0. The text doesn't name MPL, so this is our reading, not legal advice.
 
 **Costs of Slint**
@@ -167,7 +169,7 @@ pub enum Route { Home, Devices(Half, Option<DeviceId>), // Half: Desk or Room
                  Rules(RulesView), Plugins(Option<PluginId>), AddPlugin(Option<PluginId>), Settings(SettingsTab), Setup(Step) }
 ```
 
-- **View models** are pure functions. The bridge sets a Slint property only if it changed.
+- **View models** are pure functions. The bridge sets a Slint property only if it changed. Only the page on screen and open widgets are worked out. Today all 11 pages update every second, hidden ones too (`src/ControlSpawn.App/ViewModels/MainViewModel.cs:213`). All pages read one shared history, never a copy.
 - **Two protocols.** The app ships in stage 3, before the Rust core. So `CoreClient` first speaks today's C# pipe (protocol 1), then core's (protocol 2, stage 4).
 - **Side by side.** `controlspawn.exe` and `ControlSpawn.exe` are the same name to Windows. In stage 3 the Rust app takes the `app` folder and the WPF app moves to `app-classic`. The C# service must accept both paths and their hashes. Both use the same single-instance lock, so only one runs.
 - **Optimistic updates.** The control moves at once. While dragging, only the newest value is sent, after the last one is answered and at least 50 ms later. That stays under the pipe's 20 commands a second. On error it slides back and says why. No answer in 5 s counts as an error, as today.
@@ -268,6 +270,20 @@ Home and the tray show the four scenes the user chooses. The Rules page shows al
 | Frames drawn when hidden or in a game | 0 |
 | Processor in the tray | under 0.1% of one core |
 | App download size, without OpenRGB (optional) and PawnIO | 40 MB |
+
+**Memory, by process.** One way to measure, always the same: private memory of each process, 60 s after start, on the owner's PC. Targets, not measured:
+
+| Process | Limit |
+|---|---|
+| App, window open / in the tray | 50 / 20 MB |
+| Core | 15 MB |
+| Guardian | 10 MB |
+| FanGuard | 5 MB |
+| Graphics sensors | 10 MB |
+| Plugins together | 30 MB. One idle plugin: 10 MB at most |
+| **All of ours, window open** | **120 MB** |
+
+OpenRGB and the C# readings helper come on top. The app shows them on their own lines, so nobody is misled. The 256 MB limit for a plugin is where Windows stops it, not what it should use.
 
 ## Risks
 - **Slint's GPU link may break on updates.** Our wgpu code stays in one crate.

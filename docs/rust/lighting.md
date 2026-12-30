@@ -62,9 +62,9 @@ OpenRGB stays a separate, unchanged program with its own background service ([wh
 So core opens the connection and passes the bytes through:
 1. The manifest asks for `"local.service": "openrgb"`. That name is fixed in core's code, with one address: 127.0.0.1, port 6742. Official plugins only.
 2. Core checks that the program behind the port is the OpenRGB we installed. Any other program on the port gets nothing.
-3. Core forwards bytes and doesn't read them.
+3. **Core lets through lighting messages only.** It reads the header of each message (kind, device, size) and refuses a kind that isn't on the list, a device that isn't there, or a size that doesn't fit the device. The list is what today's client sends: say hello, list devices, set the size of a light connector, switch to direct colours, choose a mode, set colours. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused.
 
-If that turns out too slow, setup allows this one plugin with Windows' switch. S3 tests both.
+If that turns out too slow, core builds the colour messages itself from the finished frame, and the plugin keeps the rest. S3 tests both. The sandbox stays closed either way: we don't use Windows' switch.
 
 **Optional.** The installer offers OpenRGB as a choice, already ticked. Finding lights is OpenRGB's job, so we can't know beforehand if a PC needs it. If it finds none, setup says so and offers to remove it. Adding or removing it later asks for Windows' permission once, because it installs or removes a service. Removing the plugin removes the service too, but never an OpenRGB that the user installed.
 
