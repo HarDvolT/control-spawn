@@ -56,7 +56,7 @@ impl fmt::Display for CapabilityKind {
     }
 }
 
-/// The two halves of the Devices page. PC parts are in neither: they live in Cooling and Lighting.
+/// The two halves of the Devices page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Half {
@@ -64,19 +64,58 @@ pub enum Half {
     Room,
 }
 
-impl Half {
-    /// Where a device goes until the user moves it. `wired_or_bluetooth` settles the ones that only show a
-    /// battery or a reading, because those exist both on a desk and in a room.
-    pub fn of(capabilities: &[CapabilityKind], wired_or_bluetooth: bool) -> Half {
+/// What a device with `zones@1` is. Its lights alone don't tell a keyboard from a memory stick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartKind {
+    Board,
+    Memory,
+    GraphicsCard,
+    Cooler,
+    Strip,
+    Case,
+    Keyboard,
+    Mouse,
+    Mousepad,
+    Headset,
+    Other,
+}
+
+impl PartKind {
+    /// Parts of the PC itself.
+    pub fn is_pc_part(self) -> bool {
+        use PartKind::*;
+        match self {
+            Board | Memory | GraphicsCard | Cooler | Strip | Case => true,
+            Keyboard | Mouse | Mousepad | Headset | Other => false,
+        }
+    }
+}
+
+/// The page that shows a device. PC parts are never in the device lists: their lights are on the Lighting page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Place {
+    Devices(Half),
+    Lighting,
+}
+
+impl Place {
+    /// Where a device goes until the user moves it. `part` comes with `zones@1`. `wired_or_bluetooth` settles the
+    /// ones that only show a battery or a reading, because those exist both on a desk and in a room.
+    pub fn of(capabilities: &[CapabilityKind], part: Option<PartKind>, wired_or_bluetooth: bool) -> Place {
         use CapabilityKind::*;
+        let has = |wanted: &[CapabilityKind]| capabilities.iter().any(|c| wanted.contains(c));
         // One desk capability is enough: a mouse with a lamp in it is still a mouse.
-        if capabilities.iter().any(|c| matches!(c, Pointer | Buttons | Zones | Headset | Onboard)) {
-            return Half::Desk;
+        if has(&[Pointer, Buttons, Headset, Onboard]) {
+            return Place::Devices(Half::Desk);
         }
-        if capabilities.iter().any(|c| matches!(c, Light | Switch | Appliance | Network)) {
-            return Half::Room;
+        if has(&[Zones]) {
+            return if part.is_some_and(PartKind::is_pc_part) { Place::Lighting } else { Place::Devices(Half::Desk) };
         }
-        if wired_or_bluetooth { Half::Desk } else { Half::Room }
+        if has(&[Light, Switch, Appliance, Network]) {
+            return Place::Devices(Half::Room);
+        }
+        Place::Devices(if wired_or_bluetooth { Half::Desk } else { Half::Room })
     }
 }
 
@@ -102,17 +141,31 @@ mod tests {
     }
 
     #[test]
-    fn desk_gear_and_room_things_never_mix() {
-        for (caps, usb, half) in [
-            (&[Pointer, Buttons, Battery][..], true, Half::Desk),
-            (&[Zones, Light], true, Half::Desk),
-            (&[Light], false, Half::Room),
-            (&[Appliance, Sensor], false, Half::Room),
-            (&[Network], false, Half::Room),
-            (&[Battery], true, Half::Desk),
-            (&[Sensor], false, Half::Room),
+    fn desk_gear_room_things_and_pc_parts_never_mix() {
+        let (desk, room) = (Place::Devices(Half::Desk), Place::Devices(Half::Room));
+        for (caps, part, usb, place) in [
+            (&[Pointer, Buttons, Battery][..], None, true, desk),
+            (&[Pointer, Zones], Some(PartKind::Mouse), true, desk),
+            (&[Zones, Light], Some(PartKind::Keyboard), true, desk),
+            (&[Zones], Some(PartKind::Other), true, desk),
+            (&[Zones], Some(PartKind::Memory), false, Place::Lighting),
+            // The board's lights are on USB too. That doesn't make it desk gear.
+            (&[Zones], Some(PartKind::Board), true, Place::Lighting),
+            (&[Zones, Sensor], Some(PartKind::GraphicsCard), false, Place::Lighting),
+            (&[Light], None, false, room),
+            (&[Appliance, Sensor], None, false, room),
+            (&[Network], None, false, room),
+            (&[Battery], None, true, desk),
+            (&[Sensor], None, false, room),
         ] {
-            assert_eq!(Half::of(caps, usb), half, "{caps:?}");
+            assert_eq!(Place::of(caps, part, usb), place, "{caps:?} {part:?}");
+        }
+    }
+
+    #[test]
+    fn part_names_on_the_wire_stay_the_same() {
+        for (part, text) in [(PartKind::GraphicsCard, "\"graphicsCard\""), (PartKind::Mousepad, "\"mousepad\"")] {
+            assert_eq!(serde_json::to_string(&part).unwrap(), text);
         }
     }
 }

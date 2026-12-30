@@ -2,6 +2,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# A plugin may be a project of its own. Ours join `members` one by one when they are ready.
+exclude = ["plugins"]
 
 [workspace.package]
 version = "0.0.0"

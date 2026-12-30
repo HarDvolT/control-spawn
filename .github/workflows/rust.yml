@@ -24,6 +24,18 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: python scripts/check-rust-policy.py
+      # Plugins that are projects of their own aren't in the workspace, so the steps above don't see them.
+      - name: standalone plugins
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for project in plugins/*/Cargo.toml; do
+            grep -q 'workspace = true' "$project" && continue
+            echo "== $project"
+            cargo fmt --check --manifest-path "$project"
+            cargo clippy --all-targets --manifest-path "$project" -- -D warnings
+            cargo test --manifest-path "$project"
+          done
   plugin-kit-compiler:
     # Plugin authors may use an older compiler than we do.
     runs-on: ubuntu-24.04
