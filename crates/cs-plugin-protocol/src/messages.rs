@@ -43,6 +43,7 @@ methods! {
         Ping = "ping" request,
         Discover = "discover" request,
         DeviceCommand = "device.command" request,
+        Colors = "zones.colors" request,
         SettingsChanged = "settings.changed" notification,
     }
 }
@@ -112,6 +113,16 @@ pub struct DeviceCommand {
     pub action: String,
     #[serde(default)]
     pub args: Map<String, Value>,
+}
+
+/// What every light of a `zones@1` device shows from now on. Answered when it is on its way to the device. The next one
+/// comes after the answer, so a slow plugin gets fewer of them and never old ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Colors {
+    pub device: String,
+    /// Red, green and blue of each light, zone after zone.
+    pub colors: HexBytes,
 }
 
 /// For a light only the fields that changed. For the others all that is known.

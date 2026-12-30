@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cs_ipc::line::{LineDecoder, LineError};
 use cs_ipc::rpc::{self, Message, RpcError};
-use cs_model::{CapabilityKind, LightSet};
+use cs_model::{CapabilityKind, LightSet, Rgb};
 use cs_plugin_protocol::PROTOCOL_VERSION;
 use cs_plugin_protocol::messages::{self as msg, LogLevel, ToPlugin, params};
 use serde_json::{Value, json};
@@ -35,6 +35,7 @@ enum Work {
     Settings(Settings),
     Discover { id: u64 },
     Light { id: u64, device: String, set: LightSet },
+    Colors { id: u64, device: String, colors: Vec<Rgb> },
     Stop,
 }
 
@@ -137,6 +138,7 @@ async fn heard<P: Plugin>(line: &str, host: &Host, work: &mpsc::Sender<Work>) ->
                 Some(ToPlugin::Ping | ToPlugin::Shutdown) => Ok(Some(json!({}))),
                 Some(ToPlugin::Discover) => queue(work, Work::Discover { id }),
                 Some(ToPlugin::DeviceCommand) => command(id, value).and_then(|c| queue(work, c)),
+                Some(ToPlugin::Colors) => colors(id, value).and_then(|c| queue(work, c)),
                 Some(ToPlugin::SettingsChanged) | None => {
                     Err(RpcError::new(rpc::code::METHOD_NOT_FOUND, "This plugin kit doesn't know that method."))
                 }
@@ -171,6 +173,14 @@ fn command(id: u64, value: Value) -> Result<Work, RpcError> {
     }
 }
 
+fn colors(id: u64, value: Value) -> Result<Work, RpcError> {
+    let msg::Colors { device, colors } = params(value)?;
+    let (colors, []) = colors.0.as_chunks() else {
+        return Err(RpcError::new(rpc::code::INVALID_PARAMS, "A light has three bytes."));
+    };
+    Ok(Work::Colors { id, device, colors: colors.iter().map(|&[r, g, b]| Rgb { r, g, b }).collect() })
+}
+
 /// None: the answer comes when the work is done.
 fn queue(work: &mpsc::Sender<Work>, item: Work) -> Result<Option<Value>, RpcError> {
     work.try_send(item).map(|()| None).map_err(|_| Error::other("The plugin is still busy.").into_rpc())
@@ -195,6 +205,7 @@ async fn do_work<P: Plugin>(mut plugin: P, host: Host, mut to_do: mpsc::Receiver
             }
             Work::Discover { id } => (id, plugin.discover(&host).await),
             Work::Light { id, device, set } => (id, plugin.light(&host, &device, set).await),
+            Work::Colors { id, device, colors } => (id, plugin.colors(&host, &device, &colors).await),
             Work::Stop => return plugin.stop().await,
         };
         let result = result.map(|()| json!({})).map_err(Error::into_rpc);

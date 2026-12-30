@@ -4,7 +4,7 @@ OpenRGB is a separate program that knows how to drive the lights of many PC part
 
 It opens no connection. The app connects to OpenRGB, sends the bytes and hands the answers back.
 
-**As a plugin it only finds the lights so far, and changes nothing.** The messages for colours are written and tested, but the app's core refuses them: today's app still colours the same lights, and two programs at once would make them flicker.
+**As a plugin it finds the lights and passes on the colours that the core draws.** The core lets colour messages through only when the user switched that on and today's app doesn't run: two programs at once would make the lights flicker.
 
 ## Tested or not
 
@@ -16,8 +16,8 @@ It opens no connection. The app connects to OpenRGB, sends the bytes and hands t
 | OpenRGB 1.0 | Not run. Its protocol document is the same as that of 1.1 |
 | OpenRGB 0.8 and older | Not run. Only the pretend server |
 | **Real lights**, OpenRGB on Windows, the owner's PC | **Not tested at all** |
-| The plugin with the app's core | Automatic tests with a pretend OpenRGB on a real connection: not there yet, found, a longer list, closed, and back again. Only questions were sent |
-| The plugin in its sandbox | Not tested with an OpenRGB |
+| The plugin with the app's core | Automatic tests with a pretend OpenRGB on a real connection: not there yet, found, a longer list, closed, and back again. Colours reach every device, also after OpenRGB forgot them, and none go out while today's app has the lights |
+| The plugin in its sandbox | On GitHub's Windows machine, with a pretend OpenRGB |
 
 ## What it can do
 
@@ -56,7 +56,7 @@ Version 6 gives each device a fixed number, so a device can't be mixed up when t
 
 ## How to use the messages
 
-`plugin.rs` does the first four of these. The rest is for the colours.
+`plugin.rs` does all of these except the last.
 
 1. `Client::connect` gives the first bytes. Everything that comes back goes into `receive`, which says what to send and what happened.
 2. If nothing comes within `reply_timeout`, call `no_answer`. `NoGreeting` means: new connection, then `connect_oldest`.

@@ -18,6 +18,8 @@ use crate::{Error, Result};
 
 /// A little under the host's 20 a second. The two clocks don't start their seconds at the same time.
 const REQUESTS_PER_SECOND: usize = 15;
+/// For the program of `local.service`, a little under the host's 600.
+const SERVICE_REQUESTS_PER_SECOND: usize = 550;
 const NOTIFICATIONS_PER_SECOND: usize = 80;
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
@@ -78,6 +80,7 @@ pub struct Host {
     lines: mpsc::Sender<Vec<u8>>,
     waiting: Arc<Mutex<Waiting>>,
     requests: Arc<Pacer>,
+    services: Arc<Pacer>,
     notifications: Arc<Pacer>,
 }
 
@@ -87,6 +90,7 @@ impl Host {
             lines,
             waiting: Arc::default(),
             requests: Arc::new(Pacer::new(REQUESTS_PER_SECOND)),
+            services: Arc::new(Pacer::new(SERVICE_REQUESTS_PER_SECOND)),
             notifications: Arc::new(Pacer::new(NOTIFICATIONS_PER_SECOND)),
         }
     }
@@ -205,7 +209,8 @@ impl Host {
     }
 
     async fn request(&self, method: ToHost, params: &impl Serialize) -> Result<Value> {
-        self.requests.turn().await;
+        let budget = if method == ToHost::ServiceRequest { &self.services } else { &self.requests };
+        budget.turn().await;
         let (answer, answered) = oneshot::channel();
         let id = {
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);

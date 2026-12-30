@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 cs-ipc.workspace = true
+cs-lighting.workspace = true
 cs-model.workspace = true
 cs-plugin-host.workspace = true
 cs-plugin-protocol.workspace = true
