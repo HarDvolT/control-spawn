@@ -506,6 +506,7 @@ impl Talk {
                         Ask::SecretSet(_) | Ask::Notify(_) => Ok(json!({})),
                         Ask::HidList => Ok(json!(msg::HidDevices { devices: Vec::new() })),
                         Ask::HidRequest(_) => Err(RpcError::new(code::OFFLINE, "A test has no USB device.")),
+                        Ask::Service(_) => Err(RpcError::new(code::OFFLINE, "A test has no other program to talk to.")),
                     };
                     self.session.answer(id, answer);
                 }
@@ -517,6 +518,7 @@ impl Talk {
                 | Event::Battery { .. }
                 | Event::Pointer { .. }
                 | Event::Network { .. }
+                | Event::Zones { .. }
                 | Event::Appliance { .. }
                 | Event::Happened { .. } => {}
             }
