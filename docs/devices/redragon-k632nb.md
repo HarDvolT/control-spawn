@@ -64,7 +64,7 @@ The receiver is from another company: it calls itself Compx.
 | [yourpwnguy/redragon-k617](https://github.com/yourpwnguy/redragon-k617) | Redragon K617, in Rust. **Different addresses** | [MIT](https://github.com/yourpwnguy/redragon-k617/blob/12a71c7a8f8b6a71894d1c7acc4238708d883735/LICENSE), but its pictures [belong to Redragon](https://github.com/yourpwnguy/redragon-k617/blob/12a71c7a8f8b6a71894d1c7acc4238708d883735/NOTICE) |
 | [sinowealth-kb-tool](https://github.com/carlossless/sinowealth-kb-tool) (now "sinowisp") | A firmware tool. Used only for its chip list and to know what to block | [MIT](https://github.com/carlossless/sinowealth-kb-tool/blob/8290646f382900d77cdbecd139e9669f07fd5d96/LICENSE) |
 
-Two more projects, [Fizz-Rgb-Driver](https://github.com/kayradivrik/Fizz-Rgb-Driver) and [reddragon_web_controller](https://github.com/necrolingus/reddragon_web_controller), have no licence file that we found. No facts here come from them, and their code must not be copied.
+Two more projects were not used as sources. [Fizz-Rgb-Driver](https://github.com/kayradivrik/Fizz-Rgb-Driver) is for the K617 and keeps its [licence in a subfolder](https://github.com/kayradivrik/Fizz-Rgb-Driver/blob/297be50114b7e9bc34493cc9c7a04f4bb0573a9a/Fizz-Rgb-Driver-main/LICENSE). [reddragon_web_controller](https://github.com/necrolingus/reddragon_web_controller) has no licence file that we found, so its code must not be copied.
 
 The recordings were posted publicly on OpenRGB's site, with no licence stated. This page describes what is in them and doesn't include them.
 
