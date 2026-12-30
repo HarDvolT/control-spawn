@@ -26,9 +26,9 @@ public sealed class LampWhiteTileTests
     public async Task PickingAWhiteOrAColourMakesItTheLampsOwnLight()
     {
         var client = new MockControlSpawnClient();
-        await client.SendAsync(ControlSpawn.Core.Ipc.Commands.SetLamp, new { lamp = "lamp:470875761", follow = "pc" });
-        var tile = new LampTileViewModel(client, "lamp:470875761"); tile.Apply(client.CurrentState);
-        ControlSpawn.Core.Ipc.LampState Lamp() => client.CurrentState.Lamps!.First(l => l.Id == "lamp:470875761");
+        await client.SendAsync(ControlSpawn.Core.Ipc.Commands.SetLamp, new { lamp = "lamp:100000004", follow = "pc" });
+        var tile = new LampTileViewModel(client, "lamp:100000004"); tile.Apply(client.CurrentState);
+        ControlSpawn.Core.Ipc.LampState Lamp() => client.CurrentState.Lamps!.First(l => l.Id == "lamp:100000004");
         tile.WhiteKelvin = 2730;   // the slider snaps to 100 K
         await Until(() => Lamp().Kelvin == 2700);
         Assert.Equal("own", Lamp().Follow);

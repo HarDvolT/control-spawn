@@ -55,7 +55,7 @@ public sealed partial class MockControlSpawnClient : ControlSpawnClientBase
     private readonly Dictionary<string, IReadOnlyList<FanPoint>> _curves = new(StringComparer.OrdinalIgnoreCase);
     private string _curveSource = "Cpu";
 
-    private readonly Dictionary<string, LampState> extraLamps = new() { ["lamp:470124183"] = new("yeelink.light.color5", true, true, 60, "#5AA7FF", "own", "miio", "lamp:470124183", "Desk lamp", 470124183, "192.0.2.2") };
+    private readonly Dictionary<string, LampState> extraLamps = new() { ["lamp:100000001"] = new("yeelink.light.color5", true, true, 60, "#5AA7FF", "own", "miio", "lamp:100000001", "Desk lamp", 100000001, "192.0.2.2") };
     private string firstLampName = "Room lamp";
     private bool firstRemoved;
     private bool _lampOn = true;
@@ -189,7 +189,7 @@ public sealed partial class MockControlSpawnClient : ControlSpawnClientBase
 
         system = system with { Disks = system.Disks.Select(d => d with { ActivityPercent = 50 + 40 * Math.Sin(t) }).ToArray(), GpuMemoryJunction = 65 + 10 * Math.Sin(t * 0.3) };
         var lighting = new LightingState(_effect, _lightColor, _brightness, _speed, devices, _parameters, _map, _events, Bindings: new Dictionary<string, SensorBinding>(_bindings), PartLooks: new Dictionary<string, PartLook>(_partLooks), IdentifyingZones: identifyUntil > now ? [new("board", 1, _stripSize, _stripSize == 0 ? 0 : (int)(now.TimeOfDay.TotalSeconds * 6) % _stripSize + 1)] : []);
-        var lamp = new LampState("yeelink.light.color5", true, _lampOn, _lampBrightness, _lampColor, _lampFollow, "miio", "lamp:470875761", firstLampName, 470875761, "192.0.2.1", Kelvin: _lampFollow == "own" ? _lampKelvin : null);
+        var lamp = new LampState("yeelink.light.color5", true, _lampOn, _lampBrightness, _lampColor, _lampFollow, "miio", "lamp:100000004", firstLampName, 100000004, "192.0.2.1", Kelvin: _lampFollow == "own" ? _lampKelvin : null);
 
         var rsrp5 = Math.Round(-97 + Math.Sin(t * 0.11) * 3);
         var rsrp4 = Math.Round(-92 + Math.Sin(t * 0.09) * 3);
@@ -341,11 +341,11 @@ public sealed partial class MockControlSpawnClient : ControlSpawnClientBase
                 }
                 case Commands.DiscoverLamps:
                     response = new(0, true, Data: JsonSerializer.SerializeToElement(new[] {
-                        new { ip = "192.0.2.1", deviceId = 470875761u, alreadyConfigured = !firstRemoved },
-                        new { ip = "192.0.2.2", deviceId = 470124183u, alreadyConfigured = extraLamps.ContainsKey("lamp:470124183") } }, PipeContract.Json)); break;
+                        new { ip = "192.0.2.1", deviceId = 100000004u, alreadyConfigured = !firstRemoved },
+                        new { ip = "192.0.2.2", deviceId = 100000001u, alreadyConfigured = extraLamps.ContainsKey("lamp:100000001") } }, PipeContract.Json)); break;
                 case Commands.RemoveLamp:
-                    if (TryString(element, "lamp", out var removed) && (removed == "lamp:470875761" && !firstRemoved || extraLamps.ContainsKey(removed)))
-                    { if (removed == "lamp:470875761") firstRemoved = true; else extraLamps.Remove(removed); publish = BuildState(); response = new(0, true); }
+                    if (TryString(element, "lamp", out var removed) && (removed == "lamp:100000004" && !firstRemoved || extraLamps.ContainsKey(removed)))
+                    { if (removed == "lamp:100000004") firstRemoved = true; else extraLamps.Remove(removed); publish = BuildState(); response = new(0, true); }
                     else response = new(0, false, "Unknown lamp");
                     break;
                 case Commands.SetLampToken:
@@ -359,7 +359,7 @@ public sealed partial class MockControlSpawnClient : ControlSpawnClientBase
                             if (!uint.TryParse(hex ? did[2..] : did, hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var key) || key is 0 or uint.MaxValue)
                             { response = new(0, false, "Invalid lamp credential"); break; }
                             var id = $"lamp:{key}"; var name = TryString(element, "name", out var named) ? named : "Lamp";
-                            if (key == 470875761) { firstRemoved = false; firstLampName = name; }
+                            if (key == 100000004) { firstRemoved = false; firstLampName = name; }
                             else extraLamps[id] = new("yeelink.light.color5", true, true, 60, "#FF4D1A", "own", "miio", id, name, key, "192.0.2.2");
                         }
                         publish = BuildState(); response = new(0, true);
@@ -480,9 +480,9 @@ public sealed partial class MockControlSpawnClient : ControlSpawnClientBase
                     else response = new Response(0, false, "device and enabled are required");
                     break;
                 case Commands.SetLamp:
-                    var target = TryString(element, "lamp", out var selectedLamp) ? selectedLamp : firstRemoved ? extraLamps.Keys.FirstOrDefault() : "lamp:470875761";
+                    var target = TryString(element, "lamp", out var selectedLamp) ? selectedLamp : firstRemoved ? extraLamps.Keys.FirstOrDefault() : "lamp:100000004";
                     if (target is null) { response = new(0, false, "Unknown lamp"); break; }
-                    if (target != "lamp:470875761")
+                    if (target != "lamp:100000004")
                     {
                         if (!extraLamps.TryGetValue(target, out var current)) { response = new(0, false, "Unknown lamp"); break; }
                         extraLamps[target] = current with {

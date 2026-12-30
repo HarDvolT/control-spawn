@@ -6,10 +6,10 @@ Same rules: no real hardware/services/registry/router/lamp access, no commits, 0
 ## Facts from the live test (2026-10-29)
 - The user has **two** yeelink.light.color5 lamps paired in Xiaomi Mi Home. Yeelight LAN (SSDP/55443) does not
   answer; both answer the miIO hello on UDP 54321.
-- miIO hello scan: 192.168.0.175 → device id 0x1C10FE71, 192.168.0.246 → 0x1C058697 (an earlier scan saw
-  192.168.0.8 → 0x1C0AF9D7). DHCP addresses change, so a hard-coded host is wrong: the first live test saved
-  host 192.168.0.8 and the lamp never connected ("Lamp unavailable").
-- Tokens come from Xiaomi Cloud Tokens Extractor, which lists NAME, ID (decimal, e.g. 470481367), IP, TOKEN, MODEL.
+- miIO hello scan: 192.0.2.1 → device id 0x05F5E104, 192.0.2.2 → 0x05F5E101 (an earlier scan saw
+  192.0.2.4 → 0x05F5E102). DHCP addresses change, so a hard-coded host is wrong: the first live test saved
+  host 192.0.2.4 and the lamp never connected ("Lamp unavailable").
+- Tokens come from Xiaomi Cloud Tokens Extractor, which lists NAME, ID (decimal, e.g. 100000002), IP, TOKEN, MODEL.
 
 ## Do
 1. **Multiple lamps.** Settings hold a list of lamps: { id (stable, e.g. "lamp:<deviceId>"), name, deviceId (uint),

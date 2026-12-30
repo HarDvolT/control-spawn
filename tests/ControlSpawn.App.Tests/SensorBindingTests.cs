@@ -9,7 +9,7 @@ public sealed class SensorBindingTests
     public async Task MockRoundTripsIndependentDeviceZoneAndLampBindingsAndRejectsInvalidDrafts()
     {
         await using var client = new MockControlSpawnClient();
-        foreach (var target in new[] { "gpu", "ram", "board/zone/0", "lamp:470875761" })
+        foreach (var target in new[] { "gpu", "ram", "board/zone/0", "lamp:100000004" })
         {
             var result = await client.SendAsync(Commands.SetSensorBinding, new { target, source = "gpu.power", min = 15, max = 300, style = "Brightness", autoLearn = true });
             Assert.True(result.Ok, result.Error);

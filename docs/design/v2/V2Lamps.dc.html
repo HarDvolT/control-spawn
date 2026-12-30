@@ -139,8 +139,8 @@ class Component extends DCLogic {
   constructor(props) {
     super(props);
     this.state = { setup: false, lamps: [
-      { name: 'Desk lamp', on: true, color: '#FF8A3D', bright: 70, follow: 'Own', ip: '192.168.0.8' },
-      { name: 'Bedside lamp', on: true, color: '#36D6FF', bright: 45, follow: 'Same as PC', ip: '192.168.0.175' } ] };
+      { name: 'Desk lamp', on: true, color: '#FF8A3D', bright: 70, follow: 'Own', ip: '192.0.2.4' },
+      { name: 'Bedside lamp', on: true, color: '#36D6FF', bright: 45, follow: 'Same as PC', ip: '192.0.2.1' } ] };
   }
   update(i, patch) { const lamps = this.state.lamps.map((l, k) => k === i ? { ...l, ...patch } : l); this.setState({ lamps }); }
   renderVals() {

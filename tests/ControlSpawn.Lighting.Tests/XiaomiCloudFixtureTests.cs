@@ -33,7 +33,7 @@ public sealed class XiaomiCloudFixtureTests
                 var key = SHA256.HashData(new byte[16].Concat(Convert.FromBase64String(fields["_nonce"])).ToArray());
                 var plain = devicesOn is not null && request.RequestUri.Host != devicesOn ? "{\"result\":{\"homelist\":[]}}"
                     : path.Contains("gethome", StringComparison.Ordinal) ? "{\"result\":{\"homelist\":[{\"uid\":42,\"id\":7}]}}"
-                    : "{\"result\":{\"device_info\":[{\"name\":\"Fixture lamp\",\"did\":\"470481367\",\"localip\":\"192.0.2.1\",\"model\":\"yeelink.light.color5\",\"token\":\"0123456789abcdef0123456789abcdef\"}]}}";
+                    : "{\"result\":{\"device_info\":[{\"name\":\"Fixture lamp\",\"did\":\"100000002\",\"localip\":\"192.0.2.1\",\"model\":\"yeelink.light.color5\",\"token\":\"0123456789abcdef0123456789abcdef\"}]}}";
                 response = Convert.ToBase64String(XiaomiTokenProvider.Rc4(key, Encoding.UTF8.GetBytes(plain)));
             }
             return new(HttpStatusCode.OK) { Content = new StringContent(response) };
@@ -46,7 +46,7 @@ public sealed class XiaomiCloudFixtureTests
         var provider = new XiaomiTokenProvider(cookies => handler = new(cookies, false));
         Assert.Null(handler); // Creating the provider is inert.
         var result = await provider.SignInAsync("fixture-user", "fixture-password", "sg", default);
-        var device = Assert.Single(result.Devices); Assert.Equal(470481367u, device.DeviceId);
+        var device = Assert.Single(result.Devices); Assert.Equal(100000002u, device.DeviceId);
         Assert.Equal("yeelink.light.color5", device.Model); Assert.Null(result.VerificationUrl); Assert.Equal(5, handler!.Calls);
         Assert.DoesNotContain("0123456789abcdef0123456789abcdef", JsonSerializer.Serialize(result));
     }
@@ -64,7 +64,7 @@ public sealed class XiaomiCloudFixtureTests
         FixtureHandler? handler = null;
         var provider = new XiaomiTokenProvider(cookies => handler = new(cookies, false, "us.api.io.mi.com"));
         var result = await provider.SignInAsync("fixture-user", "fixture-password", XiaomiTokenProvider.AutoRegion, default);
-        Assert.Equal(470481367u, Assert.Single(result.Devices).DeviceId);
+        Assert.Equal(100000002u, Assert.Single(result.Devices).DeviceId);
         Assert.Equal(["de.api.io.mi.com", "sg.api.io.mi.com", "us.api.io.mi.com", "us.api.io.mi.com"], handler!.Hosts.Where(h => h.EndsWith("api.io.mi.com", StringComparison.Ordinal) && !h.StartsWith("sts", StringComparison.Ordinal)));
     }
     [Fact]

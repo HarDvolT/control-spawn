@@ -152,40 +152,40 @@ class EvidenceTests(unittest.TestCase):
 
 
 ARP = """
-Interface: 192.168.0.59 --- 0x9
+Interface: 192.0.2.11 --- 0x9
   Internet Address      Physical Address      Type
-  192.168.0.1           fc-3f-fc-e1-d6-06     dynamic
-  192.168.0.250         f6-eb-6f-11-22-33     dynamic
-  192.168.0.40          a4-83-e7-00-00-01     dynamic
-  192.168.0.255         ff-ff-ff-ff-ff-ff     static
+  192.0.2.254           fc-3f-fc-00-00-01     dynamic
+  192.0.2.10            02-00-00-00-00-01     dynamic
+  192.0.2.12            a4-83-e7-00-00-01     dynamic
+  192.0.2.255           ff-ff-ff-ff-ff-ff     static
   224.0.0.22            01-00-5e-00-00-16     static
 
-Interface: 172.20.0.1 --- 0x12
-  172.20.0.5            00-15-5d-00-00-01     dynamic
+Interface: 198.51.100.1 --- 0x12
+  198.51.100.5          00-15-5d-00-00-01     dynamic
 """
 
 
 class DeviceTests(unittest.TestCase):
     def test_parse_arp(self):
-        found = devices.parse_arp(ARP, devices.local_subnet())
-        self.assertEqual([ip for ip, _ in found], ["192.168.0.1", "192.168.0.250", "192.168.0.40"])
-        self.assertEqual(found[0][1], "FC:3F:FC:E1:D6:06")
+        found = devices.parse_arp(ARP, devices.local_subnet("192.0.2.254"))
+        self.assertEqual([ip for ip, _ in found], ["192.0.2.254", "192.0.2.10", "192.0.2.12"])
+        self.assertEqual(found[0][1], "FC:3F:FC:00:00:01")
 
     def test_vendor_and_private_mac(self):
         self.assertEqual(devices.vendor("A4:83:E7:00:00:01"), "Apple")
-        self.assertTrue(devices.is_private_mac("F6:EB:6F:11:22:33"))
-        self.assertIn("Private address", devices.vendor("F6:EB:6F:11:22:33"))
+        self.assertTrue(devices.is_private_mac("02:00:00:00:00:01"))
+        self.assertIn("Private address", devices.vendor("02:00:00:00:00:01"))
         self.assertEqual(devices.vendor("00:00:01:00:00:00"), "")
 
     def test_tracker_labels_and_new(self):
         store = {}
-        t = devices.DeviceTracker(store, own_ip="192.168.0.59")
+        t = devices.DeviceTracker(store, router_ip="192.0.2.254", own_ip="192.0.2.11")
         t.started = 0
         t.refresh(now=100, arp_text=ARP)
         self.assertEqual(len(store), 3)
-        mac, d = next((m, d) for m, d in store.items() if d["ip"] == "192.168.0.1")
+        mac, d = next((m, d) for m, d in store.items() if d["ip"] == "192.0.2.254")
         self.assertEqual(t.label(mac, d), "Router")
-        apple = next(d for d in store.values() if d["ip"] == "192.168.0.40")
+        apple = next(d for d in store.values() if d["ip"] == "192.0.2.12")
         self.assertTrue(t.is_new(apple, now=200))
         self.assertFalse(t.is_new(apple, now=100 + devices.NEW_S + 1))
         t.refresh(now=500, arp_text=ARP)
@@ -194,18 +194,18 @@ class DeviceTests(unittest.TestCase):
 
     def test_merge_router_list(self):
         store = {}
-        t = devices.DeviceTracker(store, own_ip="192.168.0.59")
+        t = devices.DeviceTracker(store, router_ip="192.0.2.254", own_ip="192.0.2.11")
         resp = {"dhcp_list_info": [
-                    {"hostname": "Galaxy-S21", "ip": "192.168.0.250", "mac": "f6:eb:6f:11:22:33", "interface": "wlan"},
-                    {"hostname": "*", "ip": "192.168.0.59", "mac": "a4-4c-c8-11-22-33", "interface": "eth"},
+                    {"hostname": "Galaxy-S21", "ip": "192.0.2.10", "mac": "02:00:00:00:00:01", "interface": "wlan"},
+                    {"hostname": "*", "ip": "192.0.2.11", "mac": "a4-4c-c8-00-00-02", "interface": "eth"},
                     {"hostname": "bad"}],
-                "wlan5g_wifi_info": [{"ip": "192.168.0.250", "rssi": "-54"}]}
+                "wlan5g_wifi_info": [{"ip": "192.0.2.10", "rssi": "-54"}]}
         self.assertEqual(devices.merge_router_list(t, resp, now=50), 2)
-        phone = store["F6:EB:6F:11:22:33"]
+        phone = store["02:00:00:00:00:01"]
         self.assertEqual((phone["name"], phone["link"]), ("Galaxy-S21", "Wi-Fi 5 GHz (-54 dBm)"))
-        pc = store["A4:4C:C8:11:22:33"]
+        pc = store["A4:4C:C8:00:00:02"]
         self.assertEqual((pc["name"], pc["link"]), ("", "Cable"))
-        self.assertEqual(t.label("A4:4C:C8:11:22:33", pc), "This PC")
+        self.assertEqual(t.label("A4:4C:C8:00:00:02", pc), "This PC")
 
     def test_router_traffic_hook_is_off(self):
         self.assertFalse(devices.ROUTER_DEVICE_TRAFFIC)

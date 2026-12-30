@@ -40,7 +40,7 @@ offline), capabilities }. State gains `Devices` and `NewDevices` (seen but not y
 
 ## 5. Tests
 Registry merge (same device seen from two sources), offline/online transitions, new-fan detection threshold,
-extractor text/JSON parsing (fixture with two yeelink.light.color5 lamps, decimal IDs 470481367-style),
+extractor text/JSON parsing (fixture with two yeelink.light.color5 lamps, decimal IDs 100000002-style),
 NewDevices dismissal persistence, no secrets in state JSON.
 
 Finish with docs/STATUS-codex-8.md.

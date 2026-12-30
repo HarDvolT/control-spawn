@@ -32,7 +32,7 @@ public sealed class SettingsDurabilityTests : IDisposable
     {
         var path = File("settings.json"); var store = new JsonSettingsStore(path);
         store.Save(new ServiceSettings { RouterHost = "192.0.2.7" });
-        store.Save(new ServiceSettings { RouterHost = "192.0.2.8" });
+        store.Save(new ServiceSettings { RouterHost = "192.0.2.4" });
         System.IO.File.WriteAllText(path, damaged);
         var loaded = store.Load();
         Assert.Equal("192.0.2.7", loaded.RouterHost);

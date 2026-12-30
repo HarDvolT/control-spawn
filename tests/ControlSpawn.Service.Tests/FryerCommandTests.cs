@@ -14,7 +14,7 @@ public sealed class FryerCommandTests
         public Task<SpeedTestResult?> StartSpeedTestAsync(CancellationToken token) => Task.FromResult<SpeedTestResult?>(null);
         public Task ActApplianceAsync(DeviceState device, int siid, int aiid, string? nonce, CancellationToken token) => Task.FromException(failure);
     }
-    private static readonly DeviceState Fryer = new("lamp:685455924", DeviceKind.Appliance, "Air Fryer", "miio", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DeviceStatus.Ready, [], Model: "careli.fryer.maf10a", DeviceId: 685455924, Configured: true);
+    private static readonly DeviceState Fryer = new("lamp:100000005", DeviceKind.Appliance, "Air Fryer", "miio", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DeviceStatus.Ready, [], Model: "careli.fryer.maf10a", DeviceId: 100000005, Configured: true);
 
     /// <summary>A pause the fryer didn't answer used to say "Settings could not be saved." (2026-11-03).</summary>
     [Theory]
