@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using ControlSpawn.Core;
 using ControlSpawn.Core.Ipc;
+using ControlSpawn.Hardware;
 namespace ControlSpawn.Service;
 
 /// <summary>
@@ -18,6 +19,8 @@ public sealed partial class ServiceRuntime
     private readonly StallWatch stalls = new();
     public const string PumpWarning = "The AIO pump has stopped spinning. Check the pump cable and power now: the CPU will overheat without it.";
     private DateTimeOffset? lastFailsafe; private string? lastFailsafeReason;
+    private string PumpSeenPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), ControlSpawn.Core.ProductNames.DataFolder, "pump-seen.json");
+    private bool pumpSeenSaved;
     private string FanRpmPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), ControlSpawn.Core.ProductNames.DataFolder, "fan-rpm.json");
 
     private void LoadFanRpm()
@@ -29,14 +32,36 @@ public sealed partial class ServiceRuntime
                 foreach (var (header, map) in saved) fanRpm[header] = map;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { ControlSpawnLog.Failure("fans", e); }
+        if (File.Exists(PumpSeenPath)) { stalls.SpunBefore(StallWatch.Pump); pumpSeenSaved = true; }
     }
+
+    /// <summary>Remembers that a pump is on the pump header, so a later start where it never spins is flagged.</summary>
+    private void SavePumpSeen()
+    {
+        if (pumpSeenSaved || mock || !stalls.PumpSeen) return;
+        pumpSeenSaved = true;
+        try { Directory.CreateDirectory(Path.GetDirectoryName(PumpSeenPath)!); File.WriteAllText(PumpSeenPath, JsonSerializer.Serialize(DateTimeOffset.Now)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ControlSpawnLog.Failure("fans", e); }
+    }
+
+    /// <summary>A curve may not go below where Measure last saw this fan turn, plus a margin: lower, it stops with no stall warning.</summary>
+    internal FanSettings WithMeasuredFloor(int header, FanSettings settings) =>
+        fanRpm.TryGetValue(header, out var map) && map.StopsBelow is { } spins && double.IsFinite(spins)
+            ? settings with { Minimum = Math.Clamp(Math.Max(settings.Minimum, spins + 5), 0, 100) } : settings;
 
     /// <summary>Steps one fan through its duties (about 45 s), recording the rpm at each. Returns at once; progress is in the state.</summary>
     public void MeasureFan(int header)
     {
         if (Observe) throw new InvalidOperationException("Observe mode cannot drive fans.");
         if (header is < 1 or > 6 || !controls.Headers.Contains(header)) throw new ArgumentException("That header can't be measured.");
-        if (!measuring.TryAdd(header, "starting")) throw new InvalidOperationException("That fan is already being measured.");
+        if (!fans.Driven.Contains(header)) throw new InvalidOperationException("Control Spawn isn't driving that fan, so it can't be measured.");
+        // One at a time: two fans held near their slowest together could leave too little airflow.
+        lock (measuring)
+        {
+            if (measuring.ContainsKey(header)) throw new InvalidOperationException("That fan is already being measured.");
+            if (!measuring.IsEmpty) throw new InvalidOperationException("Another fan is being measured. Try again when it finishes.");
+            measuring[header] = "starting";
+        }
         _ = Task.Run(() => MeasureAsync(header, stop.Token));
     }
     private async Task MeasureAsync(int header, CancellationToken token)
@@ -80,6 +105,7 @@ public sealed partial class ServiceRuntime
                 h => fanRpm.TryGetValue(h, out var map) && map.StopsBelow is { } stops ? stops : 25))
                 ControlSpawnLog.Failure("fans", new InvalidOperationException(header == StallWatch.Pump ? "AIO pump reads below 500 rpm." : $"Fan header {header} reads 0 rpm while driven."));
             if (stalls.PumpStalled) warnings["pump"] = PumpWarning; else warnings.TryRemove("pump", out _);
+            SavePumpSeen();
         }
     }
 

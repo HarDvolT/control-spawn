@@ -254,7 +254,28 @@ try {
             $acl.AddAccessRule($rule)
         }
         Set-Acl -LiteralPath $data -AclObject $acl
+        # secrets (lamp tokens, router password) and fans (what is written to the fan chip) are SYSTEM and administrators
+        # only. A reset would put them under the folder above, which users can read, until the service locked them again.
+        $private = @('secrets', 'fans')
+        $locked = New-Object Security.AccessControl.DirectorySecurity
+        $locked.SetAccessRuleProtection($true, $false)
+        foreach ($sidText in @('S-1-5-18', 'S-1-5-32-544')) {
+            $sid = New-Object Security.Principal.SecurityIdentifier($sidText)
+            $locked.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+        }
         foreach ($child in Get-ChildItem -LiteralPath $data -Force) {
+            if ($child.PSIsContainer -and $private -contains $child.Name) {
+                Set-Acl -LiteralPath $child.FullName -AclObject $locked
+                foreach ($file in Get-ChildItem -LiteralPath $child.FullName -Force -Recurse) {
+                    $fileAcl = New-Object Security.AccessControl.FileSecurity
+                    $fileAcl.SetAccessRuleProtection($true, $false)
+                    foreach ($sidText in @('S-1-5-18', 'S-1-5-32-544')) {
+                        $fileAcl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sidText)), 'FullControl', 'Allow')))
+                    }
+                    if ($file.PSIsContainer) { Set-Acl -LiteralPath $file.FullName -AclObject $locked } else { Set-Acl -LiteralPath $file.FullName -AclObject $fileAcl }
+                }
+                continue
+            }
             & "$env:SystemRoot/System32/icacls.exe" $child.FullName '/reset' '/T' '/Q'
             if ($LASTEXITCODE -ne 0) { throw 'Failed to secure the settings folder.' }
         }

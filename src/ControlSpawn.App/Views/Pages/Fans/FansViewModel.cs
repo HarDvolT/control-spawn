@@ -420,7 +420,14 @@ public sealed class FansViewModel : PageViewModel
             new("Pump", "Always 100%", pump?.Stalled == true ? "Not spinning" : pump?.Rpm is > 0 ? Format.Rpm(pump.Rpm) : Format.Dash,
                 pump?.Stalled == true ? StatusLevel.Critical : pump?.Rpm is > 0 ? StatusLevel.Ok : StatusLevel.Unavailable),
             // The overheat guard runs the fans at 100% itself; the BIOS hand-back only happens when Control Spawn stops.
-            new("BIOS hand-back", "If Control Spawn stops", "Armed", StatusLevel.Ok)
+            State?.Health.Handback switch
+            {
+                HandbackStatus.Armed => new SafetyLine("BIOS hand-back", "If Control Spawn stops", "Armed", StatusLevel.Ok),
+                HandbackStatus.NotRunning => new SafetyLine("BIOS hand-back", "If Control Spawn stops", "Guard starting · BIOS has the fans", StatusLevel.Hot),
+                HandbackStatus.Asleep => new SafetyLine("BIOS hand-back", "If Control Spawn stops", "PC asleep · BIOS has the fans", StatusLevel.Ok),
+                HandbackStatus.NotNeeded => new SafetyLine("BIOS hand-back", "If Control Spawn stops", "Not needed · BIOS has the fans", StatusLevel.Unavailable),
+                _ => new SafetyLine("BIOS hand-back", "If Control Spawn stops", Format.Dash, StatusLevel.Unavailable)
+            }
         ];
         // Only rows whose text changed are replaced, so the rest of the card isn't rebuilt every second.
         for (int i = 0; i < lines.Length; i++)

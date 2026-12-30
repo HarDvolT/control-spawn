@@ -112,6 +112,28 @@ public sealed class FanBaselineStore(string? directory = null, Action<string>? s
 }
 
 /// <summary>Reads and seeds the BIOS settings LHM restores on SetDefault. LHM only restores what its own process saved.</summary>
+internal static class FanReadback
+{
+    /// <summary>LHM's manual mode is mode register 0 with the duty register at the written value.</summary>
+    public static bool IsFull((byte[] Modes, byte[] Duties) chip, int index) => chip.Modes[index] == 0 && chip.Duties[index] == 255;
+
+    /// <summary>The header reads as the BIOS left it. In manual mode (0) the mode says nothing about speed, so the duty must match too:
+    /// above all for a manual 100% baseline, where a lower duty would look restored.</summary>
+    public static bool Matches((byte[] Modes, byte[] Duties) chip, FanBaseline bios, int index) =>
+        chip.Modes[index] == bios.Modes[index] && (bios.Modes[index] != 0 || chip.Duties[index] == bios.Duties[index]);
+
+    /// <summary>True once the chip reads manual 100%. Writes it again up to twice.</summary>
+    public static bool ConfirmFull(IFanChipDefaults chip, int index)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (IsFull(chip.Read(), index)) return true;
+            chip.Write(index, 255);
+        }
+        return IsFull(chip.Read(), index);
+    }
+}
+
 internal interface IFanChipDefaults
 {
     (byte[] Modes, byte[] Duties) Read();
@@ -119,6 +141,8 @@ internal interface IFanChipDefaults
     void Seed(int index, byte mode, byte duty);
     /// <summary>Seeds, then has LHM write them now, with its own bus lock.</summary>
     void Restore(int index, byte mode, byte duty);
+    /// <summary>Manual mode at this duty, through LHM's own write and bus lock.</summary>
+    void Write(int index, byte duty);
 }
 
 /// <summary>
@@ -238,6 +262,8 @@ internal sealed class LhmFanChipDefaults : IFanChipDefaults
         Seed(index, mode, duty);
         SetControl.Invoke(chip, [index, null]);
     }
+
+    public void Write(int index, byte duty) => SetControl.Invoke(chip, [index, (byte?)duty]);
 
     private static System.Reflection.FieldInfo Field(Type type, string name) => type.GetField(name, Private) ?? throw Missing($"{type.Name}.{name}");
     private static MissingMemberException Missing(string name) => new($"LibreHardwareMonitor changed: {name} is gone, so fans can't be handed back to the BIOS.");

@@ -23,10 +23,40 @@ public sealed class FanTests
     public void HoldIsClampedToFifteenToOneHundredPercent(double asked, double applied)
     {
         var port = new FakeFanControlPort(); using var fans = new FanController(port);
+        fans.Configure(2, new(FanCurveEngine.Preset(FanMode.Standard)));
         fans.Hold(2, asked); fans.Apply(Snapshot(), TimeSpan.FromSeconds(1));
         Assert.Equal(applied, port.Speeds[2]);
         Assert.Equal(100, port.Speeds[7]);
         fans.Apply(Snapshot(cpu: 95), TimeSpan.FromSeconds(1));
+        Assert.Equal(100, port.Speeds[2]);
+    }
+    [Fact]
+    public void OnlyConfiguredHeadersAndThePumpAreDrivenAndReleaseHandsBack()
+    {
+        // The same board can be wired differently on another PC: a header nobody set up may hold a pump, so the BIOS keeps it.
+        var port = new FakeFanControlPort(); using var fans = new FanController(port);
+        fans.Configure(2, new(FanCurveEngine.Preset(FanMode.Standard)));
+        fans.Apply(Snapshot(), TimeSpan.FromSeconds(1));
+        Assert.Equal([2, 7], port.Speeds.Keys.Order());
+        fans.Apply(Snapshot(cpu: 95), TimeSpan.FromSeconds(1));
+        Assert.Equal([2, 7], port.Speeds.Keys.Order()); // even at full speed, unknown headers stay with the BIOS
+        Assert.Equal([2, 7], fans.Driven.Order());
+        fans.Release(2);
+        Assert.Contains(2, port.Restored);
+        Assert.Equal([7], fans.Driven);
+        fans.Release(3);
+        Assert.DoesNotContain(3, port.Restored); // never driven, so nothing to hand back
+    }
+    [Fact]
+    public void HoldGivesWayAtOnceWhenItsTemperatureIsMissing()
+    {
+        var port = new FakeFanControlPort(); using var fans = new FanController(port);
+        fans.Configure(2, new(FanCurveEngine.Preset(FanMode.Standard), TemperatureSource.Gpu));
+        fans.Hold(2, 15);
+        fans.Apply(Snapshot(), TimeSpan.FromSeconds(1));
+        Assert.Equal(15, port.Speeds[2]);
+        var noGpu = new HardwareSnapshot(DateTimeOffset.UnixEpoch, [new SensorReading("cpu", "Tctl", SensorCategory.Cpu, "Temperature", "°C", 45)]);
+        fans.Apply(noGpu, TimeSpan.FromSeconds(1));
         Assert.Equal(100, port.Speeds[2]);
     }
     [Fact]

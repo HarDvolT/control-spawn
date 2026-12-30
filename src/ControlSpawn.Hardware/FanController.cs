@@ -39,6 +39,7 @@ public sealed class FanController : IFanController
     private readonly Dictionary<int, FanCurveEngine> engines = new();
     private readonly Dictionary<int, FanSettings> settings = new();
     private readonly Dictionary<int, double> overrides = new();
+    private readonly HashSet<int> driven = new();
     private bool disposed;
     private volatile bool forcedExitRestoreStarted;
     public FanController(IFanControlPort port)
@@ -57,6 +58,18 @@ public sealed class FanController : IFanController
             settings[header] = value;
         }
     }
+    /// <summary>Gives a header back to the BIOS and stops driving it, until it is configured again.</summary>
+    public void Release(int header)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            settings.Remove(header); engines.Remove(header); overrides.Remove(header);
+            if (driven.Remove(header)) port.SetDefault(header);
+        }
+    }
+    /// <summary>Headers given software speeds since the last hand-back.</summary>
+    public IReadOnlyCollection<int> Driven { get { lock (gate) return driven.ToArray(); } }
     public void Apply(HardwareSnapshot snapshot, TimeSpan elapsed)
     {
         lock (gate)
@@ -70,13 +83,17 @@ public sealed class FanController : IFanController
             {
                 foreach (int header in headers)
                 {
+                    // Only headers the user set up. The same board can be wired differently elsewhere, and an unknown
+                    // header may hold a pump or the CPU fan: the BIOS keeps it. The pump header is only ever set to 100%.
+                    if (header != 7 && !settings.ContainsKey(header)) continue;
                     if (!engines.TryGetValue(header, out var engine)) engines[header] = engine = new();
                     var config = settings.GetValueOrDefault(header) ?? new(FanCurveEngine.Preset(FanMode.Standard));
                     double? temp = FanCurveEngine.SelectTemperature(snapshot, config.Source);
                     double percent = header == 7 || emergency || temp is null || !snapshot.Success
                         ? engine.ForceFull() : engine.Evaluate(temp.Value, config, elapsed);
                     // Measuring holds one fan at a fixed duty only while readings are healthy.
-                    if (snapshot.Success && !emergency && header != 7 && overrides.TryGetValue(header, out var held)) percent = held;
+                    if (snapshot.Success && !emergency && temp is not null && header != 7 && overrides.TryGetValue(header, out var held)) percent = held;
+                    driven.Add(header);
                     port.SetSoftware(header, (float)percent);
                 }
             }
@@ -106,6 +123,7 @@ public sealed class FanController : IFanController
     }
     private void RestoreHeaders(bool logFailures)
     {
+        driven.Clear();
         // Attempt every control even when one fails. Cleanup must never hide the original exception.
         foreach (int header in port.Headers.ToArray())
         {

@@ -30,6 +30,16 @@ public static class LhmFanReset
         return result with { Detail = $"{result.Detail} (boot {boot.Id?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "id unknown"}, started {boot.StartedAt:u})" };
     }
 
+    /// <summary>
+    /// At service start: if fans were written earlier this boot and both the service and FanGuard died (End process tree, a
+    /// crash during an update), the chip may still hold our last speed. Null when nothing was written this boot.
+    /// </summary>
+    public static FanHandback? RestoreLeftover()
+    {
+        var store = new FanBaselineStore(); var boot = BootIdentity.Current();
+        return store.Load(boot) is null && !store.WroteThisBoot(boot) ? null : RestoreAll();
+    }
+
     internal static FanHandback RestoreAll(Func<IFanResetComputer> create, Action<TimeSpan> wait, FanBaseline? baseline)
     {
         var result = baseline is null ? new FanHandback(false, [], "No fan settings were saved this boot, so the BIOS still has the fans.")
@@ -81,14 +91,15 @@ public static class LhmFanReset
         foreach (var control in controls)
             try { control.SetDefault(); } catch (Exception) { /* Try every remaining control. */ }
     }
-    /// <summary>Headers whose mode isn't the BIOS one. Duty is only reported: in BIOS curve modes the chip may change it.</summary>
+    /// <summary>Headers that don't read as the BIOS left them. In BIOS curve modes the chip may change the duty, so there it is
+    /// only reported; in manual mode it must match.</summary>
     private static List<int> Unconfirmed(IFanChipDefaults chip, FanBaseline baseline, out string now)
     {
         try
         {
-            var (modes, duties) = chip.Read();
-            now = string.Join(", ", Enumerable.Range(0, FanBaseline.Headers).Select(i => $"{i + 1}: mode {modes[i]:X2} duty {duties[i]:X2}"));
-            return [.. Enumerable.Range(0, FanBaseline.Headers).Where(i => modes[i] != baseline.Modes[i]).Select(i => i + 1)];
+            var read = chip.Read();
+            now = string.Join(", ", Enumerable.Range(0, FanBaseline.Headers).Select(i => $"{i + 1}: mode {read.Modes[i]:X2} duty {read.Duties[i]:X2}"));
+            return [.. Enumerable.Range(0, FanBaseline.Headers).Where(i => !FanReadback.Matches(read, baseline, i)).Select(i => i + 1)];
         }
         catch (Exception e) { now = $"unreadable ({e.GetType().Name})"; return [.. Enumerable.Range(1, FanBaseline.Headers)]; }
     }

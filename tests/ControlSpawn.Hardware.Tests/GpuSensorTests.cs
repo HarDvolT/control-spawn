@@ -149,6 +149,7 @@ public sealed class GpuSensorTests
         using var source = new MissingGpuSource();
         var port = new FakeFanControlPort();
         using var fans = new FanController(port);
+        foreach (int header in port.Headers.Where(h => h != 7)) fans.Configure(header, new(FanCurveEngine.Preset(FanMode.Standard)));
         fans.Hold(2, 25);
         var safety = new FanSafety();
         var snapshot = SensorProjection.ReadSnapshot(source);
