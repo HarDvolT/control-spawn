@@ -210,7 +210,8 @@ proptest! {
             prop_assert_eq!(status.failures, failures);
             prop_assert_eq!(status.full_speed.is_some(), full);
             prop_assert_eq!(status.failsafe.is_some(), hot || failures == 3);
-            prop_assert_eq!(status.may_beat, !matches!(broken, Some((0, Some(Reading::Stale)))));
+            // Sensor 0 is the CPU: gone or stale, there is no beat.
+            prop_assert_eq!(status.may_beat, !matches!(broken, Some((0, None | Some(Reading::Stale)))));
 
             let seconds = if n == 0 { 0.0 } else { gap as f64 / 1000.0 };
             for ((duty, before), settings) in frame.fans.into_iter().zip(before).zip(fans) {
