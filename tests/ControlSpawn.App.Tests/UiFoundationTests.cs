@@ -47,8 +47,7 @@ public sealed class UiFoundationTests
         Assert.True((await queue.SendAsync("two", "independent", null)).Ok);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => trailing);
         blocked.SetResult(new(1, true)); await slow;
-        await Task.Delay(80);
-        Assert.Contains("final", sent);
+        await Eventually.True(() => sent.Contains("final"));
     }
 
     private sealed class RejectingClient : ControlSpawnClientBase
