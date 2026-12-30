@@ -6,10 +6,14 @@ edition = "2024"
 rust-version = "1.95"
 license = "MPL-2.0"
 publish = false
-default-run = "zlt-status"
 
 # Standalone for now. Delete this line when plugins/zlt joins the repository's Cargo workspace.
 [workspace]
+
+# Not in src/bin: the repository ignores every folder named "bin".
+[[bin]]
+name = "zlt-status"
+path = "src/zlt-status.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -31,7 +31,7 @@ If the password is refused, check it before trying again. The router may lock th
 | `src/client.rs` | Login and session rules |
 | `src/poll.rs` | How often to ask: signal every 2 s, devices every minute |
 | `src/net.rs` | The HTTPS connection. The only file that uses the network |
-| `src/bin/zlt-status.rs` | The small test tool |
+| `src/zlt-status.rs` | The small test tool |
 
 Run the tests with `cargo test --locked`. They need no router. All test data is made up.
 
