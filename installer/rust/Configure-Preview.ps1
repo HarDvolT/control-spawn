@@ -69,31 +69,43 @@ function Stop-Core {
     }
 }
 
-# Asks the core hello on its pipe, the way the window does.
-function Test-Answer {
-    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'controlspawn-core', [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
+# Why the last try to start a core did not count, for the message.
+$script:trouble = ''
+
+# The core answers only our window, so the window beside it asks. It says hello and nothing else, and ends with 0 for an
+# answer and 1 for none. Anything else means that the window itself did not work, which says nothing about the core.
+function Test-Answer([string]$Folder) {
+    $runtime = 'A missing Microsoft Visual C++ runtime (x64) is one possible cause.'
     try {
-        $pipe.Connect(2000)
-        $writer = New-Object IO.StreamWriter($pipe)
-        $writer.Write('{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":1}}' + "`n")
-        $writer.Flush()
-        $reply = (New-Object IO.StreamReader($pipe)).ReadLineAsync()
-        return $reply.Wait(5000) -and $reply.Result -match '"result"'
+        $ask = Start-Process -FilePath (Join-Path $Folder $windowExe) -ArgumentList '--core-answers' -PassThru
+        # Windows PowerShell only learns the exit code when the handle was taken before the end.
+        $null = $ask.Handle
+        if (!$ask.WaitForExit(15000)) {
+            $ask.Kill()
+            $script:trouble = "The window, which asks the core, did not finish, so the core is untested. $runtime"
+            return $false
+        }
+        if ($ask.ExitCode -eq 0) { return $true }
+        if ($ask.ExitCode -eq 1) {
+            $script:trouble = 'The core did not answer the window.'
+        } else {
+            $script:trouble = "The window, which asks the core, failed (exit code $($ask.ExitCode)), so the core is untested. $runtime"
+        }
     } catch {
-        return $false
-    } finally {
-        $pipe.Dispose()
+        $script:trouble = "The window, which asks the core, could not be started, so the core is untested: $_"
     }
+    return $false
 }
 
 # Points the service at one of the two folders and starts it. True when it answers within a minute.
 function Start-Core([string]$Folder) {
     # Not through sc.exe: Windows PowerShell loses the quotes inside an argument.
     Set-ItemProperty $serviceKey -Name ImagePath -Value (Get-ImagePath $Folder)
-    try { Start-Service -Name $serviceName } catch { Write-Warning "$_"; return $false }
+    $script:trouble = 'The core service did not stay running.'
+    try { Start-Service -Name $serviceName } catch { Write-Warning "$_"; $script:trouble = 'The core service did not start.'; return $false }
     $until = (Get-Date).AddSeconds(60)
     do {
-        if ((Get-Service -Name $serviceName).Status -eq 'Running' -and (Test-Answer)) { return $true }
+        if ((Get-Service -Name $serviceName).Status -eq 'Running' -and (Test-Answer $Folder)) { return $true }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $until)
     return $false
@@ -205,6 +217,10 @@ function Install-Core {
             if ($from) { $old = $previous }
         }
         Move-Folder $incoming $current
+        # The core lets in the window beside it, and only with a hash listed here. Under Program Files, so only admins
+        # can change the list. It moves with its folder, so that "Go back" finds the matching one.
+        $hash = (Get-FileHash -LiteralPath (Join-Path $current $windowExe) -Algorithm SHA256).Hash
+        Set-Content -LiteralPath (Join-Path $current 'window-hashes.txt') -Value $hash
         if ($null -eq $from) { Remove-StrangeData }
         Register-Core
         Assert-NoLinks $dataRoot
@@ -213,7 +229,7 @@ function Install-Core {
         Protect-Folder $data $sid
         Protect-Folder (Join-Path $data 'secrets') $sid
         Set-Shortcut $current
-        if (!(Start-Core $current)) { throw "The new version did not answer. See $(Join-Path $data 'core.log')." }
+        if (!(Start-Core $current)) { throw "The new version failed its check. $script:trouble See $(Join-Path $data 'core.log')." }
     } catch {
         $why = $_
         $runs = $false
@@ -238,12 +254,19 @@ function Restore-Previous {
     }
     Stop-Core
     if (!(Start-Core $previous)) {
+        $earlier = $script:trouble
         Stop-Core
-        if (!(Start-Core $current)) { throw 'Neither version answers.' }
-        throw 'The earlier version did not answer, so the newer one runs again.'
+        if (!(Start-Core $current)) { throw "Neither version passed its check. Earlier: $earlier Newer: $script:trouble" }
+        throw "The earlier version failed its check, so the newer one runs again. $earlier"
     }
     Set-Shortcut $previous
     Write-Host 'The earlier version runs again. Open Control Spawn Preview from the Start menu.'
+}
+
+# The service, the window and its list of hashes are safe only where users can't write. Setup's /DIR could say otherwise.
+function Assert-InProgramFiles {
+    $programs = [Environment]::GetFolderPath('ProgramFiles') + '\'
+    if (!$InstallDir.StartsWith($programs, 'OrdinalIgnoreCase')) { throw "The preview installs only under $programs, not in $InstallDir." }
 }
 
 function Uninstall-Core {
@@ -272,7 +295,7 @@ try { Start-Transcript -LiteralPath (Join-Path $env:TEMP 'ControlSpawnPreview-se
 try {
     switch ($Mode) {
         # Before setup copies anything: is the service name free or ours?
-        'Prepare' { Get-ServiceFolder | Out-Null; Remove-Folder $incoming }
+        'Prepare' { Assert-InProgramFiles; Get-ServiceFolder | Out-Null; Remove-Folder $incoming }
         'Install' { Install-Core }
         'GoBack' { Restore-Previous }
         'Uninstall' { Uninstall-Core }

@@ -2,7 +2,8 @@
 //! does, or the service `ControlSpawnCore` that installer/rust sets up.
 //!
 //! `--while-watched` ends it when the program that started it does. `--plugins <folder>` and `--data <folder>` choose
-//! other folders than the usual ones. `--service` is for Windows' service manager, and needs `--data`.
+//! other folders than the usual ones. `--service` is for Windows' service manager, and needs `--data`. As a service, it
+//! talks only to the window beside it, `ControlSpawn-Preview.exe`, with its hash in `window-hashes.txt`.
 
 use std::process::ExitCode;
 

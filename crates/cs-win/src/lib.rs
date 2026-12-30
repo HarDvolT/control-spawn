@@ -5,7 +5,8 @@
 //! asks for it. The order of the steps is in `docs/rust/core-and-plugins.md`, section 3.
 //!
 //! [`hid`] opens the settings channels of USB devices, and [`secret`] locks passwords, both for the core. So do
-//! [`service`], for when it runs as a Windows service, and [`window_pipe`], the pipe it has then.
+//! [`service`], for when it runs as a Windows service, and [`window_pipe`], the pipe it has then. Who is at each end of
+//! that pipe is checked with [`caller`] and [`open_core_pipe`].
 //!
 //! On other systems the crate is empty.
 
@@ -34,6 +35,8 @@ pub mod secret;
 pub mod service;
 #[cfg(any(windows, test))]
 mod text;
+#[cfg(windows)]
+mod window;
 
 #[cfg(windows)]
 pub use boxed::{Boxed, Process};
@@ -41,3 +44,5 @@ pub use boxed::{Boxed, Process};
 pub use container::forget;
 #[cfg(windows)]
 pub use pipe::window_pipe;
+#[cfg(windows)]
+pub use window::{Caller, caller, let_service_see_us, open_core_pipe, open_pipe, service_installed};

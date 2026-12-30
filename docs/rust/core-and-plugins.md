@@ -50,7 +50,7 @@ All our pipes use Tokio's named pipes. `cs-win` creates the server end with our 
 
 The guardian decides, saves the result, and runs curves without core. It can't prove that a `cause` is true. So a hijacked core could pick any allowed fan mode, but couldn't pass the limits, the failsafe or the pump rule.
 
-**Is this really our app?** Core checks that itself, so it works when the guardian is down. It takes the client's process ID from the pipe, keeps that process open, and compares its path and file hash with the installed list, as the C# service does today (`src/ControlSpawn.Service/PipeClientVerifier.cs:25`). Low-rights core may not be allowed to look at the user's processes. So at start, the app gives core's service SID the right to read its path, and nothing more (guess, spike C1).
+**Is this really our app?** Core checks that itself, so it works when the guardian is down. It takes the client's process ID from the pipe, keeps that process open, and compares its path and file hash with the installed list, as the C# service does today (`src/ControlSpawn.Service/PipeClientVerifier.cs:25`). Low-rights core may not be allowed to look at the user's processes. So at start, the app gives core's service SID the right to read its path, and nothing more (spike C1, built: [how, and what stays open](#who-is-on-the-services-pipe)).
 
 Only if C1 fails, core asks the guardian with `client.identify`. It keeps the answer for as long as that connection is open. While the guardian is down, a new connection can then only read.
 
@@ -366,15 +366,37 @@ The real one is in `plugins/yeelight`. Two things changed from the first sketch.
 
 ## 5. Living with the C# service
 
-**Before stage 1: the core in the preview.** `controlspawn-core` exists as a normal program that the preview window starts and that ends with it. It runs with the user's own rights, with the plugins in their boxes, and only the folder it was unpacked in is searched for plugins. The window talks to it over `controlspawn-core`, a pipe of its own (`cs-ipc`, `core.rs`), which only the same user can write to. The window keeps today's pipe for everything else. A lamp that both sides reach shows once, and the plugin's side counts. Checking the plugins' signature and who the window is are still to come.
+**Before stage 1: the core in the preview.** `controlspawn-core` exists as a normal program that the preview window starts and that ends with it. It runs with the user's own rights, with the plugins in their boxes, and only the folder it was unpacked in is searched for plugins. The window talks to it over `controlspawn-core`, a pipe of its own (`cs-ipc`, `core.rs`), which only the same user can write to. The window keeps today's pipe for everything else. A lamp that both sides reach shows once, and the plugin's side counts. Checking the plugins' signature is still to come, and this normal program doesn't check which window it talks to.
 
 **The service in the preview.** `installer/rust` installs the window, `ControlSpawnCore` and the plugins, unsigned, in `Program Files\Control Spawn Preview` and `ProgramData\Control Spawn Preview`, so today's folders aren't opened at all. CI installs, upgrades, goes back and uninstalls it on a `windows-2025` runner (`installer/rust/Test-Installer.ps1`). The same program still runs as a normal one.
 
 - Upgrade: the new version is copied to `incoming`. Then the service stops, `current` becomes `previous`, and `incoming` becomes `current`. If the core doesn't answer a `hello` within 60 s, the service is pointed back at `previous`.
 - "Go back" points the service and the Start menu at `previous`. The next upgrade keeps whichever version ran.
-- The service's pipe lets in SYSTEM, admins and the signed-in user. **It doesn't check which program that is** (spike C1): that needs the app to let the core's account read its path, and then a hash list from setup. So any program of the signed-in user can, for one, change the router's address and have the typed password sent there. It can also add an end to the pipe and pose as the core. Both have to be closed before this is more than a preview.
+- **Only our window** (spike C1, [below](#who-is-on-the-services-pipe)). Before the hello, the service checks which program opened its pipe, and the window checks whose pipe it opened.
 - Plugin signatures aren't checked yet.
 - Uninstall removes the preview's data folder and the service account's profile.
+
+### Who is on the service's pipe
+
+| Step | What happens |
+|---|---|
+| Window starts | It gives `NT SERVICE\ControlSpawnCore` two rights on its own process: `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE`. Nothing else |
+| A program connects | The service takes its process ID from the pipe and opens that process. It keeps it open as long as the connection, so the number can't pass to another program |
+| Check | The process runs `ControlSpawn-Preview.exe` beside the service, the file's SHA-256 is in `window-hashes.txt` beside it, and it hasn't ended. Setup writes that list. Both files are under Program Files, which only admins can change. If any of this can't be checked, the pipe is closed before the hello |
+| Pipe's list | Admins and the signed-in user may read and write, but not `FILE_CREATE_PIPE_INSTANCE`: they can't add an end to the pipe. `cs-win` opens the pipe without asking for that right. Tokio's client asks for it as part of "all of writing", and Windows 11 let it in all the same, but we don't lean on that |
+| Window connects | On a PC with the service, the pipe's owner has to be the service's account or SYSTEM, or the window leaves. It starts no core of its own there |
+
+A core that runs as a normal program checks none of this: Windows' own list is its guard.
+
+Setup asks whether a new core answers with `ControlSpawn-Preview.exe --core-answers`, which says hello and nothing else. CI's installer test sends its own lines with a probe (`crates/cs-win/examples/window_probe.rs`) that it puts in the window's place as admin. The probe is never installed. Setup installs only under Program Files.
+
+**What stays open.** A program that gets inside our own window gets everything the window may do. The check proves which file a process was started from, not what runs in it now. A program running as the same user, without admin rights, can as a rule write into the window's memory, start it with code added, take its pipe handle, or click in it for the user. So this stops a program that only talks to the pipe, and not one that is built to attack this window. The core still has to treat every command with care, and the fryer keeps its own confirmation.
+
+Also open:
+- **A second user of the PC.** Everyone signed in may use the window, and there is one core with one set of settings. So a second user, or a program of theirs inside their own window, can change what the first one set up, such as the router's address while its password is kept.
+- A program can keep the pipe busy, or open our window eight times, so that our own window has to wait.
+- The process ID is looked up a moment after the program connected. A program that ends in that moment, after handing its pipe to a second one, and gets its number reused by our window, would pass. Nobody can choose a number, so this is very unlikely.
+- "Go back" to a preview from before this check runs a core that lets anybody in. No such version was ever published.
 
 **Main choice: the plugin host starts life inside the low-rights `ControlSpawnCore` service.** So stage 1 already tests the final sandbox. Until stage 4, the C# service and core talk over a temporary pipe, `controlspawn-bridge`, with the plugin protocol's device messages. It has two more: `secret.put` (C# to core only, for a new token or password typed in the app, after C# has saved it in its own store) and `settings.changed`. The C# service creates it with the same checks as the guardian pipe. The app pipe stays at protocol 1 until stage 4, then core serves protocol 2.
 

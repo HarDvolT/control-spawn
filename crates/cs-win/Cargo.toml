@@ -24,6 +24,7 @@ unwrap_used = "warn"
 cs-model.workspace = true
 cs-plugin-host.workspace = true
 cs-plugin-protocol.workspace = true
+sha2 = "0.11.3"
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 windows-service = "0.8.1"
 
@@ -50,4 +51,4 @@ features = [
 cs-plugin-sdk.workspace = true
 semver.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "sync"] }

@@ -1,6 +1,7 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
 //! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form` and `--size` choose what that is, and `--check` says in
-//! words if today's service answers, and if the plugins beside this program run.
+//! words if today's service answers, and if the plugins beside this program run. `--core-answers` only says, by its exit
+//! code, whether the core lets this window in: setup asks that, because the core answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -37,10 +38,17 @@ const FASTEST: f64 = 2.0;
 type Failed = Box<dyn std::error::Error>;
 
 fn main() -> ExitCode {
+    // First, before anything talks to the core: a core that is a service has to see which program we are.
+    #[cfg(windows)]
+    if let Err(error) = cs_win::let_service_see_us(core::SERVICE) {
+        eprintln!("the core won't let this window in: {error}");
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| arguments.iter().any(|a| a == name);
     let after = |name: &str| arguments.iter().position(|a| a == name).and_then(|i| arguments.get(i + 1)).cloned();
-    let done = if has("--check") {
+    let done = if has("--core-answers") {
+        core_answers()
+    } else if has("--check") {
         check()
     } else {
         open(
@@ -62,6 +70,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// Fine when the core sends this window its first news. It asks for nothing.
+fn core_answers() -> Result<(), Failed> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let (_asks, asked) = tokio::sync::mpsc::unbounded_channel();
+    let follow = core::follow(asked, |news| !matches!(news, core::News::Snapshot(_)));
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), follow).await })
+        .map_err(|_| "the core doesn't answer")?;
+    Ok(())
+}
+
 /// One state from the real service, in words. For CI and for looking into trouble.
 fn check() -> Result<(), Failed> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -77,7 +96,11 @@ fn check() -> Result<(), Failed> {
         .block_on(async { tokio::time::timeout(Duration::from_secs(20), follow).await })
         .map_err(|_| "no service in 20 seconds")?;
     println!("{:#?}", view::home(&*seen.ok_or("no state")?));
-    let Some(_core) = start_core() else { return Ok(()) };
+    // Ours, when the core is no service. Kept until the end: it ends with us.
+    let started = start_core();
+    if started.is_none() && !core::is_a_service() {
+        return Ok(());
+    }
     // Kept open until the end: without anybody to ask, there is nobody to listen for.
     let (_asks, asked) = tokio::sync::mpsc::unbounded_channel();
     let mut last = None;
@@ -162,7 +185,7 @@ fn open(
     if let Some(file) = picture {
         let weak = window.as_weak();
         let since = Instant::now();
-        let has_core = core.is_some();
+        let has_core = core.is_some() || (!pretend && core::is_a_service());
         photographer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
             if let Some(window) = weak.upgrade() {
                 // Without a service there are no colours to wait for, only the dark picture itself.
@@ -550,7 +573,12 @@ fn effect_row(effect: &Effect) -> EffectRow {
 
 /// Starts the program that runs the plugins, when it lies beside this one. It ends when nobody holds its input any
 /// more. If one runs already, the new one sees that and ends by itself.
+///
+/// Not where the core is a service: while that one restarts, ours would take its pipe's name and keep it out.
 fn start_core() -> Option<Child> {
+    if core::is_a_service() {
+        return None;
+    }
     let program = std::env::current_exe().ok()?.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
     if !program.is_file() {
         return None;

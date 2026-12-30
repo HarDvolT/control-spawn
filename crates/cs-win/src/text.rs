@@ -14,13 +14,16 @@ pub fn pipe_security(account: &str, plugin: &str) -> String {
     format!("D:P(A;;FA;;;{account})(A;;{READ_AND_WRITE};;;{plugin})S:(ML;;NW;;;LW)")
 }
 
+/// What a client of the core's pipe gets when it is a service: [`READ_AND_WRITE`] without the bit 4,
+/// `FILE_CREATE_PIPE_INSTANCE`. Adding an end to a pipe takes that bit, and with an end of its own a program could pose
+/// as the core.
+pub const CLIENT_ACCESS: u32 = 0x0012_019b;
+
 /// Who may open the core's pipe when it is a service: its own account and SYSTEM in full, and to read and write, admins
-/// and whoever is signed in at this PC (`IU`). No plugin: a box needs an entry of its own.
-///
-/// "Read and write" holds the right to add an end to the pipe, because Tokio's client asks for it. So a program of the
-/// signed-in user could add one and pose as the core to a window that connects just then.
+/// and whoever is signed in at this PC (`IU`). No plugin: a box needs an entry of its own. The account is also named as
+/// the owner, which the window looks at.
 pub fn window_security(account: &str) -> String {
-    format!("D:P(A;;FA;;;{account})(A;;FA;;;SY)(A;;{READ_AND_WRITE};;;BA)(A;;{READ_AND_WRITE};;;IU)")
+    format!("O:{account}D:P(A;;FA;;;{account})(A;;FA;;;SY)(A;;{CLIENT_ACCESS:#x};;;BA)(A;;{CLIENT_ACCESS:#x};;;IU)")
 }
 
 pub fn pipe_name(random: [u8; 16]) -> String {
@@ -99,7 +102,8 @@ mod tests {
     #[test]
     fn the_window_pipe_lets_in_nobody_from_outside_and_no_plugin() {
         let list = window_security("S-1-5-80-1");
-        assert_eq!(list, "D:P(A;;FA;;;S-1-5-80-1)(A;;FA;;;SY)(A;;0x12019f;;;BA)(A;;0x12019f;;;IU)");
+        assert_eq!(list, "O:S-1-5-80-1D:P(A;;FA;;;S-1-5-80-1)(A;;FA;;;SY)(A;;0x12019b;;;BA)(A;;0x12019b;;;IU)");
+        assert_eq!(CLIENT_ACCESS & 4, 0, "no adding an end");
     }
 
     #[test]

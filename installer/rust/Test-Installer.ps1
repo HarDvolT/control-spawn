@@ -2,13 +2,19 @@
 # makes and leaves behind a pretend "ControlSpawn" service, so it refuses to run anywhere else.
 # Windows PowerShell 5.1: only it can build the pretend service's program.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Setups)
+param(
+    [Parameter(Mandatory)][string]$Setups,
+    # crates/cs-win/examples/window_probe.rs, built. It talks to the pipe as the window does.
+    [Parameter(Mandatory)][string]$Probe
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Only for a GitHub-hosted runner.' }
 if (Get-Service ControlSpawn, ControlSpawnCore -ErrorAction SilentlyContinue) { throw 'This machine has Control Spawn already.' }
 
 $Setups = [IO.Path]::GetFullPath($Setups)
+$Probe = [IO.Path]::GetFullPath($Probe)
+$windowExe = 'ControlSpawn-Preview.exe'
 $app = Join-Path $env:ProgramFiles 'Control Spawn Preview'
 $dataRoot = Join-Path $env:ProgramData 'Control Spawn Preview'
 $data = Join-Path $dataRoot 'core'
@@ -59,23 +65,73 @@ function Invoke-Setup([string]$Version) {
     return $run.ExitCode
 }
 
-# Sends lines to the core as the window would, and gives the first line that matches.
-function Read-Core([string[]]$Send, [string]$Until) {
-    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'controlspawn-core', [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
-    try {
-        $pipe.Connect(5000)
-        $writer = New-Object IO.StreamWriter($pipe)
-        foreach ($line in $Send) { $writer.Write($line + "`n") }
-        $writer.Flush()
-        $reader = New-Object IO.StreamReader($pipe)
-        for ($n = 0; $n -lt 50; $n++) {
-            $reply = $reader.ReadLineAsync()
-            if (!$reply.Wait(5000) -or $null -eq $reply.Result) { break }
-            if ($reply.Result -match $Until) { return $reply.Result }
-        }
-        throw "The core never said $Until"
-    } finally { $pipe.Dispose() }
+# Runs the probe with the lines to send. Code 0: the core said $Until. Code 2: it closed the pipe.
+function Invoke-Probe([string]$Exe, [string[]]$Send, [string]$Until) {
+    $said = (@($Until) + $Send) | & $Exe
+    return @{ Code = $LASTEXITCODE; Said = "$said" }
 }
+
+function Get-RunningFolder {
+    Split-Path ((Get-CimInstance Win32_Service -Filter "Name='ControlSpawnCore'").PathName -split '"')[1]
+}
+
+# The core lets in the window only. So the probe takes the window's place for a moment, and with $Listed its hash takes
+# the window's in the list. Both need an admin, as this throwaway runner is: nothing in the product lets anybody else.
+function Invoke-AsWindow([string[]]$Send, [string]$Until, [bool]$Listed) {
+    $window = Join-Path (Get-RunningFolder) $windowExe
+    $list = Join-Path (Get-RunningFolder) 'window-hashes.txt'
+    Copy-Item -LiteralPath $window -Destination "$Setups\window.kept" -Force
+    Copy-Item -LiteralPath $list -Destination "$Setups\hashes.kept" -Force
+    try {
+        Copy-Item -LiteralPath $Probe -Destination $window -Force
+        if ($Listed) { Set-Content -LiteralPath $list -Value (Get-FileHash -LiteralPath $window).Hash }
+        return Invoke-Probe $window $Send $Until
+    } finally {
+        Copy-Item -LiteralPath "$Setups\window.kept" -Destination $window -Force
+        Copy-Item -LiteralPath "$Setups\hashes.kept" -Destination $list -Force
+    }
+}
+
+# Sends lines to the core as the window would, and gives the first line that holds $Until.
+function Read-Core([string[]]$Send, [string]$Until) {
+    $got = Invoke-AsWindow $Send $Until $true
+    if ($got.Code -ne 0) { throw "The core never said $Until (the probe ended with $($got.Code))" }
+    return $got.Said
+}
+
+# Who gets in, and who doesn't. The service runs from "current".
+function Assert-OnlyTheWindow {
+    $window = "$app\current\$windowExe"
+    $list = "$app\current\window-hashes.txt"
+    $listed = Get-Content -LiteralPath $list
+    Assert ($listed -eq (Get-FileHash -LiteralPath $window).Hash) 'setup listed the hash of the window'
+    Assert ((Invoke-AsWindow @($hello) '"result"' $true).Code -eq 0) 'the right place with a listed hash is let in'
+    Assert ((Invoke-AsWindow @($hello) '"result"' $false).Code -eq 2) 'a wrong hash is refused'
+    try {
+        # Listed, so that only the place is wrong.
+        Set-Content -LiteralPath $list -Value (Get-FileHash -LiteralPath $Probe).Hash
+        Assert ((Invoke-Probe $Probe @($hello) '"result"').Code -eq 2) 'a wrong program is refused'
+    } finally { Set-Content -LiteralPath $list -Value $listed }
+    $log = Get-Content -LiteralPath "$data\core.log" -Raw
+    Assert ($log -match "isn't in the list" -and $log -match 'not our window') 'the core says why it refused them'
+
+    # A pipe that somebody else made under the core's name, while the core is down.
+    Stop-Service ControlSpawnCore
+    # The process can outlive its "stopped" for a moment, and it holds the name until it is gone.
+    Get-Process -Name controlspawn-core -ErrorAction SilentlyContinue | Wait-Process -Timeout 30
+    $server = New-Object IO.Pipes.NamedPipeServerStream('controlspawn-core', [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, [IO.Pipes.PipeOptions]::Asynchronous)
+    try {
+        $waiting = $server.BeginWaitForConnection($null, $null)
+        $ask = Start-Process -FilePath $window -ArgumentList '--core-answers' -PassThru
+        $null = $ask.Handle
+        Assert ($ask.WaitForExit(30000) -and $ask.ExitCode -ne 0) "the window leaves a pipe that isn't the core's"
+        Assert $waiting.IsCompleted 'it did open that pipe'
+        $server.EndWaitForConnection($waiting)
+        Assert ($server.ReadByte() -eq -1) 'and it said nothing there'
+    } finally { $server.Dispose() }
+    Start-Service ControlSpawnCore
+}
+
 $hello = '{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":1}}'
 
 # What the service's token really holds, not only what was asked for.
@@ -137,12 +193,12 @@ function Assert-Running([string]$Folder, [string]$Version) {
         Assert (($process[0] | Invoke-CimMethod -MethodName GetOwner).User -eq 'ControlSpawnCore') "the $plugin plugin has the same account"
     }
 
-    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'controlspawn-core', [IO.Pipes.PipeDirection]::InOut)
+    # Even for an admin, as this runner is: the pipe's list names admins too, without that right. -1: no limit of ours.
+    $denied = $false
     try {
-        $pipe.Connect(5000)
-        $list = $pipe.GetAccessControl().GetSecurityDescriptorSddlForm('Access')
-    } finally { $pipe.Dispose() }
-    Assert ($list -match ';;;IU\)' -and $list -notmatch ';;;(WD|AN|AC)\)') "signed-in users may open the pipe, not everyone ($list)"
+        [IO.Pipes.NamedPipeServerStream]::new('controlspawn-core', [IO.Pipes.PipeDirection]::InOut, -1).Dispose()
+    } catch [UnauthorizedAccessException] { $denied = $true }
+    Assert $denied 'nobody else can add an end to the pipe'
 
     Assert-Folder $dataRoot 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators'
     foreach ($inner in $data, "$data\secrets") { Assert-Folder $inner 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators', $account }
@@ -165,6 +221,10 @@ try {
     Assert ((Invoke-Setup '0.0.1') -eq 0) 'setup succeeds'
     Assert-Running 'current' '0.0.1'
     Assert (!(Test-Path "$data\planted.txt")) 'what lay in the data folder before is gone'
+
+    Write-Host '== only our window'
+    Assert-OnlyTheWindow
+
     $answers = '{"jsonrpc":"2.0","id":2,"method":"plugin.setUp","params":{"plugin":"com.controlspawn.zlt","answers":{"address":"192.0.2.1","password":"pretend-password"}}}'
     Assert ((Read-Core $hello, $answers '"id":2') -match '"result"') 'a password can be typed in'
     $sealed = [IO.File]::ReadAllText("$data\secrets\com.controlspawn.zlt\password")

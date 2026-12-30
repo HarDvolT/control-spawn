@@ -34,7 +34,8 @@ pub fn make(account: &str, plugin: &Container) -> io::Result<(String, NamedPipeS
 /// One end of the core's pipe for the window, when the core is a service. Windows' own list would let only the service
 /// and admins write to it. `first` fails when the name is taken. Has to be called inside a Tokio runtime.
 ///
-/// The list lets in whoever is signed in at this PC, with every program of theirs. Which program it is isn't checked.
+/// The list lets in whoever is signed in at this PC, with every program of theirs. Which program it is, the core has
+/// to check with [`crate::caller`].
 pub fn window_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
     let mut options = ServerOptions::new();
     options.first_pipe_instance(first).reject_remote_clients(true);
@@ -42,7 +43,7 @@ pub fn window_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
 }
 
 /// `who` is the list, in Windows' short form (SDDL).
-fn create(name: &str, who: &str, options: &ServerOptions) -> io::Result<NamedPipeServer> {
+pub(crate) fn create(name: &str, who: &str, options: &ServerOptions) -> io::Result<NamedPipeServer> {
     let who = HSTRING::from(who);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // SAFETY: the text lives through the call, and Windows writes a pointer to a variable of ours.

@@ -68,6 +68,8 @@ jobs:
       - run: cargo build --release --locked -p cs-core -p logitech -p mihome -p yeelight -p zlt
         env:
           RUSTFLAGS: -C target-feature=+crt-static
+      # For the installer's test only, and never in a setup.
+      - run: cargo build --release --locked -p cs-win --example window_probe
       - name: build the installer, as two versions and a broken third
         shell: pwsh
         run: |
@@ -91,7 +93,7 @@ jobs:
           }
       - name: install, upgrade, go back, uninstall
         shell: powershell
-        run: ./installer/rust/Test-Installer.ps1 -Setups build/out
+        run: ./installer/rust/Test-Installer.ps1 -Setups build/out -Probe target/release/examples/window_probe.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
