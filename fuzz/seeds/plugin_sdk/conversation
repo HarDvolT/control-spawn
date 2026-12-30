@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"pluginId":"com.example.lamp","dataDir":"data","settings":{}}}
+{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"discover","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"device.command","params":{"device":"lamp-1","capability":"light@1","action":"set","args":{"on":true}}}
+{"jsonrpc":"2.0","method":"settings.changed","params":{"settings":{}}}
+{"jsonrpc":"2.0","id":5,"method":"shutdown","params":{}}
