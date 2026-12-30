@@ -27,6 +27,9 @@ pub struct State {
     /// The user's own rules. Neither the service nor the core has any yet, so only the pretend PC fills this.
     #[serde(skip)]
     pub rules: Option<RuleList>,
+    /// Only the new core answers. Nothing is known about fans and temperatures then.
+    #[serde(skip)]
+    pub alone: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

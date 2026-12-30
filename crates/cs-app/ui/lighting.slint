@@ -1,7 +1,8 @@
 import { Look, Stage } from "tokens.slint";
-import { Label, Glass, Option, Button, Slider } from "parts.slint";
+import { Label, Glass, Option, Button, Slider, Switch } from "parts.slint";
 
 export struct EffectRow { name: string, c0: color, c1: color, c2: color, c3: color, c4: color }
+export struct FoundRow { name: string, words: string, trouble: bool }
 export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool }
 
 component Swatch inherits Rectangle {
@@ -166,6 +167,12 @@ component Spot inherits Rectangle {
 export component LightingPage inherits Rectangle {
     in property <bool> low;
     in property <[EffectRow]> effects; // six for the bar, then the rest
+    in property <[FoundRow]> found; // real parts, by the names they give themselves
+    in property <bool> can-colour;
+    in property <bool> colours; // this app sets them
+    in property <string> colours-words;
+    in property <bool> colours-trouble;
+    callback set-colours(bool);
     in property <LookRow> look; // of the picked part, or of the whole PC
     in property <int> part: -1; // -1 is the whole PC
     callback pick(int);
@@ -192,6 +199,47 @@ export component LightingPage inherits Rectangle {
         chosen => { root.pick(root.part == i ? -1 : i); }
     }
 
+    // Beside the PC only where there is room for it.
+    if root.found.length > 0 && root.width >= 1240px && !root.low: Glass {
+        x: 32px;
+        y: 104px;
+        width: 300px;
+        height: min(list.preferred-height, root.height - self.y - 148px);
+        TouchArea { }
+        Flickable {
+            content-width: self.width;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                width: 300px;
+                padding: 28px;
+                spacing: 16px;
+                VerticalLayout {
+                    Label { text: "Parts with lights"; font-size: 20px; font-weight: 500; }
+                    Label { text: "Found through OpenRGB"; font-size: 14px; color: Look.muted; }
+                }
+                if root.can-colour: VerticalLayout {
+                    HorizontalLayout {
+                        Label { text: "Set their colours here"; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { name: "Set their colours here"; on: root.colours; flipped(on) => { root.set-colours(on); } }
+                    }
+                    Label {
+                        text: root.colours-words;
+                        font-size: 14px;
+                        color: root.colours-trouble ? Look.warn : Look.muted;
+                        wrap: word-wrap;
+                        overflow: clip;
+                    }
+                }
+                for part in root.found: VerticalLayout {
+                    accessible-role: list-item;
+                    accessible-label: part.name + ", " + part.words;
+                    Label { text: part.name; font-weight: 500; }
+                    Label { text: part.words; font-size: 14px; color: part.trouble ? Look.bad : Look.muted; wrap: word-wrap; overflow: clip; }
+                }
+            }
+        }
+    }
+
     Glass {
         x: root.width - self.width - 32px;
         y: root.low ? 84px : 104px;
@@ -216,6 +264,11 @@ export component LightingPage inherits Rectangle {
                     alignment: center;
                     Button { text: "Follow"; clicked => { root.follow(); } }
                 }
+            }
+            // Where the list of parts has no room.
+            if root.can-colour && (root.low || root.width < 1240px): HorizontalLayout {
+                Label { text: "Set the colours here"; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+                Switch { height: 30px; name: "Set the colours here"; on: root.colours; flipped(on) => { root.set-colours(on); } }
             }
             if root.look.picks-colour: ColourPicker {
                 low: root.low;

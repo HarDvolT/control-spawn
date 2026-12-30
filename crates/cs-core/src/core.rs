@@ -2,27 +2,33 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cs_ipc::core::{Answers, Ask, Field, Filled, Snapshot};
+use cs_ipc::core::{self as wire, Answers, Ask, Field, Filled, LightsLook, Snapshot};
 use cs_ipc::rpc::{self, RpcError};
-use cs_model::PluginId;
 use cs_model::control::Moment;
+use cs_model::{DeviceId, PluginId, Rgb};
 use cs_plugin_host::runner::{Launcher, Order, Report, Runner};
 use cs_plugin_host::session::Ask as Wants;
 use cs_plugin_host::{Allowed, Ending, Event, State};
 use cs_plugin_protocol::code;
-use cs_plugin_protocol::manifest::{self, FieldKind, Manifest};
-use cs_plugin_protocol::messages::{LogLevel, Secret};
-use serde_json::{Value, json};
+use cs_plugin_protocol::manifest::{self, FieldKind, LocalService, Manifest};
+use cs_plugin_protocol::messages::{HexBytes, LogLevel, Secret};
+use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
+use crate::desk::Question;
 use crate::hub::{Change, Hub, Went};
+use crate::lights::Lights;
+use crate::service;
 use crate::store::{LONGEST_SECRET, Store};
-use crate::usb::{self, Question, Usb};
+use crate::ticker::Ticker;
+use crate::usb::{self, Usb};
 
 /// One change per lamp is on its way at most, so this is plenty for a scene with many lamps.
 const ORDERS: usize = 64;
@@ -30,6 +36,12 @@ const REPORTS: usize = 64;
 const ASKS: usize = 32;
 /// A plugin that is being ended has a second. More would hold up Windows when the PC shuts down.
 const PLUGINS_END_WITHIN: Duration = Duration::from_secs(3);
+
+/// How often we look whether another program sets the lights of the PC.
+const LOOKS_AROUND_EVERY: Duration = Duration::from_secs(2);
+
+/// Says why somebody else has the lights now, for the user, or None.
+pub type OthersLight = Box<dyn Fn() -> Option<String> + Send>;
 
 pub type Answer = oneshot::Sender<Result<(), RpcError>>;
 
@@ -55,12 +67,30 @@ impl Door {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Desk {
+    Usb,
+    Service,
+}
+
 pub struct Core {
     hub: Hub,
     plugins: BTreeMap<PluginId, mpsc::Sender<Order>>,
     usb: Option<Arc<dyn Usb>>,
-    /// One thread for each plugin that may use a USB device. It ends when this end is dropped.
-    usb_desks: BTreeMap<PluginId, std::sync::mpsc::Sender<Question>>,
+    openrgb: SocketAddr,
+    /// One thread for each plugin that may use a USB device or talk to OpenRGB. It ends when this end is dropped.
+    desks: BTreeMap<(PluginId, Desk), std::sync::mpsc::Sender<Question>>,
+    lights: Lights,
+    lights_on: bool,
+    look: LightsLook,
+    others_light: Option<OthersLight>,
+    looks_around_at: Moment,
+    /// Somebody else sets them, so we don't.
+    waits: Option<String>,
+    /// Read by the thread that talks to OpenRGB. Without it, no colour gets through.
+    may_colour: Arc<AtomicBool>,
+    ticker: Ticker,
+    coloured: JoinSet<(DeviceId, bool)>,
     store: Option<Store>,
     forms: BTreeMap<PluginId, Vec<manifest::Field>>,
     runners: JoinSet<()>,
@@ -81,7 +111,17 @@ impl Core {
             hub: Hub::default(),
             plugins: BTreeMap::new(),
             usb: None,
-            usb_desks: BTreeMap::new(),
+            openrgb: service::OPENRGB,
+            desks: BTreeMap::new(),
+            lights: Lights::default(),
+            lights_on: false,
+            look: LightsLook::default(),
+            others_light: None,
+            looks_around_at: Moment::ZERO,
+            waits: None,
+            may_colour: Arc::default(),
+            ticker: Ticker::start(),
+            coloured: JoinSet::new(),
             store: None,
             forms: BTreeMap::new(),
             runners: JoinSet::new(),
@@ -100,9 +140,23 @@ impl Core {
         self.usb = Some(usb);
     }
 
+    /// Before the plugins, and only for tests: everybody else has it in the usual place.
+    pub fn find_openrgb_at(&mut self, address: SocketAddr) {
+        self.openrgb = address;
+    }
+
     /// Before the plugins. Without it, nothing can be typed in for them.
     pub fn use_store(&mut self, store: Store) {
+        // A look from a newer version, or a broken file: the lights stay off, and the user picks again.
+        if let Some((on, look)) = store.lights().filter(|(_, look)| Lights::check(look).is_ok()) {
+            (self.lights_on, self.look) = (on, look);
+        }
         self.store = Some(store);
+    }
+
+    /// Two programs that set the same lights make them flicker. As long as this gives a reason, we don't.
+    pub fn ask_who_lights(&mut self, others: OthersLight) {
+        self.others_light = Some(others);
     }
 
     /// Has to be called inside Tokio.
@@ -122,13 +176,12 @@ impl Core {
             }
         });
         if let Some(usb) = self.usb.clone().filter(|_| !manifest.permissions.hid.is_empty()) {
-            let (ask, questions) = std::sync::mpsc::channel();
             let (wanted, answers) = (manifest.permissions.hid.clone(), orders.clone());
-            let desk = move || usb::answer(&usb, &wanted, &questions, &answers);
-            // Without a thread, its questions are answered as if there were no USB.
-            if std::thread::Builder::new().name("usb".into()).spawn(desk).is_ok() {
-                self.usb_desks.insert(id.clone(), ask);
-            }
+            self.open_desk(&id, Desk::Usb, move |questions| usb::answer(&usb, &wanted, &questions, &answers));
+        }
+        if let Some(LocalService::OpenRgb) = manifest.permissions.local_service {
+            let (address, may, answers) = (self.openrgb, self.may_colour.clone(), orders.clone());
+            self.open_desk(&id, Desk::Service, move |questions| service::answer(address, &may, &questions, &answers));
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
         self.plugins.insert(id.clone(), orders);
@@ -136,15 +189,36 @@ impl Core {
         self.show_form(&id);
     }
 
+    fn open_desk(
+        &mut self,
+        id: &PluginId,
+        desk: Desk,
+        answer: impl FnOnce(std::sync::mpsc::Receiver<Question>) + Send + 'static,
+    ) {
+        let (ask, questions) = std::sync::mpsc::channel();
+        // Without a thread, its questions are answered as if there were nothing to reach.
+        if std::thread::Builder::new().name(format!("{desk:?}")).spawn(move || answer(questions)).is_ok() {
+            self.desks.insert((id.clone(), desk), ask);
+        }
+    }
+
     /// Runs until `stop` is done. The plugins' processes are gone when this returns.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
+        self.tell_lights();
         loop {
             self.send_changes();
+            self.look_around();
             if let Some(snapshot) = self.hub.news() {
+                self.lights.are(&snapshot.devices);
                 self.snapshots.send_replace(Arc::new(snapshot));
             }
-            let wake = self.hub.wake_at(self.now()).map(|at| self.since + at);
+            self.send_colours();
+            self.ticker.run(self.lights.moves());
+            let now = self.now();
+            let looks_around = self.lights_on.then_some(self.looks_around_at);
+            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around];
+            let wake = wake.into_iter().flatten().min().map(|at| self.since + at);
             tokio::select! {
                 () = &mut stop => break,
                 // Never None: we hold a sender ourselves.
@@ -154,18 +228,70 @@ impl Core {
                     let _ = answer.send(self.asked(ask));
                 }
                 Some(Ok((change, went))) = self.on_the_way.join_next() => self.hub.done(&change, &went, self.since.elapsed()),
+                Some(Ok((device, well))) = self.coloured.join_next() => self.lights.done(&device, well, self.since.elapsed()),
+                () = self.ticker.tick() => {}
                 () = sleep_until(wake.unwrap_or(self.since)), if wake.is_some() => {}
             }
         }
         // Without orders a runner ends its plugin and then itself. It must be able to say so until the end.
         self.plugins.clear();
-        self.usb_desks.clear();
+        self.desks.clear();
         self.reports.close();
         let _ = timeout(PLUGINS_END_WITHIN, async { while self.runners.join_next().await.is_some() {} }).await;
     }
 
     fn now(&self) -> Moment {
         self.since.elapsed()
+    }
+
+    fn look_around(&mut self) {
+        if !self.lights_on || self.now() < self.looks_around_at {
+            return;
+        }
+        self.looks_around_at = self.now() + LOOKS_AROUND_EVERY;
+        let waits = self.others_light.as_ref().and_then(|others| others());
+        let shows = waits.is_none();
+        if waits != self.waits || self.may_colour.load(Ordering::Relaxed) != shows {
+            self.waits = waits;
+            self.tell_lights();
+        }
+    }
+
+    /// After every change of the look, or of who sets the lights.
+    fn tell_lights(&mut self) {
+        let shows = self.lights_on && self.waits.is_none() && self.looks_around_at > Moment::ZERO;
+        self.may_colour.store(shows, Ordering::Relaxed);
+        // Every look is checked before it gets here.
+        let _ = self.lights.show(shows.then_some(&self.look));
+        let waits = self.waits.clone().filter(|_| self.lights_on);
+        self.hub.lights(wire::Lights { on: self.lights_on, look: self.look.clone(), waits });
+    }
+
+    fn set_lights(&mut self, on: bool, look: LightsLook) -> Result<(), RpcError> {
+        Lights::check(&look).map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why.to_string()))?;
+        if on && !self.lights_on {
+            // Look before the first colour, not two seconds later.
+            self.looks_around_at = Moment::ZERO;
+        }
+        (self.lights_on, self.look) = (on, look);
+        self.tell_lights();
+        match &self.store {
+            Some(store) => store.save_lights(on, &self.look).map_err(|why| not_kept("saved", &why)),
+            None => Ok(()),
+        }
+    }
+
+    fn send_colours(&mut self) {
+        while let Some((device, colors)) = self.lights.next(self.now()) {
+            let (done, answered) = oneshot::channel();
+            let colors = HexBytes(colors.iter().flat_map(|Rgb { r, g, b }| [*r, *g, *b]).collect());
+            let order = Order::Colors { device: device.clone(), colors, done };
+            if self.plugins.get(device.plugin()).is_some_and(|plugin| plugin.try_send(order).is_ok()) {
+                self.coloured.spawn(async move { (device, matches!(answered.await, Ok(Ok(())))) });
+            } else {
+                self.lights.done(&device, false, self.now());
+            }
+        }
     }
 
     fn send_changes(&mut self) {
@@ -201,9 +327,13 @@ impl Core {
             Report::Plugin { event: Event::Over(Ending::Stopped), .. } => {}
             Report::Plugin { event: Event::Over(ending), .. } => self.hub.plugin_trouble(id, format!("Last time, {ending}.")),
             Report::Plugin { event: Event::Asks { id: ask, ask: wants }, run } => {
-                let usb = matches!(wants, Wants::HidList | Wants::HidRequest(_));
+                let desk = match wants {
+                    Wants::HidList | Wants::HidRequest(_) => Some(Desk::Usb),
+                    Wants::Service(_) => Some(Desk::Service),
+                    Wants::SecretGet(_) | Wants::SecretSet(_) | Wants::Notify(_) => None,
+                };
                 let mut question = Question { run, id: ask, ask: wants };
-                if let Some(desk) = self.usb_desks.get(id).filter(|_| usb) {
+                if let Some(desk) = desk.and_then(|desk| self.desks.get(&(id.clone(), desk))) {
                     match desk.send(question) {
                         Ok(()) => return,
                         Err(back) => question = back.0,
@@ -225,6 +355,7 @@ impl Core {
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
             Ask::SetLight { device, set } => self.hub.set(&device, &set),
+            Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::GiveBack { device } => self.hub.give_back(&device),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
@@ -274,6 +405,11 @@ impl Core {
             }
         }
         let mut settings = store.settings(plugin);
+        // One that can't be opened counts as kept: better one question too many.
+        let kept = |name: &str| !matches!(store.secret(plugin, name), Ok(None));
+        if let Some(field) = would_follow(form, &settings, answers, kept) {
+            return Err(wrong(format!("Nothing is saved yet. Type this in again too: {}.", field.label)));
+        }
         for field in form {
             let Some(text) = answers.0.get(&field.name) else { continue };
             match field.kind {
@@ -323,6 +459,23 @@ impl Core {
     }
 }
 
+/// The kept secret that would go along to a new address. A program that posed as the window could have a password sent to
+/// itself that way, without ever knowing it. So whoever changes the address has to know the password.
+fn would_follow<'a>(
+    form: &'a [manifest::Field],
+    settings: &Map<String, Value>,
+    answers: &Answers,
+    kept: impl Fn(&str) -> bool,
+) -> Option<&'a manifest::Field> {
+    let moves = form.iter().filter(|field| field.kind == FieldKind::Text).any(|field| {
+        let old = settings.get(&field.name).and_then(Value::as_str).unwrap_or_default();
+        answers.0.get(&field.name).is_some_and(|new| new.trim() != old)
+    });
+    // An empty answer takes the secret away, so that is fine too.
+    form.iter()
+        .find(|field| moves && field.kind == FieldKind::Secret && !answers.0.contains_key(&field.name) && kept(&field.name))
+}
+
 fn cannot() -> RpcError {
     RpcError::new(code::NOT_ALLOWED, "This version of the core can't do that yet.")
 }
@@ -330,4 +483,35 @@ fn cannot() -> RpcError {
 /// The reason is Windows' own words about a file. It never holds what is in it.
 fn not_kept(what: &str, why: &io::Error) -> RpcError {
     RpcError::new(rpc::code::INTERNAL, format!("It couldn't be {what}: {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_password_does_not_follow_to_a_new_address() {
+        let form: Vec<manifest::Field> = serde_json::from_value(json!([
+            { "name": "address", "label": "Address", "kind": "text" },
+            { "name": "password", "label": "Password", "kind": "secret" },
+        ]))
+        .unwrap();
+        let old = Map::from_iter([("address".to_owned(), json!("192.0.2.1"))]);
+        let asks = |settings: &Map<String, Value>, answers: Value, kept: bool| {
+            would_follow(&form, settings, &serde_json::from_value(answers).unwrap(), |_| kept).is_some()
+        };
+        assert!(asks(&old, json!({ "address": "192.0.2.9" }), true));
+        assert!(asks(&old, json!({ "address": "" }), true), "or it could go in two steps");
+        assert!(asks(&Map::new(), json!({ "address": "192.0.2.9" }), true));
+        for fine in [
+            json!({}),
+            json!({ "address": " 192.0.2.1 " }),
+            json!({ "password": "new" }),
+            json!({ "address": "192.0.2.9", "password": "new" }),
+            json!({ "address": "192.0.2.9", "password": "" }),
+        ] {
+            assert!(!asks(&old, fine.clone(), true), "{fine}");
+        }
+        assert!(!asks(&old, json!({ "address": "192.0.2.9" }), false));
+    }
 }

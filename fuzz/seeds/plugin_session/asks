@@ -1,0 +1,10 @@
+0{"jsonrpc":"2.0","id":3,"method":"secret.get","params":{"name":"token"}}
+!answer
+{"jsonrpc":"2.0","method":"log","params":{"level":"info","text":"made-up-secret"}}
+{"jsonrpc":"2.0","id":4,"method":"secret.set","params":{"name":"token","value":"another-made-up-one"}}
+{"jsonrpc":"2.0","id":5,"method":"notify","params":{"title":"Done","text":"Made up."}}
+{"jsonrpc":"2.0","id":6,"method":"hid.list","params":{}}
+{"jsonrpc":"2.0","id":7,"method":"hid.request","params":{"device":"1","message":"11ff0011"}}
+!answer
+{"jsonrpc":"2.0","method":"event.emit","params":{"event":"finished"}}
+!settings

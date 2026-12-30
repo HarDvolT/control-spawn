@@ -1,0 +1,138 @@
+# Fuzz targets for what reads bytes from outside. A project of its own, so that the normal build on a stable compiler
+# never sees it. See README.md.
+[package]
+name = "control-spawn-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+repository = "https://github.com/HarDvolT/control-spawn"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+# The same rules as the workspace at the root, which this project can't inherit from.
+[lints.rust]
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+
+[dependencies]
+mihome = { path = "../plugins/mihome" }
+controlspawn-openrgb = { path = "../plugins/openrgb" }
+cs-device-protocols = { path = "../crates/cs-device-protocols" }
+cs-ipc = { path = "../crates/cs-ipc" }
+cs-model = { path = "../crates/cs-model" }
+cs-plugin-host = { path = "../crates/cs-plugin-host" }
+cs-plugin-protocol = { path = "../crates/cs-plugin-protocol" }
+cs-plugin-sdk = { path = "../crates/cs-plugin-sdk" }
+libfuzzer-sys = "0.4.13"
+md-5 = "0.11.0"
+serde_json = "1.0.157"
+tokio = { version = "1.55.1", default-features = false, features = ["io-util", "macros", "rt", "time"] }
+zlt = { path = "../plugins/zlt" }
+
+[[bin]]
+name = "pipe_lines"
+path = "fuzz_targets/pipe_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_rpc"
+path = "fuzz_targets/json_rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app_pipe"
+path = "fuzz_targets/app_pipe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_pipe"
+path = "fuzz_targets/core_pipe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardian_pipe"
+path = "fuzz_targets/guardian_pipe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_manifest"
+path = "fuzz_targets/plugin_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_session"
+path = "fuzz_targets/plugin_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_sdk"
+path = "fuzz_targets/plugin_sdk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "miio_packet"
+path = "fuzz_targets/miio_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "miio_device"
+path = "fuzz_targets/miio_device.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yeelight_search"
+path = "fuzz_targets/yeelight_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yeelight_lamp"
+path = "fuzz_targets/yeelight_lamp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zlt_replies"
+path = "fuzz_targets/zlt_replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openrgb"
+path = "fuzz_targets/openrgb.rs"
+test = false
+doc = false
+bench = false
