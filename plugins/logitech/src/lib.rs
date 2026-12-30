@@ -1,4 +1,4 @@
-//! HID++ 2.0 messages for the Logitech PRO X Superlight 2, as plain bytes.
+//! The Logitech PRO X Superlight 2: its HID++ 2.0 messages as plain bytes, and the plugin that reads it with them.
 //!
 //! Nothing here opens a device. The app sends [`Request::bytes`] to the mouse and gives every
 //! report that comes back to [`Request::read`]. Only the requests in this crate can be built, and
@@ -6,9 +6,11 @@
 
 mod features;
 mod message;
+mod plugin;
 
 pub use features::*;
 pub use message::*;
+pub use plugin::Logitech;
 
 pub const VENDOR_ID: u16 = 0x046D;
 /// The wireless receiver. The mouse itself is behind it, see [`Target::receiver`].

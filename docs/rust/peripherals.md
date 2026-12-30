@@ -192,7 +192,13 @@ Stage **4c**, after the Plugins page (stage 4) and beside stages 5 and 6. It nev
 
 `zones@1` and the OpenRGB plugin already exist by then, from stage 4.
 
-New pieces: `plugins/logitech`, a `hidpp20` module in `cs-device-protocols`, the HID part in `cs-win` (built on Windows' own calls, or `hidapi` if review finds it simpler), and the guards in `cs-core`.
+**Written so far (2026-12-30), and tried with a pretend mouse only:**
+- `plugins/logitech` reads the battery, the DPI and the report rate of the PRO X Superlight 2. The Desk half of the Devices page shows them.
+- `cs-core/src/guard.rs` is the `hidpp20` guard. Its list has only functions that read. Nothing can change a mouse before live test H1 and more review.
+- `cs-core/src/usb.rs` opens the device for a plugin, passes one message and one answer, and closes it after 3 quiet seconds. `cs-win/src/hid.rs` makes the calls to Windows.
+- Still to do: the question to the user before a plugin changes a device, a budget of its own for these messages, a look for G HUB, and the core as a service (S2). Today it runs as the signed-in user.
+
+**How a mouse stays asleep.** The plugin looks every 5 minutes, or when somebody presses "Find devices". While the mouse sleeps, the receiver answers for it.
 
 ## 12. Tests
 

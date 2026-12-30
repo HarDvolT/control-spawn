@@ -66,15 +66,18 @@ jobs:
           dotnet-version: 10.0.x
       - run: rustup toolchain install
       - run: dotnet build src/ControlSpawn.Service -c Debug
-      - run: cargo build --release --locked -p cs-app -p cs-core -p yeelight
+      - run: cargo build --release --locked -p cs-app -p cs-core -p logitech -p yeelight
       - name: show the pretend PC of today's service in the new window
         shell: pwsh
         run: |
-          $plugin = "out/plugins/com.controlspawn.yeelight"
-          New-Item -ItemType Directory $plugin | Out-Null
+          New-Item -ItemType Directory out | Out-Null
+          foreach ($plugin in "logitech", "yeelight") {
+            $folder = "out/plugins/com.controlspawn.$plugin"
+            New-Item -ItemType Directory $folder | Out-Null
+            Copy-Item "target/release/$plugin.exe", "plugins/$plugin/plugin.json" $folder
+          }
           Copy-Item target/release/controlspawn.exe out/ControlSpawn-Preview.exe
           Copy-Item target/release/controlspawn-core.exe out/
-          Copy-Item target/release/yeelight.exe, plugins/yeelight/plugin.json $plugin
           $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
           try {
             # A program without a console: only a pipe makes PowerShell wait for it and see what it says.

@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cs_core::core::{Core, Door};
+use cs_core::usb::{Line, Plugged, Usb};
 use cs_core::{plugins, serve};
-use cs_win::Boxed;
+use cs_plugin_protocol::manifest::Hid;
+use cs_win::{Boxed, hid};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
@@ -33,6 +35,7 @@ pub fn run() -> io::Result<()> {
         // First, because a second core must not start a second set of plugins.
         let pipe = only_core().await?;
         let (mut core, door) = Core::new();
+        core.use_usb(Arc::new(WindowsUsb));
         for found in plugins::find(&installed)? {
             let manifest = match found.manifest {
                 Ok(manifest) => manifest,
@@ -59,6 +62,39 @@ pub fn run() -> io::Result<()> {
         .await;
         Ok(())
     })
+}
+
+struct WindowsUsb;
+
+impl Usb for WindowsUsb {
+    fn plugged(&self, wanted: &[Hid]) -> io::Result<Vec<Plugged>> {
+        let devices: Vec<_> = wanted.iter().map(|hid| (hid.vendor.0, hid.product.0)).collect();
+        let fits = |c: &hid::Channel, h: &Hid| (c.vendor, c.product, c.page) == (h.vendor.0, h.product.0, h.page.0);
+        let plugged = hid::channels(&devices)?.into_iter().filter_map(|channel| {
+            let hid = wanted.iter().find(|hid| fits(&channel, hid))?.clone();
+            Some(Plugged { name: channel.name, hid })
+        });
+        Ok(plugged.collect())
+    }
+
+    fn open(&self, device: &Plugged) -> io::Result<Box<dyn Line>> {
+        let hid = &device.hid;
+        let channels = hid::channels(&[(hid.vendor.0, hid.product.0)])?;
+        let channel = channels.iter().find(|c| c.name == device.name && c.page == hid.page.0);
+        let channel = channel.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "it isn't plugged in any more"))?;
+        Ok(Box::new(WindowsLine(channel.open()?)))
+    }
+}
+
+struct WindowsLine(hid::Open);
+
+impl Line for WindowsLine {
+    fn send(&mut self, message: &[u8]) -> io::Result<()> {
+        self.0.send(message)
+    }
+    fn next(&mut self, within: Duration) -> io::Result<Option<Vec<u8>>> {
+        self.0.next(within)
+    }
 }
 
 /// The first end of the pipe. Somebody who closes the window and opens it again meets the old core on its way out.

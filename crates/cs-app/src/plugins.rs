@@ -29,9 +29,12 @@ fn row(plugin: &Plugin, devices: usize) -> Row {
     let words = match (plugin.state, devices) {
         // The one thing everybody trips over, so it is said right here.
         (PluginState::Running, 0) if plugin.id.as_str() == "com.controlspawn.yeelight" => {
-            "Running. Nothing found yet. A lamp only answers when LAN Control is on in the Yeelight app.".into()
+            why("Running. Nothing found yet. A lamp only answers when LAN Control is on in the Yeelight app.")
         }
-        (PluginState::Running, 0) => "Running. Nothing found yet.".into(),
+        (PluginState::Running, 0) if plugin.id.as_str() == "com.controlspawn.logitech" => {
+            why("Running. Nothing found yet. It knows the PRO X Superlight 2, and a sleeping mouse shows up when you move it.")
+        }
+        (PluginState::Running, 0) => why("Running. Nothing found yet."),
         (PluginState::Running, 1) => "Running. One device.".into(),
         (PluginState::Running, n) => format!("Running. {n} devices."),
         (PluginState::Starting, _) => why("Starting."),
@@ -56,7 +59,7 @@ mod tests {
     #[test]
     fn every_state_has_words() {
         let mut state = demo::state("Gaming");
-        assert!(rows(&state)[0].words.contains("LAN Control"));
+        assert!(rows(&state).iter().any(|row| row.words.contains("LAN Control")));
         let core = state.core.as_mut().unwrap();
         core.plugins[0].why = Some("Last time, it stopped answering.".into());
         for (now, words, on, trouble) in [

@@ -49,6 +49,7 @@ fn main() -> ExitCode {
             after("--size"),
             after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
             after("--scene"),
+            has("--desk"),
         )
     };
     match done {
@@ -91,9 +92,17 @@ fn check() -> Result<(), Failed> {
     Ok(())
 }
 
-fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32, scene: Option<String>) -> Result<(), Failed> {
+fn open(
+    pretend: bool,
+    picture: Option<String>,
+    size: Option<String>,
+    page: i32,
+    scene: Option<String>,
+    desk: bool,
+) -> Result<(), Failed> {
     let window = MainWindow::new()?;
     window.set_page(page);
+    window.set_desk(desk);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
@@ -217,7 +226,7 @@ impl Shown {
 
     /// The picture for the page that is open, and what the Devices page says.
     fn draw(&self, window: &MainWindow, state: &State) {
-        let devices = devices::all(state);
+        let devices = half(window, state);
         put_devices(window, &devices);
         let things = devices.iter().map(|d| d.thing).collect();
         let room = window.get_page() == DEVICES;
@@ -335,7 +344,7 @@ fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
 fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
     fn change(window: &MainWindow, shown: &Shown, change: LampChange) {
         let mut state = shown.state().clone();
-        let picked = usize::try_from(window.get_device()).ok().and_then(|i| devices::all(&state).into_iter().nth(i));
+        let picked = usize::try_from(window.get_device()).ok().and_then(|i| half(window, &state).into_iter().nth(i));
         let index = match picked.and_then(|device| device.panel.lamp).map(|lamp| lamp.which) {
             Some(Which::Core(device)) => return shown.ask(Ask::SetLight { device, set: devices::to_core(&change) }),
             Some(Which::Service(index)) => index,
@@ -360,7 +369,12 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
     });
     on_window(window, MainWindow::on_pick_device, shown, |window, shown, device: i32| {
         window.set_device(device);
-        put_devices(window, &devices::all(&shown.state()));
+        put_devices(window, &half(window, &shown.state()));
+    });
+    on_window(window, MainWindow::on_choose_half, shown, |window, shown, desk: bool| {
+        window.set_desk(desk);
+        window.set_device(0);
+        shown.draw(window, &shown.state());
     });
     on_window(window, MainWindow::on_switch_lamp, shown, |window, shown, on: bool| {
         change(window, shown, LampChange { on: Some(on), ..LampChange::default() });
@@ -406,6 +420,11 @@ fn put_plugins(window: &MainWindow, state: &State) {
     let rows = plugins::rows(state).into_iter();
     let rows = rows.map(|row| PluginRow { name: row.name.into(), words: row.words.into(), on: row.on, trouble: row.trouble });
     window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
+}
+
+/// The half of the Devices page that is open.
+fn half(window: &MainWindow, state: &State) -> Vec<Device> {
+    if window.get_desk() { devices::on_the_desk(state) } else { devices::all(state) }
 }
 
 fn put_devices(window: &MainWindow, all: &[Device]) {
@@ -549,6 +568,7 @@ fn put(window: &MainWindow, home: Home) {
                 Icon::Lamp => "lamp",
                 Icon::Fryer => "fryer",
                 Icon::Router => "router",
+                Icon::Mouse => "mouse",
             }
             .into(),
             name: row.name.into(),

@@ -1,0 +1,16 @@
+{
+  "id": "com.controlspawn.logitech",
+  "name": "Logitech",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["pointer@1", "battery@1"] },
+  "permissions": {
+    "hid": [
+      { "vendor": "046D", "product": "C54D", "page": "FF00", "protocol": "hidpp20" },
+      { "vendor": "046D", "product": "C09B", "page": "FF00", "protocol": "hidpp20" }
+    ]
+  },
+  "backend": { "run": "logitech.exe" }
+}

@@ -1,6 +1,6 @@
 //! The JSON Schemas in `contracts/` and the Rust types must say the same thing.
 
-use cs_model::{CapabilityKind, LightSet, LightState};
+use cs_model::{Battery, CapabilityKind, LightSet, LightState, Pointer};
 use cs_plugin_protocol::manifest::{Manifest, Trust};
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -42,6 +42,31 @@ fn light() {
     };
     agree(&state, |v| v.is_object() && serde_json::from_value::<LightState>(v.clone()).is_ok(), &cases(true));
     agree(&set, |v| v.is_object() && serde_json::from_value::<LightSet>(v.clone()).is_ok(), &cases(false));
+}
+
+#[test]
+fn battery_and_pointer() {
+    let battery = jsonschema::validator_for(&schema(include_str!("../../../contracts/battery@1.schema.json"))).unwrap();
+    let cases = [
+        (json!({}), true),
+        (json!({ "percent": 0, "charging": true }), true),
+        (json!({ "percent": 100 }), true),
+        (json!({ "percent": 101 }), false),
+        (json!({ "percent": -1 }), false),
+        (json!({ "charging": "yes" }), false),
+        (json!({ "volts": 4 }), false),
+    ];
+    agree(&battery, |v| serde_json::from_value::<Battery>(v.clone()).is_ok(), &cases);
+    let pointer = jsonschema::validator_for(&schema(include_str!("../../../contracts/pointer@1.schema.json"))).unwrap();
+    let cases = [
+        (json!({}), true),
+        (json!({ "dpi": 1600, "rateHz": 8000 }), true),
+        (json!({ "dpi": 0 }), false),
+        (json!({ "dpi": 100_001 }), false),
+        (json!({ "rateHz": 0 }), false),
+        (json!({ "rate": 1000 }), false),
+    ];
+    agree(&pointer, |v| serde_json::from_value::<Pointer>(v.clone()).is_ok(), &cases);
 }
 
 #[test]

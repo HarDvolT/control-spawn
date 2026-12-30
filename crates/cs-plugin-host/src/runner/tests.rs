@@ -101,6 +101,7 @@ impl Core {
             capabilities: vec![CapabilityKind::Light],
             secrets: ["token".to_owned()].into(),
             notifications: false,
+            hid: false,
         };
         let settings = settings.as_object().unwrap().clone();
         let runner = Runner::new(fake.clone(), allowed, "x".into(), settings, for_runner, from_runner);

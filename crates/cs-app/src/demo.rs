@@ -1,6 +1,7 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
-use cs_ipc::core::{Plugin, PluginState, Snapshot};
+use cs_ipc::core::{self, Device, Plugin, PluginState, Snapshot};
+use cs_model::{Battery, CapabilityKind, LightState, Pointer};
 
 use crate::state::*;
 
@@ -61,7 +62,22 @@ pub fn state(scene: &str) -> State {
 fn plugins() -> Snapshot {
     let running =
         |id: &str, name: &str| id.parse().ok().map(|id| Plugin { id, name: name.into(), state: PluginState::Running, why: None });
-    Snapshot { devices: Vec::new(), plugins: running("com.controlspawn.yeelight", "Yeelight").into_iter().collect() }
+    let mouse = "com.controlspawn.logitech:pretend".parse().ok().map(|id| Device {
+        id,
+        name: "PRO X Superlight 2".into(),
+        model: Some("Logitech".into()),
+        capabilities: vec![CapabilityKind::Pointer, CapabilityKind::Battery],
+        health: core::Health::Online,
+        reason: None,
+        light: LightState::default(),
+        wanted: LightState::default(),
+        by: None,
+        by_hand: false,
+        battery: Battery::new(Some(87), Some(false)).ok(),
+        pointer: Pointer::new(Some(1600), Some(2000)).ok(),
+    });
+    let plugins = [running("com.controlspawn.logitech", "Logitech"), running("com.controlspawn.yeelight", "Yeelight")];
+    Snapshot { devices: mouse.into_iter().collect(), plugins: plugins.into_iter().flatten().collect() }
 }
 
 /// Lamps that match the PC take its new colour, as the service would tell them to.

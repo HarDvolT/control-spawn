@@ -1,8 +1,10 @@
 //! What only Windows can do for us. One of the three crates that may use `unsafe`.
 //!
-//! So far that is [`Boxed`]: it starts a plugin inside an AppContainer and a job, with a pipe that nobody else can
+//! [`Boxed`] starts a plugin inside an AppContainer and a job, with a pipe that nobody else can
 //! open. Windows then keeps it away from files, other programs and pipes, and from the network unless its manifest
 //! asks for it. The order of the steps is in `docs/rust/core-and-plugins.md`, section 3.
+//!
+//! [`hid`] opens the settings channels of USB devices, for the core.
 //!
 //! On other systems the crate is empty.
 
@@ -12,6 +14,8 @@ mod boxed;
 mod container;
 #[cfg(windows)]
 mod folder;
+#[cfg(windows)]
+pub mod hid;
 #[cfg(windows)]
 mod job;
 // Plain text and files, so these two are tested on every system.

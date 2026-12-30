@@ -1,7 +1,7 @@
 //! The Devices page: what stands in the room, and what the panel beside it says about each thing.
 
 use cs_ipc::core as wire;
-use cs_model::{CapabilityKind, DeviceId, LightSet, LightState};
+use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Place};
 
 use crate::lighting;
 use crate::room::Thing;
@@ -85,6 +85,13 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
     });
     let router = state.router.iter().map(|r| router(r, state));
     lamps.chain(state.appliances.iter().flatten().map(appliance)).chain(router).collect()
+}
+
+/// What stands on the desk. Only plugins know such things.
+pub fn on_the_desk(state: &State) -> Vec<Device> {
+    let desk = Place::Devices(Half::Desk);
+    let plugged = state.core.iter().flat_map(|core| &core.devices);
+    plugged.filter(|d| Place::of(&d.capabilities, None, true) == desk).map(gear).collect()
 }
 
 fn pc(state: &State) -> Device {
@@ -187,6 +194,52 @@ fn lamp(index: usize, lamp: &Lamp, which: Which) -> Device {
                 colour,
                 matches_pc: lamp.matches_pc(),
             }),
+            ..Panel::default()
+        },
+    }
+}
+
+/// From here on it is time to look for the cable.
+const LOW_BATTERY: u8 = 15;
+
+fn gear(device: &wire::Device) -> Device {
+    let here = is_here(device);
+    let mouse = device.capabilities.contains(&CapabilityKind::Pointer);
+    let percent = device.battery.and_then(|b| b.percent());
+    let charging = device.battery.and_then(|b| b.charging) == Some(true);
+    let away = || device.reason.clone().unwrap_or_else(|| "Not responding".into());
+    let lines = [
+        ("Speed", device.pointer.and_then(|p| p.dpi()).map(|dpi| format!("{dpi} DPI"))),
+        ("Updates", device.pointer.and_then(|p| p.rate_hz()).map(|hz| format!("{hz} per second"))),
+    ];
+    Device {
+        thing: if mouse { Thing::Mouse } else { Thing::Box },
+        row: Row {
+            icon: Icon::Mouse,
+            name: device.name.clone(),
+            note: String::new(),
+            value: match percent {
+                _ if !here => "Not responding".into(),
+                Some(percent) if charging => format!("{percent}%, charging"),
+                Some(percent) => format!("{percent}%"),
+                None => "Connected".into(),
+            },
+            colour: Rgb::DARK,
+            trouble: !here,
+        },
+        colours: vec![if here { READY } else { Rgb::DARK }; if mouse { 0 } else { Thing::Box.lights() }],
+        panel: Panel {
+            says: match percent {
+                _ if !here => away(),
+                _ if charging => "Connected, charging".into(),
+                Some(percent) if percent <= LOW_BATTERY => "Connected, the battery is low".into(),
+                _ => "Connected".into(),
+            },
+            lines: lines.into_iter().filter_map(|(name, value)| Some((name, value?))).collect(),
+            // The last reading stays while it sleeps. It is still about right.
+            big: percent.map(|percent| (percent.to_string(), "% battery")),
+            note: "Readings only. This version never changes your mouse.",
+            source: "Through a plugin",
             ..Panel::default()
         },
     }
@@ -335,6 +388,27 @@ mod tests {
         for device in &all {
             assert_eq!(device.colours.len(), device.thing.lights(), "{:?}", device.thing);
         }
+    }
+
+    #[test]
+    fn the_mouse_is_on_the_desk_and_not_in_the_room() {
+        let mut state = demo::state("Gaming");
+        let desk = on_the_desk(&state);
+        assert_eq!((desk.len(), desk[0].thing, desk[0].row.value.as_str()), (1, Thing::Mouse, "87%"));
+        assert_eq!(desk[0].panel.big, Some(("87".into(), "% battery")));
+        assert_eq!(desk[0].colours.len(), Thing::Mouse.lights());
+        assert_eq!(all(&state).len(), 5);
+
+        let mouse = &mut state.core.as_mut().unwrap().devices[0];
+        (mouse.health, mouse.reason) = (wire::Health::Offline, Some("It's asleep.".into()));
+        let desk = on_the_desk(&state);
+        assert_eq!((desk[0].row.value.as_str(), desk[0].panel.says.as_str()), ("Not responding", "It's asleep."));
+        assert!(desk[0].panel.big.is_some(), "the last reading stays");
+
+        let mouse = &mut state.core.as_mut().unwrap().devices[0];
+        (mouse.battery, mouse.pointer) = (None, None);
+        let desk = on_the_desk(&state);
+        assert_eq!((desk[0].panel.big.as_ref(), desk[0].panel.lines.len()), (None, 0), "nothing is made up");
     }
 
     #[test]

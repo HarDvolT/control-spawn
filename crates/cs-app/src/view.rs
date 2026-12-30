@@ -40,6 +40,7 @@ pub enum Icon {
     Lamp,
     Fryer,
     Router,
+    Mouse,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

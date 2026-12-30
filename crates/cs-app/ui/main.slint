@@ -66,6 +66,8 @@ export component MainWindow inherits Window {
     in property <PanelRow> panel;
     in property <int> device;
     callback pick-device(int);
+    in property <bool> desk;
+    callback choose-half(bool);
     callback switch-lamp(bool);
     callback dim-lamp(float);
     callback colour-lamp(color);
@@ -129,6 +131,8 @@ export component MainWindow inherits Window {
         devices: root.devices;
         picked: root.device;
         panel: root.panel;
+        desk: root.desk;
+        choose-half(desk) => { root.choose-half(desk); }
         pick(i) => { root.pick-device(i); }
         power(on) => { root.switch-lamp(on); }
         brightness(v) => { root.dim-lamp(v); }

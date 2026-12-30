@@ -108,12 +108,14 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `device.add` | request | Report a device: id, name, model, capabilities. The id is prefixed with the plugin id by the host, so plugins can't collide or touch each other's devices |
 | `device.remove` | notification | A device is gone for good |
 | `device.health` | notification | Online, Slow, Offline, Needs setup or Unsupported, with a reason in plain words (plan, 3.8) |
-| `state.update` | notification | Changed capability state for one device. Only the fields that changed |
+| `state.update` | notification | Changed capability state for one device. For a light only the fields that changed, for the others all that is known |
 | `event.emit` | notification | Something happened, such as "cooking finished". Goes to the event history and automations |
 | `secret.get` | request | Read one of this plugin's own secrets, by a name its manifest declares |
 | `secret.set` | request | Store one of its own secrets (DPAPI, as `SecretStore` does today) |
 | `log` | notification | A log line. Rate limited. The host strips anything that looks like a declared secret |
 | `notify` | request | Ask to show a notification. Needs the `notifications` permission |
+| `hid.list` | request | Which USB devices of the manifest's `hid` permission are plugged in now |
+| `hid.request` | request | Send one settings message to one of them and get its answer. The core opens the device, and lets only listed messages through |
 
 That is the whole list for SDK 0.x. Anything else gets JSON-RPC error `-32601` (method not found).
 
@@ -209,7 +211,7 @@ The manifest is the one in the RFC, with these rules added:
 | `network.internet` | AppContainer `internetClient` | Strong for on or off. Per-host limits are review-only |
 | `secrets: [names]` | Host checks every `secret.get` | Strong |
 | `notifications` | Host checks every `notify` | Strong |
-| `usb.hid: [vid:pid]` | Not in SDK 0.x | Spike S2 |
+| `hid: [{ vendor, product, page, protocol }]` | The core opens the device, and a guard in the core lets only listed messages through. See [peripherals.md](rust/peripherals.md#5-how-a-plugin-reaches-a-device) | Reading a mouse works. Nothing can be changed yet |
 | `fan.channel` | Refused (rule 7) | n/a |
 
 **Trust levels**, from the plan:

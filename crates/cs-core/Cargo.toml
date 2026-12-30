@@ -33,4 +33,5 @@ tokio = { workspace = true, features = ["signal"] }
 cs-plugin-sdk.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+logitech = { path = "../../plugins/logitech" }
 yeelight = { path = "../../plugins/yeelight" }
