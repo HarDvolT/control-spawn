@@ -16,6 +16,7 @@ publish = false
 
 [workspace.dependencies]
 cs-device-protocols = { path = "crates/cs-device-protocols" }
+cs-import = { path = "crates/cs-import" }
 cs-ipc = { path = "crates/cs-ipc" }
 cs-model = { path = "crates/cs-model" }
 cs-plugin-host = { path = "crates/cs-plugin-host" }
