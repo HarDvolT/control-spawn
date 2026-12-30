@@ -266,3 +266,45 @@ export component Switch inherits Rectangle {
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.flipped(!root.on); } }
 }
+
+// One line to type in.
+export component Entry inherits Rectangle {
+    in property <string> name;
+    in property <string> hint; // shown while it is empty
+    in property <bool> secret;
+    in property <bool> first; // ready to type in as soon as it is there
+    in-out property <string> text <=> input.text;
+    callback edited(string);
+    callback accepted();
+    callback cancelled();
+    height: 48px;
+    border-radius: 14px;
+    background: Look.fill;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? #fff : Look.line;
+    clip: true;
+    init => { if (root.first) { input.focus(); } }
+    if input.text == "" && root.hint != "": Label { x: 16px; height: 100%; text: root.hint; color: Look.muted; vertical-alignment: center; }
+    input := TextInput {
+        x: 16px;
+        width: parent.width - 32px;
+        height: 100%;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        color: Look.text;
+        font-size: 16px;
+        vertical-alignment: center;
+        selection-background-color: #FFFFFF40;
+        selection-foreground-color: Look.text;
+        accessible-role: text-input;
+        accessible-label: root.name;
+        accessible-value: root.secret ? "" : self.text;
+        accessible-placeholder-text: root.hint;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.cancelled(); return accept; }
+            reject
+        }
+    }
+}

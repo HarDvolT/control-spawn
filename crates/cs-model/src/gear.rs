@@ -1,4 +1,4 @@
-//! `battery@1` and `pointer@1`: what a mouse or another thing on the desk says about itself. Only readings so far.
+//! `battery@1`, `pointer@1` and `network@1`: what a mouse or a router says about itself. Only readings so far.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -11,6 +11,10 @@ pub enum BadGear {
     Dpi,
     #[error("a mouse reports 1 to 32000 times a second")]
     Rate,
+    #[error("the kind of network is 1 to 40 characters on one line")]
+    Name,
+    #[error("a signal goes from 0 to 100, and its bars from 0 to 5")]
+    Signal,
 }
 
 /// Unknown is absent, never 0: a made-up empty battery would send people looking for a cable.
@@ -89,6 +93,67 @@ impl TryFrom<RawPointer> for Pointer {
     type Error = BadGear;
     fn try_from(raw: RawPointer) -> Result<Self, BadGear> {
         Self::new(raw.dpi, raw.rate_hz)
+    }
+}
+
+/// How a router is connected to the internet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawNetwork")]
+pub struct Network {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bars: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub devices: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNetwork {
+    #[serde(default)]
+    connected: Option<bool>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    score: Option<u8>,
+    #[serde(default)]
+    bars: Option<u8>,
+    #[serde(default)]
+    devices: Option<u16>,
+}
+
+impl Network {
+    pub fn new(connected: Option<bool>, name: Option<String>, score: Option<u8>, bars: Option<u8>) -> Result<Self, BadGear> {
+        let fits = |n: &String| (1..=40).contains(&n.chars().count()) && !n.chars().any(char::is_control);
+        if !name.as_ref().is_none_or(fits) {
+            return Err(BadGear::Name);
+        }
+        if score.is_some_and(|s| s > 100) || bars.is_some_and(|b| b > 5) {
+            return Err(BadGear::Signal);
+        }
+        Ok(Self { connected, name, score, bars, devices: None })
+    }
+    /// Such as "5G NSA, n78".
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    pub fn score(&self) -> Option<u8> {
+        self.score
+    }
+    pub fn bars(&self) -> Option<u8> {
+        self.bars
+    }
+}
+
+impl TryFrom<RawNetwork> for Network {
+    type Error = BadGear;
+    fn try_from(raw: RawNetwork) -> Result<Self, BadGear> {
+        Ok(Self { devices: raw.devices, ..Self::new(raw.connected, raw.name, raw.score, raw.bars)? })
     }
 }
 

@@ -4,9 +4,9 @@ import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
 import { LightingPage, EffectRow, LookRow } from "lighting.slint";
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
-import { PluginsPage, PluginRow } from "plugins.slint";
+import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 
-export { Stage, EffectRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow }
+export { Stage, EffectRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool }
 export enum Link { connecting, live, pretend, gone }
@@ -77,6 +77,12 @@ export component MainWindow inherits Window {
     in property <bool> core; // it answers
     callback turn-plugin(int, bool);
     callback find-devices();
+    in-out property <int> form: -1; // the plugin that is being set up
+    in property <string> form-name;
+    in property <string> form-note;
+    in-out property <[FieldRow]> form-fields;
+    callback set-up-plugin(int);
+    callback save-form();
     callback turned(); // to another page
     changed page => { root.turned(); }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
@@ -150,6 +156,14 @@ export component MainWindow inherits Window {
         plugins: root.plugins;
         turn(i, on) => { root.turn-plugin(i, on); }
         find() => { root.find-devices(); }
+        form: root.form >= 0;
+        form-name: root.form-name;
+        form-note: root.form-note;
+        fields: root.form-fields;
+        set-up(i) => { root.set-up-plugin(i); }
+        typed(i, text) => { root.form-fields[i].text = text; }
+        save => { root.save-form(); }
+        cancel => { root.form = -1; root.form-fields = []; }
     }
 
     if root.page == 0 && root.known: Rectangle {
@@ -355,7 +369,7 @@ export component MainWindow inherits Window {
             for name[i] in root.pages: Tab {
                 text: name;
                 current: root.page == i;
-                chosen => { root.page = i; root.hint = ""; }
+                chosen => { root.page = i; root.hint = ""; root.form = -1; root.form-fields = []; }
             }
         }
         // Always there, so nobody takes pretend numbers for real ones.

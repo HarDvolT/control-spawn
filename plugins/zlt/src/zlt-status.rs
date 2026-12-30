@@ -3,16 +3,16 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use controlspawn_zlt::client::RouterClient;
-use controlspawn_zlt::error::RouterError;
-use controlspawn_zlt::net::HttpsTransport;
-use controlspawn_zlt::protocol::cells::Cell;
-use controlspawn_zlt::protocol::devices::ConnectedDevice;
-use controlspawn_zlt::protocol::request::hex;
-use controlspawn_zlt::protocol::signal::{Link, advice, verdict};
-use controlspawn_zlt::protocol::status::Status;
-use controlspawn_zlt::protocol::value::printable;
 use zeroize::Zeroizing;
+use zlt::client::RouterClient;
+use zlt::error::RouterError;
+use zlt::net::HttpsTransport;
+use zlt::protocol::cells::Cell;
+use zlt::protocol::devices::ConnectedDevice;
+use zlt::protocol::request::hex;
+use zlt::protocol::signal::{Link, advice, verdict};
+use zlt::protocol::status::Status;
+use zlt::protocol::value::printable;
 
 const HELP: &str = "\
 Reads the status of a ZLT X17M router once and prints it. It changes nothing.
@@ -82,9 +82,7 @@ fn run(address: Option<String>, private: bool) -> Result<(), String> {
             row("Certificate", &hex(&fingerprint));
         }
     }
-    println!(
-        "\nThe router may keep this login open for a while. If it says it is logged in elsewhere, wait and try again."
-    );
+    println!("\nThe router may keep this login open for a while. If it says it is logged in elsewhere, wait and try again.");
     Ok(())
 }
 
@@ -99,9 +97,7 @@ fn ask(question: &str) -> io::Result<String> {
 fn explain(error: &RouterError) -> String {
     let hint = match error {
         RouterError::InvalidAddress => "Type only the address, without https:// or anything after it.",
-        RouterError::LoginRefused(_) => {
-            "Check the password. Don't try many times in a row, the router may lock the login."
-        }
+        RouterError::LoginRefused(_) => "Check the password. Don't try many times in a row, the router may lock the login.",
         RouterError::LoggedInElsewhere | RouterError::SessionRejected => {
             "Close Control Spawn, the router widget and the router's web page, wait a few minutes and try again."
         }
@@ -141,12 +137,7 @@ fn print_status(status: &Status) {
 fn print_link(name: &str, link: &Link) {
     let show = |value: Option<f64>, unit| value.map_or("?".to_owned(), |value| format!("{value} {unit}"));
     let text = if link.present() {
-        format!(
-            "strength {}, quality {}, over noise {}",
-            show(link.rsrp, "dBm"),
-            show(link.rsrq, "dB"),
-            show(link.sinr, "dB")
-        )
+        format!("strength {}, quality {}, over noise {}", show(link.rsrp, "dBm"), show(link.rsrq, "dB"), show(link.sinr, "dB"))
     } else {
         "not connected".to_owned()
     };

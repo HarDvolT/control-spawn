@@ -83,8 +83,40 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
         device.row.name = name.filter(|n| !n.is_empty()).unwrap_or(device.row.name);
         device
     });
-    let router = state.router.iter().map(|r| router(r, state));
+    let router = the_router(state);
     lamps.chain(state.appliances.iter().flatten().map(appliance)).chain(router).collect()
+}
+
+/// Through the plugin when that reads it, or when nobody else does.
+fn the_router(state: &State) -> Option<Device> {
+    let ours = state.core.iter().flat_map(|core| &core.devices).find(|d| d.capabilities.contains(&CapabilityKind::Network));
+    let todays = state.router.as_ref().map(|r| router(r, state, "Through today's app"));
+    let Some(ours) = ours.filter(|d| is_here(d) || todays.is_none()) else { return todays };
+    let network = ours.network.clone().unwrap_or_default();
+    let read = Router {
+        connected: is_here(ours),
+        network: network.name().map(Into::into),
+        score: network.score().map(Into::into),
+        bars: network.bars().map(Into::into),
+        ping_ms: None,
+    };
+    let mut device = router(&read, state, "Through a plugin");
+    device.row.name.clone_from(&ours.name);
+    let panel = &mut device.panel;
+    if !read.connected {
+        panel.says = ours.reason.clone().unwrap_or_else(|| "Not responding".into());
+        if ours.health == wire::Health::NeedsSetup {
+            device.row.value = "Needs setup".into();
+        }
+        return Some(device);
+    }
+    if network.connected == Some(false) {
+        (panel.says, device.row.value) = ("No connection to the internet".into(), "No internet".into());
+    }
+    // The plugin doesn't measure it.
+    panel.lines.retain(|(name, _)| *name != "Response time");
+    panel.lines.extend(network.devices.map(|count| ("Devices using it", count.to_string())));
+    Some(device)
 }
 
 /// What stands on the desk. Only plugins know such things.
@@ -279,7 +311,7 @@ fn appliance(appliance: &Appliance) -> Device {
     }
 }
 
-fn router(router: &Router, state: &State) -> Device {
+fn router(router: &Router, state: &State, source: &'static str) -> Device {
     let down = state.system.net_down_mbps.filter(|_| router.connected);
     let words = match router.score {
         Some(score) if score >= 70 => "Connected, strong signal",
@@ -315,11 +347,11 @@ fn router(router: &Router, state: &State) -> Device {
                 big: down.map(|down| (format!("{down:.0}"), "Mb/s down")),
                 bars: router.bars,
                 note: "Readings only. Control Spawn never changes your router.",
-                source: "ZLT router",
+                source,
                 lamp: None,
             }
         } else {
-            Panel { says: "Not responding".into(), source: "ZLT router", ..Panel::default() }
+            Panel { says: "Not responding".into(), source, ..Panel::default() }
         },
     }
 }
@@ -412,6 +444,28 @@ mod tests {
     }
 
     #[test]
+    fn the_router_comes_from_whoever_reads_it() {
+        let mut state = demo::state("Gaming");
+        let router = |state: &State| in_the_room(state).into_iter().find(|d| d.thing == Thing::Router);
+        let ours = router(&state).unwrap();
+        assert_eq!(ours.panel.source, "Through a plugin");
+        assert_eq!(ours.panel.lines.last(), Some(&("Devices using it", "11".into())));
+
+        let device = |state: &mut State| {
+            let core = state.core.as_mut().unwrap();
+            let router = core.devices.iter_mut().find(|d| d.network.is_some()).unwrap();
+            (router.health, router.reason) = (wire::Health::NeedsSetup, Some("Type in its password.".into()));
+        };
+        device(&mut state);
+        assert_eq!(router(&state).unwrap().panel.source, "Through today's app");
+        state.router = None;
+        let ours = router(&state).unwrap();
+        assert_eq!((ours.row.value.as_str(), ours.panel.says.as_str()), ("Needs setup", "Type in its password."));
+        state.core = None;
+        assert!(router(&state).is_none());
+    }
+
+    #[test]
     fn a_pc_alone_is_a_room_too() {
         let all = all(&State::default());
         assert_eq!(all.len(), 1);
@@ -422,7 +476,7 @@ mod tests {
     fn silent_things_are_dark_and_say_so() {
         let mut state = demo::state("Gaming");
         state.lamps.as_mut().unwrap()[0].connected = false;
-        state.router = Some(Router::default());
+        (state.router, state.core) = (Some(Router::default()), None);
         state.appliances.as_mut().unwrap()[0].connected = false;
         for device in in_the_room(&state).iter().filter(|d| d.thing != Thing::Stem) {
             assert_eq!((device.row.value.as_str(), device.colours[0]), ("Not responding", Rgb::DARK));

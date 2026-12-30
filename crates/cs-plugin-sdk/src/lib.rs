@@ -45,7 +45,7 @@ pub use serve::{Broken, run, serve};
 
 pub mod prelude {
     pub use crate::{Device, Error, Host, Plugin, Result, Settings};
-    pub use cs_model::{Battery, Brightness, CapabilityKind, Kelvin, LightSet, LightState, Pointer, Rgb};
+    pub use cs_model::{Battery, Brightness, CapabilityKind, Kelvin, LightSet, LightState, Network, Pointer, Rgb};
     pub use cs_plugin_protocol::messages::{HealthState, HidDevice, LogLevel};
 }
 
@@ -108,6 +108,8 @@ pub trait Plugin: Send + 'static {
         async { Err(Error::Unsupported) }
     }
 
+    /// The user pressed Save in your form. Read your secrets again: one of them may be new. If nothing is, they want you
+    /// to try again.
     fn settings_changed(&mut self, _host: &Host, _settings: &Settings) -> impl Future<Output = ()> + Send {
         async {}
     }

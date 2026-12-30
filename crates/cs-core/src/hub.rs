@@ -9,7 +9,7 @@ use std::time::Duration;
 use cs_ipc::core::{self as wire, By, Health, PluginState, Snapshot};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
-use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, PluginId, Pointer};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
 use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::HealthState;
@@ -33,6 +33,7 @@ struct Plugin {
     name: String,
     state: PluginState,
     why: Option<String>,
+    setup: Vec<wire::Field>,
 }
 
 #[derive(Debug)]
@@ -44,6 +45,7 @@ struct Known {
     reason: Option<String>,
     battery: Option<Battery>,
     pointer: Option<Pointer>,
+    network: Option<Network>,
     /// What the lamp says it shows.
     shows: LightState,
     /// What it was told, or changed to by itself. Only the difference to what it should show is ever sent.
@@ -79,8 +81,16 @@ pub enum Went {
 
 impl Hub {
     pub fn add_plugin(&mut self, id: PluginId, name: String) {
-        self.plugins.insert(id, Plugin { name, state: PluginState::Starting, why: None });
+        self.plugins.insert(id, Plugin { name, state: PluginState::Starting, why: None, setup: Vec::new() });
         self.changed = true;
+    }
+
+    /// The form of a plugin, and what is filled in.
+    pub fn plugin_setup(&mut self, id: &PluginId, setup: Vec<wire::Field>) {
+        if let Some(plugin) = self.plugins.get_mut(id) {
+            plugin.setup = setup;
+            self.changed = true;
+        }
     }
 
     /// The user changes a light.
@@ -159,6 +169,7 @@ impl Hub {
                     reason: None,
                     battery: None,
                     pointer: None,
+                    network: None,
                     shows: LightState::default(),
                     told: LightState::default(),
                     sent: Sent::default(),
@@ -194,6 +205,10 @@ impl Hub {
             Event::Pointer { device, state } => {
                 let Some(known) = self.devices.get_mut(&device) else { return };
                 known.pointer = Some(state);
+            }
+            Event::Network { device, state } => {
+                let Some(known) = self.devices.get_mut(&device) else { return };
+                known.network = Some(state);
             }
             // Nobody listens to these yet, and [`Event::Answered`] never gets here.
             _ => return,
@@ -261,6 +276,7 @@ impl Hub {
                 by_hand: by.is_some_and(|by| by.tier() == Tier::Hand),
                 battery: known.battery,
                 pointer: known.pointer,
+                network: known.network.clone(),
             }
         });
         let plugins = self.plugins.iter().map(|(id, plugin)| wire::Plugin {
@@ -268,6 +284,7 @@ impl Hub {
             name: plugin.name.clone(),
             state: plugin.state,
             why: plugin.why.clone(),
+            setup: plugin.setup.clone(),
         });
         Snapshot { devices: devices.collect(), plugins: plugins.collect() }
     }

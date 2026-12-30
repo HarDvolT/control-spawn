@@ -1,7 +1,8 @@
 import { Look } from "tokens.slint";
-import { Label, Glass, Button, Switch } from "parts.slint";
+import { Label, Glass, Button, Switch, Entry } from "parts.slint";
 
-export struct PluginRow { name: string, words: string, on: bool, trouble: bool }
+export struct PluginRow { name: string, words: string, on: bool, trouble: bool, asks: bool, waits: bool }
+export struct FieldRow { label: string, hint: string, secret: bool, kept: bool, text: string }
 
 export component PluginsPage inherits Rectangle {
     in property <bool> low;
@@ -9,10 +10,18 @@ export component PluginsPage inherits Rectangle {
     in property <[PluginRow]> plugins;
     callback turn(int, bool);
     callback find();
+    in property <bool> form; // over the list, for one plugin
+    in property <string> form-name;
+    in property <string> form-note;
+    in property <[FieldRow]> fields;
+    callback set-up(int);
+    callback typed(int, string);
+    callback save();
+    callback cancel();
 
     // Nothing behind the list should shine through it.
     Rectangle { background: #0C0E1680; }
-    Glass {
+    if !root.form: Glass {
         x: (root.width - self.width) / 2;
         y: root.low ? 84px : 144px;
         width: 640px;
@@ -60,6 +69,10 @@ export component PluginsPage inherits Rectangle {
                             overflow: clip;
                         }
                     }
+                    if plugin.asks: VerticalLayout {
+                        alignment: center;
+                        Button { text: "Set up"; main: plugin.waits; clicked => { root.set-up(i); } }
+                    }
                     VerticalLayout {
                         alignment: center;
                         Switch { name: plugin.name; on: plugin.on; flipped(on) => { root.turn(i, on); } }
@@ -68,11 +81,44 @@ export component PluginsPage inherits Rectangle {
             }
             if root.core && root.plugins.length == 0: Label { text: "No plugins are installed."; color: Look.muted; }
             Label {
-                text: "Mi Home, the 5G router and the lights of the PC come next as plugins.";
+                text: "Mi Home and the lights of the PC come next as plugins.";
                 font-size: 14px;
                 color: Look.muted;
                 wrap: word-wrap;
                 overflow: clip;
+            }
+        }
+    }
+    if root.form: Glass {
+        x: (root.width - self.width) / 2;
+        y: root.low ? 84px : 144px;
+        width: 520px;
+        height: form.preferred-height;
+        form := VerticalLayout {
+            padding: 32px;
+            spacing: 22px;
+            Label { text: "Set up " + root.form-name; font-size: 24px; font-weight: 500; }
+            for field[i] in root.fields: VerticalLayout {
+                spacing: 8px;
+                Label { text: field.label; font-size: 16px; font-weight: 500; }
+                Entry {
+                    name: field.label;
+                    text: field.text;
+                    secret: field.secret;
+                    hint: field.kept ? "Saved. Type to change it" : "";
+                    first: i == 0;
+                    edited(text) => { root.typed(i, text); }
+                    accepted => { root.save(); }
+                    cancelled => { root.cancel(); }
+                }
+                if field.hint != "": Label { text: field.hint; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            }
+            Label { text: root.form-note; font-size: 14px; color: Look.soft; wrap: word-wrap; overflow: clip; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                Button { text: "Cancel"; clicked => { root.cancel(); } }
+                Button { text: "Save"; main: true; clicked => { root.save(); } }
             }
         }
     }

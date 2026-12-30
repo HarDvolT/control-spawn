@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "network@1",
+  "description": "How a router is connected to the internet. A field that is missing from the state is unknown. There is nothing to set.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "connected": { "type": "boolean", "description": "Whether the router has a connection to the internet" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$", "description": "The kind of network, such as 5G NSA, n78" },
+    "score": { "type": "integer", "minimum": 0, "maximum": 100, "description": "How good the signal is" },
+    "bars": { "type": "integer", "minimum": 0, "maximum": 5 },
+    "devices": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "How many devices use the router" }
+  }
+}

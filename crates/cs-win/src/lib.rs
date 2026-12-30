@@ -4,7 +4,7 @@
 //! open. Windows then keeps it away from files, other programs and pipes, and from the network unless its manifest
 //! asks for it. The order of the steps is in `docs/rust/core-and-plugins.md`, section 3.
 //!
-//! [`hid`] opens the settings channels of USB devices, for the core.
+//! [`hid`] opens the settings channels of USB devices, and [`secret`] locks passwords, both for the core.
 //!
 //! On other systems the crate is empty.
 
@@ -27,6 +27,8 @@ mod owned;
 mod pipe;
 #[cfg(windows)]
 mod process;
+#[cfg(windows)]
+pub mod secret;
 #[cfg(any(windows, test))]
 mod text;
 

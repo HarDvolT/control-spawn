@@ -1,5 +1,5 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, `--scene`, `--page` and `--size` choose what that is, and `--check` says in
+//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form` and `--size` choose what that is, and `--check` says in
 //! words if today's service answers, and if the plugins beside this program run.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -18,8 +18,8 @@ use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
 use cs_app::state::{Lighting, State};
 use cs_app::view::{self, Home, Icon, Mood};
-use cs_ipc::core::{Ask, PluginState, Snapshot};
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
+use cs_ipc::core::{Ask, Filled, PluginState, Snapshot};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// What Slint makes of the files in `ui/`. Our own rules don't fit written-out code.
@@ -27,7 +27,7 @@ mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{DeviceRow, EffectRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
+use ui::{DeviceRow, EffectRow, FieldRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
@@ -50,6 +50,7 @@ fn main() -> ExitCode {
             after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
             after("--scene"),
             has("--desk"),
+            after("--form").and_then(|p| p.parse().ok()),
         )
     };
     match done {
@@ -99,6 +100,7 @@ fn open(
     page: i32,
     scene: Option<String>,
     desk: bool,
+    form: Option<i32>,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
     window.set_page(page);
@@ -132,6 +134,9 @@ fn open(
     if pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
+        if let Some(plugin) = form {
+            window.invoke_set_up_plugin(plugin);
+        }
     } else {
         core = start_core();
         follow(window.as_weak(), shown.clone(), asked)?;
@@ -405,6 +410,38 @@ fn listen_to_plugins(window: &MainWindow, shown: &Arc<Shown>) {
             for_turn.ask(Ask::TurnPlugin { plugin: row.id, on });
         }
     });
+    on_window(window, MainWindow::on_set_up_plugin, shown, |window, shown, plugin: i32| {
+        let row = usize::try_from(plugin).ok().and_then(|i| plugins::rows(&shown.state()).into_iter().nth(i));
+        let Some(row) = row else { return };
+        let fields = row.setup.iter().map(|field| {
+            let (secret, kept, text) = match &field.filled {
+                Filled::Text(text) => (false, false, text.as_str()),
+                Filled::Secret(kept) => (true, *kept, ""),
+            };
+            let (label, hint) = (field.label.as_str().into(), field.hint.as_deref().unwrap_or_default().into());
+            FieldRow { label, hint, secret, kept, text: text.into() }
+        });
+        window.set_form_fields(ModelRc::new(fields.collect::<VecModel<_>>()));
+        window.set_form_name(row.name.into());
+        window.set_form_note(plugins::note(&row.id).into());
+        window.set_form(plugin);
+    });
+    let (weak, for_save) = (window.as_weak(), shown.clone());
+    window.on_save_form(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let row = usize::try_from(window.get_form()).ok().and_then(|i| plugins::rows(&for_save.state()).into_iter().nth(i));
+        let typed: Vec<String> = window.get_form_fields().iter().map(|field| field.text.into()).collect();
+        window.set_form(-1);
+        // A password shouldn't stay around in the window.
+        window.set_form_fields(ModelRc::default());
+        let Some(row) = row else { return };
+        if for_save.pretends() {
+            return window.set_hint("This is a pretend plugin.".into());
+        }
+        // If the core says no, that takes the place of this.
+        window.set_hint("Saved. The plugin tries it now.".into());
+        for_save.ask(Ask::SetUpPlugin { plugin: row.id, answers: plugins::answers(&row.setup, &typed) });
+    });
     let (weak, shown) = (window.as_weak(), shown.clone());
     window.on_find_devices(move || {
         let Some(window) = weak.upgrade() else { return };
@@ -418,7 +455,14 @@ fn listen_to_plugins(window: &MainWindow, shown: &Arc<Shown>) {
 fn put_plugins(window: &MainWindow, state: &State) {
     window.set_core(state.core.is_some());
     let rows = plugins::rows(state).into_iter();
-    let rows = rows.map(|row| PluginRow { name: row.name.into(), words: row.words.into(), on: row.on, trouble: row.trouble });
+    let rows = rows.map(|row| PluginRow {
+        name: row.name.into(),
+        words: row.words.into(),
+        on: row.on,
+        trouble: row.trouble,
+        asks: !row.setup.is_empty(),
+        waits: row.waits,
+    });
     window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
 }
 

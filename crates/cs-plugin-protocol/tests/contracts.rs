@@ -1,6 +1,6 @@
 //! The JSON Schemas in `contracts/` and the Rust types must say the same thing.
 
-use cs_model::{Battery, CapabilityKind, LightSet, LightState, Pointer};
+use cs_model::{Battery, CapabilityKind, LightSet, LightState, Network, Pointer};
 use cs_plugin_protocol::manifest::{Manifest, Trust};
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ fn light() {
 }
 
 #[test]
-fn battery_and_pointer() {
+fn battery_pointer_and_network() {
     let battery = jsonschema::validator_for(&schema(include_str!("../../../contracts/battery@1.schema.json"))).unwrap();
     let cases = [
         (json!({}), true),
@@ -67,6 +67,19 @@ fn battery_and_pointer() {
         (json!({ "rate": 1000 }), false),
     ];
     agree(&pointer, |v| serde_json::from_value::<Pointer>(v.clone()).is_ok(), &cases);
+    let network = jsonschema::validator_for(&schema(include_str!("../../../contracts/network@1.schema.json"))).unwrap();
+    let cases = [
+        (json!({}), true),
+        (json!({ "connected": true, "name": "5G NSA, n78", "score": 0, "bars": 5, "devices": 12 }), true),
+        (json!({ "name": "" }), false),
+        (json!({ "name": "a\nb" }), false),
+        (json!({ "name": "é".repeat(40) }), true),
+        (json!({ "name": "é".repeat(41) }), false),
+        (json!({ "score": 101 }), false),
+        (json!({ "bars": 6 }), false),
+        (json!({ "password": "x" }), false),
+    ];
+    agree(&network, |v| serde_json::from_value::<Network>(v.clone()).is_ok(), &cases);
 }
 
 #[test]
@@ -82,6 +95,8 @@ fn manifest() {
         "provides": { "capabilities": ["pointer@1", "battery@1"] },
         "permissions": { "notifications": true, "secrets": ["bridge-key"],
             "hid": [{ "vendor": "046D", "product": "C54D", "page": "FF00", "protocol": "hidpp20" }] },
+        "setup": [{ "name": "address", "label": "Address", "hint": "192.0.2.1", "kind": "text" },
+            { "name": "bridge-key", "label": "Key", "kind": "secret" }],
         "backend": { "run": "backend/mouse.exe" }
     });
     let change = |pointer: &str, value: Value| {
@@ -102,6 +117,10 @@ fn manifest() {
         change("/permissions/hid/0/page", json!("0007")),
         change("/permissions/hid/0/vendor", json!("46D")),
         change("/permissions/hid/0/protocol", json!("raw")),
+        change("/setup/0/name", json!("Address")),
+        change("/setup/0/label", json!("")),
+        change("/setup/0/hint", json!("x".repeat(201))),
+        change("/setup/0/kind", json!("number")),
         change("/backend/run", json!("backend/mouse.cmd")),
     ];
     for field in schema["required"].as_array().unwrap() {

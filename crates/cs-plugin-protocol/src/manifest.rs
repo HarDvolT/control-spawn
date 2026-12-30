@@ -9,6 +9,8 @@ use thiserror::Error;
 
 /// Bigger than any honest manifest.
 pub const MAX_MANIFEST: usize = 64 * 1024;
+/// Nobody fills in more.
+const MOST_FIELDS: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +25,9 @@ pub struct Manifest {
     pub provides: Provides,
     #[serde(default)]
     pub permissions: Permissions,
+    /// What the user types in before the plugin can work, in this order.
+    #[serde(default)]
+    pub setup: Vec<Field>,
     pub backend: Backend,
 }
 
@@ -30,6 +35,25 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Provides {
     pub capabilities: Vec<CapabilityKind>,
+}
+
+/// One line of the form. The answer comes with the settings, or through `secret.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub name: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    pub kind: FieldKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    Text,
+    /// Never shown again, and kept with the secrets. Its name has to be one of them.
+    Secret,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +151,8 @@ pub enum BadManifest {
     BadProgram,
     #[error("a secret's name uses small letters, digits and dashes")]
     BadSecretName,
+    #[error("the form for {0} can't be shown")]
+    BadField(String),
     #[error("only plugins that ship with the app may work with appliances that heat")]
     HeatNeedsOfficial,
     #[error("this USB protocol is only for plugins that ship with the app")]
@@ -172,6 +198,23 @@ impl Manifest {
             |s: &String| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
         if !self.permissions.secrets.iter().all(named) {
             return Err(BadManifest::BadSecretName);
+        }
+        if self.setup.len() > MOST_FIELDS {
+            return Err(BadManifest::BadField("so many things".into()));
+        }
+        for (i, field) in self.setup.iter().enumerate() {
+            let shown = |text: &String, most| {
+                !text.trim().is_empty() && text.chars().count() <= most && !text.chars().any(char::is_control)
+            };
+            let fine = named(&field.name)
+                && shown(&field.label, 80)
+                && field.hint.as_ref().is_none_or(|hint| shown(hint, 200))
+                && !self.setup[..i].iter().any(|other| other.name == field.name)
+                // Otherwise the plugin couldn't read it, or a password would lie among the settings.
+                && (field.kind == FieldKind::Secret) == self.permissions.secrets.contains(&field.name);
+            if !fine {
+                return Err(BadManifest::BadField(field.name.chars().take(40).collect()));
+            }
         }
         if trust != Trust::Official && self.provides.capabilities.contains(&CapabilityKind::Appliance) {
             return Err(BadManifest::HeatNeedsOfficial);
@@ -225,6 +268,25 @@ mod tests {
         let (parent, key) = pointer.rsplit_once('/').unwrap();
         m.pointer_mut(parent).unwrap().as_object_mut().unwrap().insert(key.into(), value);
         m
+    }
+
+    /// What the schema can't say.
+    #[test]
+    fn a_password_is_always_a_secret_and_nothing_is_asked_twice() {
+        let form = |fields: Value| {
+            let mut m = with("/permissions", json!({ "secrets": ["password"] }));
+            m["setup"] = fields;
+            read(&m, Trust::Local)
+        };
+        let field = |name: &str, kind: &str| json!({ "name": name, "label": "Label", "kind": kind });
+        assert!(form(json!([field("address", "text"), field("password", "secret")])).is_ok());
+        for bad in [
+            json!([field("password", "text")]),
+            json!([field("pin", "secret")]),
+            json!([field("address", "text"), field("address", "text")]),
+        ] {
+            assert!(matches!(form(bad), Err(BadManifest::BadField(_))));
+        }
     }
 
     #[test]
