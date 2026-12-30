@@ -184,20 +184,7 @@ impl Controller {
         let leds = r.list(|r| Ok(Led { name: r.text()?, value: r.u32()? }))?;
         let colors = r.colors()?;
         r.end()?;
-        Ok(Self {
-            kind,
-            name,
-            vendor,
-            description,
-            firmware,
-            serial,
-            location,
-            modes,
-            active_mode,
-            zones,
-            leds,
-            colors,
-        })
+        Ok(Self { kind, name, vendor, description, firmware, serial, location, modes, active_mode, zones, leds, colors })
     }
 }
 

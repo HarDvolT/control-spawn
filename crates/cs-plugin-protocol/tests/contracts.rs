@@ -1,6 +1,6 @@
 //! The JSON Schemas in `contracts/` and the Rust types must say the same thing.
 
-use cs_model::{Appliance, Battery, CapabilityKind, LightSet, LightState, Network, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, LightSet, LightState, Network, Pointer, Zones};
 use cs_plugin_protocol::manifest::{Manifest, Trust};
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ fn light() {
 }
 
 #[test]
-fn battery_pointer_network_and_appliance() {
+fn readings() {
     let battery = jsonschema::validator_for(&schema(include_str!("../../../contracts/battery@1.schema.json"))).unwrap();
     let cases = [
         (json!({}), true),
@@ -90,6 +90,20 @@ fn battery_pointer_network_and_appliance() {
         (json!({ "phase": "idle", "minutesLeft": 2881 }), false),
     ];
     agree(&appliance, |v| serde_json::from_value::<Appliance>(v.clone()).is_ok(), &cases);
+    let zones = jsonschema::validator_for(&schema(include_str!("../../../contracts/zones@1.schema.json"))).unwrap();
+    let zone = |name: &str, lights: i32| json!({ "part": "board", "zones": [{ "name": name, "lights": lights }] });
+    let cases = [
+        (zone("Connector 1", 48), true),
+        (zone("Connector 3", 0), true),
+        (zone("Too many", 1025), false),
+        (zone("Fewer than none", -1), false),
+        (zone("", 1), false),
+        (json!({ "part": "graphicsCard", "zones": [] }), false),
+        (json!({ "part": "fan", "zones": [{ "name": "a", "lights": 1 }] }), false),
+        (json!({ "zones": [{ "name": "a", "lights": 1 }] }), false),
+        (json!({ "part": "memory", "zones": vec![json!({ "name": "a", "lights": 1 }); 65] }), false),
+    ];
+    agree(&zones, |v| serde_json::from_value::<Zones>(v.clone()).is_ok(), &cases);
 }
 
 #[test]

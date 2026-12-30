@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,16 +14,18 @@ use cs_plugin_host::runner::{Launcher, Order, Report, Runner};
 use cs_plugin_host::session::Ask as Wants;
 use cs_plugin_host::{Allowed, Ending, Event, State};
 use cs_plugin_protocol::code;
-use cs_plugin_protocol::manifest::{self, FieldKind, Manifest};
+use cs_plugin_protocol::manifest::{self, FieldKind, LocalService, Manifest};
 use cs_plugin_protocol::messages::{LogLevel, Secret};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
+use crate::desk::Question;
 use crate::hub::{Change, Hub, Went};
+use crate::service;
 use crate::store::{LONGEST_SECRET, Store};
-use crate::usb::{self, Question, Usb};
+use crate::usb::{self, Usb};
 
 /// One change per lamp is on its way at most, so this is plenty for a scene with many lamps.
 const ORDERS: usize = 64;
@@ -55,12 +58,19 @@ impl Door {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Desk {
+    Usb,
+    Service,
+}
+
 pub struct Core {
     hub: Hub,
     plugins: BTreeMap<PluginId, mpsc::Sender<Order>>,
     usb: Option<Arc<dyn Usb>>,
-    /// One thread for each plugin that may use a USB device. It ends when this end is dropped.
-    usb_desks: BTreeMap<PluginId, std::sync::mpsc::Sender<Question>>,
+    openrgb: SocketAddr,
+    /// One thread for each plugin that may use a USB device or talk to OpenRGB. It ends when this end is dropped.
+    desks: BTreeMap<(PluginId, Desk), std::sync::mpsc::Sender<Question>>,
     store: Option<Store>,
     forms: BTreeMap<PluginId, Vec<manifest::Field>>,
     runners: JoinSet<()>,
@@ -81,7 +91,8 @@ impl Core {
             hub: Hub::default(),
             plugins: BTreeMap::new(),
             usb: None,
-            usb_desks: BTreeMap::new(),
+            openrgb: service::OPENRGB,
+            desks: BTreeMap::new(),
             store: None,
             forms: BTreeMap::new(),
             runners: JoinSet::new(),
@@ -98,6 +109,11 @@ impl Core {
     /// Before the plugins. Without it, they are told that there is no USB.
     pub fn use_usb(&mut self, usb: Arc<dyn Usb>) {
         self.usb = Some(usb);
+    }
+
+    /// Before the plugins, and only for tests: everybody else has it in the usual place.
+    pub fn find_openrgb_at(&mut self, address: SocketAddr) {
+        self.openrgb = address;
     }
 
     /// Before the plugins. Without it, nothing can be typed in for them.
@@ -122,18 +138,30 @@ impl Core {
             }
         });
         if let Some(usb) = self.usb.clone().filter(|_| !manifest.permissions.hid.is_empty()) {
-            let (ask, questions) = std::sync::mpsc::channel();
             let (wanted, answers) = (manifest.permissions.hid.clone(), orders.clone());
-            let desk = move || usb::answer(&usb, &wanted, &questions, &answers);
-            // Without a thread, its questions are answered as if there were no USB.
-            if std::thread::Builder::new().name("usb".into()).spawn(desk).is_ok() {
-                self.usb_desks.insert(id.clone(), ask);
-            }
+            self.open_desk(&id, Desk::Usb, move |questions| usb::answer(&usb, &wanted, &questions, &answers));
+        }
+        if let Some(LocalService::OpenRgb) = manifest.permissions.local_service {
+            let (address, answers) = (self.openrgb, orders.clone());
+            self.open_desk(&id, Desk::Service, move |questions| service::answer(address, &questions, &answers));
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
         self.plugins.insert(id.clone(), orders);
         self.forms.insert(id.clone(), manifest.setup.clone());
         self.show_form(&id);
+    }
+
+    fn open_desk(
+        &mut self,
+        id: &PluginId,
+        desk: Desk,
+        answer: impl FnOnce(std::sync::mpsc::Receiver<Question>) + Send + 'static,
+    ) {
+        let (ask, questions) = std::sync::mpsc::channel();
+        // Without a thread, its questions are answered as if there were nothing to reach.
+        if std::thread::Builder::new().name(format!("{desk:?}")).spawn(move || answer(questions)).is_ok() {
+            self.desks.insert((id.clone(), desk), ask);
+        }
     }
 
     /// Runs until `stop` is done. The plugins' processes are gone when this returns.
@@ -159,7 +187,7 @@ impl Core {
         }
         // Without orders a runner ends its plugin and then itself. It must be able to say so until the end.
         self.plugins.clear();
-        self.usb_desks.clear();
+        self.desks.clear();
         self.reports.close();
         let _ = timeout(PLUGINS_END_WITHIN, async { while self.runners.join_next().await.is_some() {} }).await;
     }
@@ -201,9 +229,13 @@ impl Core {
             Report::Plugin { event: Event::Over(Ending::Stopped), .. } => {}
             Report::Plugin { event: Event::Over(ending), .. } => self.hub.plugin_trouble(id, format!("Last time, {ending}.")),
             Report::Plugin { event: Event::Asks { id: ask, ask: wants }, run } => {
-                let usb = matches!(wants, Wants::HidList | Wants::HidRequest(_));
+                let desk = match wants {
+                    Wants::HidList | Wants::HidRequest(_) => Some(Desk::Usb),
+                    Wants::Service(_) => Some(Desk::Service),
+                    Wants::SecretGet(_) | Wants::SecretSet(_) | Wants::Notify(_) => None,
+                };
                 let mut question = Question { run, id: ask, ask: wants };
-                if let Some(desk) = self.usb_desks.get(id).filter(|_| usb) {
+                if let Some(desk) = desk.and_then(|desk| self.desks.get(&(id.clone(), desk))) {
                     match desk.send(question) {
                         Ok(()) => return,
                         Err(back) => question = back.0,
