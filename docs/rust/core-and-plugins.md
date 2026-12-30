@@ -1,0 +1,416 @@
+# Core, plugin host and plugin SDK in Rust
+
+Part of the [Rust plan](README.md). It builds on [DESIGN-plugins.md](../DESIGN-plugins.md). Where the two differ, this file is newer, except for that document's fan rules (section 2), which stay word for word.
+
+Labels: **Known** = read in the code or in Microsoft's docs. **Guess** = likely, not checked. **Spike** = only a test on Windows can say. An earlier version of the Rust below was type-checked, but never run on Windows. The lamp was checked against a stub SDK.
+
+What changes from DESIGN-plugins.md: the host is Rust and lives in the low-rights core from the first stage, not in today's SYSTEM service. A plugin's pipe lets in the core's account instead of SYSTEM. Plugin settings move to `core\plugins\<id>`. The guardian and FanGuard move to Rust too, which section 10.3 there left open.
+
+## 1. Guardian and core
+
+| | Guardian | Core |
+|---|---|---|
+| Service key | `ControlSpawn` (unchanged) | `ControlSpawnCore` (new) |
+| Account | LocalSystem | Virtual account `NT SERVICE\ControlSpawnCore` |
+| Privileges | As today | Only `SeChangeNotifyPrivilege` |
+| Owns | Fans, sensors, fan settings, and one read-only job, `programs`. `client.identify` too, but only if spike C1 fails | Everything else that needs no desktop, and from stage 4 the app pipe `controlspawn` |
+| Crate for the service part | `windows-service` 0.8.1 | The same |
+
+**Why a virtual account and not LocalService.** It has [no password](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-service-accounts), and file and pipe permissions can name only core. LocalService is shared, and a [public trick](https://github.com/itm4n/FullPowers/) wins back its removed privileges.
+
+**Why strip privileges.** Services normally hold `SeImpersonatePrivilege`, the usual [path from a service to SYSTEM](https://i.blackhat.com/asia-21/Thursday-Handouts/as21-Cocomazzi-The-Rise-of-Potatoes-Privilege-Escalations-in-Windows-Services.pdf). Setup lists the allowed privileges, and Windows [removes the rest](https://learn.microsoft.com/vi-vn/archive/blogs/voy/least-privilege-for-services).
+
+### The pipe between them
+
+`\\.\pipe\controlspawn-guardian`. The guardian creates it, with one instance. Only SYSTEM and core's service SID may open it. The guardian also checks that the client's process ID is the running `ControlSpawnCore` service. Core checks the server the same way. JSON-RPC lines, 64 KB at most, 10 requests a second. Core keeps only the newest value while the user drags a curve, so it stays under that.
+
+All our pipes use Tokio's named pipes. `cs-win` creates the server end with our own security descriptor, because Tokio's call for that is `unsafe`. In the guardian, the pipe runs on its own small Tokio thread, and the fan thread never touches it ([fans.md](fans.md#3-crate-design)).
+
+| Core to guardian | Parameters | Guardian's rule |
+|---|---|---|
+| `hello` | `protocol`, `version` | Wrong protocol: read-only |
+| `fans.get` | none | Settings, limits, headers |
+| `fans.setMode` | `group`, `mode`, `cause` | `cause` is `user`, `scene` or `rule`. A rule must be `lock`, `game` or `night`. `plugin` is always refused |
+| `fans.setCurve` | `group`, `points`, `source` | `cs-fan-logic` checks and clamps it |
+| `fans.setTuning`, `fans.setProfile` | As today's commands | Same |
+| `fans.measure` | `header` | User only, never the pump |
+| `client.identify` | `pid` | Only if C1 fails. Returns `isApp`: installed path and hash match |
+
+| Guardian to core | When |
+|---|---|
+| `readings` | Once a second. Missing values are null, never 0 |
+| `fans.changed`, `fans.failsafe` | On change |
+| `programs` | Paths of running programs, on change, at most every 10 s |
+
+```json
+{"jsonrpc":"2.0","id":9,"method":"fans.setMode","params":{"group":"Radiator","mode":"Silent","cause":{"by":"scene","name":"Night"}}}
+{"jsonrpc":"2.0","id":9,"result":{"group":"Radiator","mode":"Silent"}}
+{"jsonrpc":"2.0","id":10,"error":{"code":-32010,"message":"This board isn't verified, so the BIOS keeps the fans."}}
+```
+
+The guardian decides, saves the result, and runs curves without core. It can't prove that a `cause` is true. So a hijacked core could pick any allowed fan mode, but couldn't pass the limits, the failsafe or the pump rule.
+
+**Is this really our app?** Core checks that itself, so it works when the guardian is down. It takes the client's process ID from the pipe, keeps that process open, and compares its path and file hash with the installed list, as the C# service does today (`src/ControlSpawn.Service/PipeClientVerifier.cs:25`). Low-rights core may not be allowed to look at the user's processes. So at start, the app gives core's service SID the right to read its path, and nothing more (guess, spike C1).
+
+Only if C1 fails, core asks the guardian with `client.identify`. It keeps the answer for as long as that connection is open. While the guardian is down, a new connection can then only read.
+
+`programs` is the guardian's one other job beside fans and sensors. It only reads. SYSTEM can see all programs, and core probably can't. If C1 shows core can, it moves to core.
+
+The app has no link to the guardian. When core is down, the app can ask Windows if the `ControlSpawn` service runs, but it can't show fan speeds.
+
+### When one dies
+
+| Dead | Fans | Everything else |
+|---|---|---|
+| Core | Keep their curves | Plugins die with it. The app shows "Reconnecting". Lights keep their last look. A pending fryer start is void. Windows restarts core after 5, 15 and 60 s, as today |
+| Guardian | FanGuard gives them to the BIOS: within 1 s after a kill or panic, within 5 s after a freeze | Core keeps lamps and scenes working. Temperatures show as missing |
+
+Neither is a Windows dependency of the other. Core starts alone and keeps trying the pipe.
+
+### Upgrades
+
+This comes with the stage 1 installer, which adds the `ControlSpawnCore` service.
+
+1. Stop core. Stop the guardian cleanly, so the BIOS has the fans.
+2. Keep the old program folder as `previous`. Put the new one in place.
+3. Change the path of the existing `ControlSpawn` key with `ChangeServiceConfigW`. Never delete it.
+4. Start the guardian, check it answers, then start core. No answer in 60 s: point the key back at `previous`. Setup's "Go back" does the same by hand.
+
+**Folder permissions.** Today every install resets the permissions of everything under `ProgramData\Control Spawn` (`installer/Configure-ControlSpawn.ps1:258`). That would shut core out of its own folder. It also lets normal users read the `secrets` folder until the service locks it again. Stage 1 replaces the reset with a fixed list, one entry per folder: the parent, `secrets`, `fans`, `guardian`, `core` and `core\secrets`. C2 checks the list after an upgrade and after Go back.
+
+**Go back has four traps.** C2 runs again with each stage's installer, and C2 or C3 tests each one:
+1. The installer refuses a service path it doesn't know (`Assert-OwnedService`, `installer/Configure-ControlSpawn.ps1:84-96`). From stage 1 it must accept `previous` and the new program names.
+2. `ControlSpawnCore` must point at the old program too. If the old version has no core, the service is removed.
+3. From stage 4, OpenRGB is a service, if the user chose it. Go back stops and disables it first, or it holds the port when C# starts its own copy.
+4. A secret typed after stage 2 must also reach the old store. So until stage 4, the C# service saves it in its own store and then sends it to core. Later ones must be typed again after Go back, and setup says so.
+
+An installer from before stage 1 knows none of this. To return to one, uninstall first.
+
+### OpenRGB
+
+We ship OpenRGB 1.1 today (`build/dependencies.json`), and our client speaks up to protocol 3 (`src/ControlSpawn.Lighting/OpenRgbClient.cs:32`). Today SYSTEM starts it, because RAM lighting needs admin. Low-rights core can't.
+
+Decision for stage 4: use the background service that [OpenRGB 1.0 and later](https://codeberg.org/OpenRGB/OpenRGB/releases) can install itself. Its notes say it listens on localhost only since 1.0rc3 hotfix 1. Not tested by us (spike C4). If C4 fails, setup adds a scheduled task that starts the bundled copy as SYSTEM. The guardian never starts it. It is optional: it comes and goes with the OpenRGB plugin, which is the only thing that talks to it ([lighting.md](lighting.md#4-the-openrgb-plugin)). Until stage 4, the C# service starts OpenRGB as today.
+
+### What lives in the app
+
+Screen and sound capture, notifications and the tray need the user's desktop, so they live in the app and never in a service. The app sends colours and sound levels to core, never pixels or audio. That stream has its own limit of 30 messages a second, outside the command limit. Music and Screen effects stop when the app isn't running. Capture moves in stage 4, together with lighting.
+
+## 2. Inside core
+
+```rust
+// cs-model: no I/O
+pub struct DeviceId(String); // "com.controlspawn.yeelight:0x1a2b3c"; the host adds the prefix
+pub struct Device { pub id: DeviceId, pub owner: PluginId, pub name: String, pub health: Health, pub caps: Vec<Capability> }
+pub enum Capability { Light(LightState), Appliance(ApplianceState), Network(NetworkState), Sensor(Vec<Reading>), Switch(bool), /* desk gear: peripherals.md */ }
+pub struct Health { pub state: HealthState, pub reason: Option<String>, pub last_seen: Option<Instant>, pub response: Option<Duration> }
+pub enum HealthState { Online, Slow, Offline, NeedsSetup, Unsupported }
+
+pub struct Request { pub target: DeviceId, pub want: Want, pub source: Source, pub until: Until }
+pub enum Want { Light(LightWant), Switch(bool) } // no fan and no heating: they can't be asked for this way
+pub struct LightWant { pub on: Option<bool>, pub brightness: Option<u8>, pub tone: Option<Tone> }
+pub enum Tone { Color(Rgb), Kelvin(u16), FollowPc }
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier { Default, Scene, Automation, Alert, Hand } // the highest wins; safety isn't here, the guardian owns it
+pub enum Source { Default, Scene(String), Rule(RuleId), Agent(String), Alert(String), App, Outside }
+pub enum Until { GiveBack, SourceEnds, At(Instant) } // GiveBack: also ends when a scene is picked or a rule sets one
+impl Source { pub fn tier(&self) -> Tier { match self {
+    Source::Default => Tier::Default, Source::Scene(_) => Tier::Scene, Source::Rule(_) | Source::Agent(_) => Tier::Automation,
+    Source::Alert(_) => Tier::Alert, Source::App | Source::Outside => Tier::Hand } } }
+
+// cs-core
+pub fn decide(rules: &RuleSettings, facts: &Facts) -> Option<Decision>; // pure. Facts: time, locked, programs, plugin events
+pub struct HeatPermit { device: DeviceId, action: ActionId } // private fields, not Clone: only a valid confirmation makes one
+pub trait Appliances {
+    fn prepare(&mut self, device: &DeviceId, action: &ActionId) -> Result<String, StartError>; // one-use code, 30 s
+    fn confirm(&mut self, device: &DeviceId, code: &str) -> Result<HeatPermit, StartError>;
+}
+pub trait Module: Send {
+    const NAME: &'static str;
+    fn run(&mut self, stop: CancellationToken) -> impl Future<Output = Result<(), ModuleError>> + Send;
+}
+```
+
+**Who's in control.** Core picks a winner for each field: on, brightness and tone. So a scene can set the colour while your hand sets the brightness.
+- Equal tier: the newest wins.
+- When a request ends, the one below shows again.
+- A change by hand lasts until the user presses **Give back**, picks a scene, or a rule changes the scene.
+- A rule that will "go back when it ends" sets aside what was there, changes by hand included, and brings it back at the end. A change made while the rule runs stays after it ends. Both match today (`src/ControlSpawn.Service/CommandProcessor.Automations.cs:45`, `:81`).
+- **Give back** drops the user's request, and the one below shows. It works for the fan mode too: core sends the guardian the mode of the scene below.
+- A change in Mi Home counts as by hand (`Outside`).
+- As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
+
+**Scenes** store requests, plus one fan mode that core sends to the guardian. All six of today's scenes stay and show everywhere: page, tray, search and widgets.
+
+**Rules** read as a sentence: *When* a game starts, *only if* it is night, *then* switch to Gaming, *and after that* go back when it ends.
+
+| Part | Choices |
+|---|---|
+| When | A game starts, the PC locks or unlocks, a time, a temperature passes a limit, a device finishes |
+| Only if | Night, weekday, a lamp is on |
+| Then | Switch to a scene, change one device, show a notification, flash lights |
+| After that | Go back when it ends, go back after some minutes, or stay |
+
+- When two scene rules apply, today's order holds: locked, game, night. Rules with other triggers come after those.
+- **Only lock, game and night rules may change the fan mode.** That is fan rule 9. A daily time counts as the night rule with the user's own hours. For a temperature or a device trigger, core drops the scene's fan mode and says so in the rule editor.
+- No rule can start the fryer.
+
+**Runtime: Tokio, two worker threads.** Core mostly waits on pipes, sockets and timers. Tokio has [Windows named pipes](https://docs.rs/tokio/1.52.3/src/tokio/net/windows/named_pipe.rs.html) built in.
+
+**Supervision.** Each module is one task with a stop signal. An error restarts only that module after 1, 2, 4, 8, 16, then 30 s. A good minute resets it. A panic is different: release builds abort, so it ends core, and Windows restarts it. Modules therefore return errors and don't `unwrap`. Queues are bounded. The oldest reading is dropped, never a command.
+
+**Replies.** Core answers a command when the request is stored, not when the lamp has answered. A device that fails shows up in its health.
+
+**Errors.** Libraries use `thiserror` enums. One function turns an error into a sentence for the user.
+
+**Logs.** `tracing`, JSON lines, one file per process and day. 7 days and 10 MB a file, as today. `tracing-appender` has no size cap, so the file writer is our own. Log the error's kind, never its payload, because it can hold tokens.
+
+**Live readings.** Core keeps the last hour in a ring buffer with fixed fields. A client gets the hour once, then only what is new. Today the service copies all 3,600 samples every second for each client, and the app copies them again (`src/ControlSpawn.Service/ServiceRuntime.cs:231`, `src/ControlSpawn.App/Services/PipeControlSpawnClient.cs:126`).
+
+**History.** One SQLite file (`rusqlite`): 90 days or 50 MB, whichever comes first. A damaged file is set aside. Safety never reads it.
+
+**Backup.** Settings can be exported to one file and restored, from stage 4. It holds scenes, rules, devices, pins, fan settings and plugin settings. It never holds secrets, so tokens and passwords are typed in again on a new PC. The guardian checks restored fan settings like any other request.
+
+### Files and migration
+
+```text
+C:\ProgramData\Control Spawn\
+  settings.json, secrets\     today's files, left untouched for rollback
+  guardian\fans.json          SYSTEM and admins only
+  fans\fan-baseline.json      SYSTEM and admins only, shared with the C# version (fans.md)
+  core\settings.json, scenes.json, rules.json, devices.json, home.json, history.db
+  core\secrets\               core's service SID, SYSTEM and admins
+  core\plugins\<id>\          settings and data of one plugin
+  core\local-plugins\<id>\    program files of plugins loaded from a folder, after stage 4
+```
+
+Setup runs `cs migrate` as admin. Each stage moves only its own parts:
+1. Read `settings.json` (schema 1). Send `fans`, `headerFans` and `fanProfiles` to the guardian. Send the rest to core.
+2. Validate each part alone and keep every valid part, as today's repair code does. Report what was dropped.
+3. Decrypt each secret with today's `entropy.bin`. Encrypt it again with new entropy under `core\secrets`. `lamp.<id>` goes to Mi Home and `router.*` to the ZLT plugin, both in stage 2. Core can't read today's folder, which only SYSTEM and admins can open, so Setup does this.
+4. Read everything back, then mark that part done. Running it twice is safe.
+5. Prism installs (1.0.0 to 1.0.2) and old per-user secrets are not migrated any more. Those users install 1.0.7 first.
+
+Secrets keep machine-wide DPAPI plus entropy. The folder permission is the real lock, as today.
+
+## 3. Plugin host
+
+### Can low-rights core start AppContainer children?
+
+**Probably yes, and spike S1 decides.** `CreateProcessW` takes the AppContainer as a [start attribute](https://learn.microsoft.com/en-us/windows/desktop/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute), and no special privilege is documented. The child gets core's own token, boxed in, so SYSTEM is never underneath. No docs were found on doing this from a virtual-account service. `CreateAppContainerProfile` works [for the current user](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createappcontainerprofile) and also registers with the firewall, which has [failed in another two-account setup](https://learn.microsoft.com/en-us/answers/questions/6048744/createappcontainerprofile-under-cross-user-imperso).
+
+The sandbox matters most for plugins from other people, and they come after stage 4. So a slow S1 doesn't hold up stage 1: our own plugins can start on fallback 3, and the sandbox must work before 4b.
+
+If S1 fails, in this order:
+1. Setup creates the profiles while acting as core's account.
+2. Use the derived SID with no profile. It may work, but it is [not supported](https://learn.microsoft.com/en-us/answers/questions/6054536/supported-profileless-lpac-creation-using-an-unreg).
+3. Restricted token plus job object, official plugins only.
+
+The guardian never starts plugins.
+
+**Is this really our app?** The check on path and hash proves which file is running. It doesn't prove that no other program put code into it. So every command from the app gets the same checks as any other, the fryer keeps its own confirmation, and the app can never ask for less fan safety.
+
+### Start order
+
+1. Check the manifest, the signature and every file hash.
+2. `CreateAppContainerProfile`, or `DeriveAppContainerSidFromAppContainerName` if it exists. Names stop at 64 characters, so plugin ids do too.
+3. `DeriveCapabilitySidsFromName` for each declared network permission.
+4. `CreateJobObjectW` and `SetInformationJobObject` for the limits.
+5. `ConvertStringSecurityDescriptorToSecurityDescriptorW`, then `CreateNamedPipeW` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS` and one instance. The list allows core's SID and the plugin's SID, because Windows [needs both](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer).
+6. `CreateProcessW` with three attributes: AppContainer, job, and the log handle.
+7. `ConnectNamedPipe`, then `GetNamedPipeClientProcessId` must match our child.
+8. Send `initialize`. No valid answer in 10 s: end the job and count a failure.
+
+The process, job and AppContainer calls live in `cs-win`. The start order, protocol and limits live in `cs-plugin-host`, which core and `cs plugin test` share.
+
+```rust
+// cs-win
+pub fn plugin_job() -> Result<HANDLE> {
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null())?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PRIORITY_CLASS; // no BREAKAWAY flag: nothing leaves the job
+        limits.BasicLimitInformation.ActiveProcessLimit = 4;
+        limits.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS.0;
+        limits.JobMemoryLimit = 256 << 20;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &raw const limits as _, size_of_val(&limits) as u32)?;
+        let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+        cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+        cpu.Anonymous.CpuRate = 1_000; // hundredths of a percent of the whole machine: 10%
+        SetInformationJobObject(job, JobObjectCpuRateControlInformation, &raw const cpu as _, size_of_val(&cpu) as u32)?;
+        Ok(job)
+    }
+}
+
+// Inside launch(), after InitializeProcThreadAttributeList:
+let set = |what: u32, value: *const c_void, len: usize| UpdateProcThreadAttribute(list, 0, what as usize, Some(value), len, None, None);
+set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &raw const security as _, size_of_val(&security))?;
+set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs.as_ptr() as _, size_of_val(&jobs))?; // in the job before its first instruction
+set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.as_ptr() as _, size_of_val(&inherit))?; // the log pipe and nothing else
+let mut start = STARTUPINFOEXW { lpAttributeList: list, ..Default::default() };
+start.StartupInfo.cb = size_of_val(&start) as u32;
+start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+(start.StartupInfo.hStdOutput, start.StartupInfo.hStdError) = (log, log);
+let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+let made = CreateProcessW(exe, None, None, None, true, flags, Some(env.as_ptr() as _), dir, &start.StartupInfo, &mut info);
+```
+
+The CPU cap can [fail under some Remote Desktop setups](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_cpu_rate_control_information). If a limit can't be set, the plugin doesn't start.
+
+### Fan rules
+
+All ten rules in DESIGN-plugins.md section 2 stay word for word. Where each one lives:
+
+| Rule | In Rust |
+|---|---|
+| 1, 7 | `cs-plugin-protocol` has no fan method. The host refuses `fan.channel` |
+| 2, 3 | Plugins hold no FanGuard handle. The app and guardian pipes have no AppContainer entry |
+| 4, 9 | Plugin readings have their own type, which nothing converts for `cs-guardian`. Core drops the fan mode for any rule that isn't lock, game or night, and the guardian refuses other causes |
+| 5, 6 | Fans run in another process from core and plugins |
+| 8 | Heating needs a `HeatPermit` |
+| 10 | Job limits above. Core also runs below the guardian's priority |
+
+### Two network traps
+
+- `privateNetworkClientServer` works [only when Windows marks the network Private](https://projectzero.google/2021/08/understanding-network-access-windows-app.html). On a Public network, lamps would vanish, so the app must say why.
+- Incoming connections are blocked by default. Normal lamp commands go outward. S1 tests those, plus Yeelight's and Mi Home's search. Yeelight's "music" mode needs an incoming connection, but nothing uses it today, so we drop it.
+
+### Restarts and safe mode
+
+- Backoff 1, 2, 4, 8, 16, 30 s. Five failures in 10 minutes turn the plugin off, with a Try again button.
+- Two core crashes in 5 minutes: core starts with no plugins and names the likely one. Fans don't notice.
+
+### USB devices
+
+A plugin never opens a USB device. It declares `hid` with the exact vendor and product numbers. Core opens the vendor-defined part of the device, checks each message against an allow list for that protocol, and passes it through the plugin's own pipe. So no plugin can read keys or send a firmware update over a protocol we know. This replaces `usb.hid` in DESIGN-plugins.md section 9, and gives its spike S2 a wider question. Full design: [peripherals.md](peripherals.md#5-how-a-plugin-reaches-a-device).
+
+### Lights of the PC
+
+Lighting plugins get finished colours over a second, one-way pipe, never as JSON. Core makes the effects and the timing. A sandboxed plugin can't reach a program on the same PC, so core connects to OpenRGB for the official OpenRGB plugin only, and lets through lighting messages and nothing else. One plugin drives a device at a time. Full design: [lighting.md](lighting.md).
+
+### Trust
+
+| Level | Where the files are | Check | When |
+|---|---|---|---|
+| Official | Program Files, admin only | Signature over the manifest and all file hashes, at every start. Ed25519 in minisign's format, checked with `minisign-verify` | Stage 1 |
+| Local | `core\local-plugins`, copied there by core | User turns it on. "Not reviewed" label. No `appliance@1` | After stage 4 |
+| Community | Same | We build it from reviewed source and sign it, plus a signed block list. No `appliance@1`, no fans, USB only for protocols with a guard | Proposed: with 2.0, if the [list is ready](other-pcs.md#7-plugins-from-other-people). RFC during stage 5 |
+
+Our public key is inside core. The private key never goes to the repo or to pull-request CI. The updater uses a second key, and code signing a third.
+
+## 4. Plugin SDK
+
+A complete lamp plugin. `cs-plugin-sdk` handles the pipe, pings, errors and shutdown:
+
+```rust
+use cs_plugin_sdk::prelude::*;
+
+#[derive(Default)]
+struct Yeelight { bulbs: HashMap<String, SocketAddr> }
+
+impl Plugin for Yeelight {
+    const CAPABILITIES: &'static [Capability] = &[Capability::Light];
+
+    async fn discover(&mut self, host: &Host) -> Result<()> {
+        for bulb in lan::ssdp("239.255.255.250:1982", "wifi_bulb", Duration::from_secs(2)).await? {
+            let Ok(address) = bulb.text("location").trim_start_matches("yeelight://").parse() else { continue };
+            let state = LightState {
+                on: Some(bulb.text("power") == "on"),
+                brightness: bulb.number("bright").map(|b| b as u8),
+                ..Default::default()
+            };
+            self.bulbs.insert(bulb.text("id").into(), address);
+            host.add(Device::light(bulb.text("id"), "Yeelight", bulb.text("model"), state)).await?;
+        }
+        Ok(())
+    }
+
+    async fn light(&mut self, id: &str, set: LightSet) -> Result<()> {
+        let mut bulb = lan::JsonLines::connect(*self.bulbs.get(id).ok_or(Error::Offline)?).await?;
+        if let Some(on) = set.on { bulb.call("set_power", json!([if on { "on" } else { "off" }, "smooth", 300])).await?; }
+        if let Some(percent) = set.brightness { bulb.call("set_bright", json!([percent, "smooth", 300])).await?; }
+        if let Some(color) = set.color { bulb.call("set_rgb", json!([color.0, "smooth", 300])).await?; }
+        if let Some(kelvin) = set.kelvin { bulb.call("set_ct_abx", json!([kelvin, "smooth", 300])).await?; }
+        Ok(()) // the SDK now sends state.update with what was set
+    }
+}
+
+fn main() -> ExitCode { run(Yeelight::default()) }
+```
+
+```json
+{
+  "id": "com.controlspawn.yeelight", "name": "Yeelight", "version": "0.1.0", "publisher": "Control Spawn",
+  "sdk": "^0.1", "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["light@1"] },
+  "permissions": { "network.lan": true },
+  "backend": { "run": "backend/yeelight.exe" }
+}
+```
+
+- `cs plugin new <id> --light` writes a project that already passes its tests.
+- `cs plugin test <folder>` checks a plugin in any language: replies, limits, unknown methods, bad JSON, clean stop. `--sandbox` uses the real host code.
+- **Versions.** The SDK stays at 0.x until Yeelight, Mi Home and ZLT work. A changed capability becomes `light@2`. After 1.0, the host serves old versions for 12 months (proposal).
+- **Order.** `light@1`, `appliance@1` and `network@1` come first. `switch@1` and display-only `sensor@1` follow. `zones@1` comes in stage 4 with the OpenRGB plugin. Desk gear comes in stage 4c: `pointer@1`, `buttons@1`, `battery@1`, `headset@1`, `onboard@1`.
+
+**Controls.** A plugin ships no screens. The app draws `light` as power, brightness and colour. A white-only lamp has no colour wheel. The other capabilities work the same way.
+
+**Desk or Room.** Core derives the half of the Devices page from a device's capability types, and for `zones@1` from the kind of part. PC parts go to Lighting. Core keeps the user's own choice in `devices.json`. A plugin can't pick it.
+
+**Home page.** Core keeps the user's ordered pins in `home.json`. Home has room for about five. The rest are on Devices. Nothing pins itself.
+
+**Crashes.** When a plugin stops, core marks all its devices "Not responding" at once and gives a reason, such as "Yeelight is restarting". The pin stays, dimmed, with controls off. After a restart, core resends the winning request, but never a fryer start.
+
+**Fryer.** The app asks core to prepare. Core checks the state and returns a one-use code for 30 seconds. The user confirms in the app. Core then makes a `HeatPermit`, the only thing the host accepts for an action marked `heats: true`. Pause and stop need no permit. Honest limit: the plugin itself could still heat the fryer, so it must be official. Until stage 4, the C# service does this check, and core accepts a heating call only from the bridge.
+
+**Mi Home and the internet.** Signing in to Xiaomi needs it, so the Mi Home plugin declares `network.internet`, from stage 4. Windows can only switch that on or off, so "only to sign in" is our promise after review, not a hard limit. Pasting a key works without it. The mockup signs in on Xiaomi's page in the browser and says we never ask for the password. Today's code does ask for it (`src/ControlSpawn.Lighting/XiaomiTokenProvider.cs:15`). Today the WPF app signs in, not the service (`src/ControlSpawn.App/Views/Pages/Devices/AddDevicePanel.cs:29`). It keeps doing that through stage 3, while the new app takes a pasted key. The plugin takes over in stage 4. Spike C5 checks if the browser way works. ZLT and Yeelight have no internet access. The ping chart and speed test belong to core.
+
+## 5. Living with the C# service
+
+**Main choice: the plugin host starts life inside the low-rights `ControlSpawnCore` service.** So stage 1 already tests the final sandbox. Until stage 4, the C# service and core talk over a temporary pipe, `controlspawn-bridge`, with the plugin protocol's device messages. It has two more: `secret.put` (C# to core only, for a new token or password typed in the app, after C# has saved it in its own store) and `settings.changed`. The C# service creates it with the same checks as the guardian pipe. The app pipe stays at protocol 1 until stage 4, then core serves protocol 2.
+
+| Stage | What switches | Who decides | Rollback |
+|---|---|---|---|
+| 1 | Yeelight | C# service, through the bridge | Setting `yeelight: builtin`. C# code stays one release |
+| 2a | Mi Home, fryer | C# still checks the confirmation. Core accepts a heating call only from the bridge | Same setting. Old tokens stay in place |
+| 2b | ZLT router | C# service | Same setting |
+| 3 | App | No change | Start the WPF app |
+| 4 | App pipe, scenes, rules, light effects, the OpenRGB plugin, history, backup, updater | Rust core. C# shrinks to a guardian that speaks the guardian pipe | Setup's "Go back" restores the old service, app and settings |
+| 5 | Nothing. Rust sensors run beside C# to compare, on the owner's PC (5a) and on volunteers' PCs (5b) | C# guardian | Stop the comparison |
+| 6 | Guardian and FanGuard. Guided fan test at first start | Rust guardian | Point `ControlSpawn` at the C# guardian |
+| 7 | C# removed, except the read-only readings helper if its [gate](other-pcs.md#2-the-hole-in-the-first-plan-readings) isn't met | Rust | Uninstall, then the last 1.x installer |
+
+- Only one side drives a device. The C# client closes before the plugin opens.
+- **One bulb, two ways in.** The test bulbs are Yeelight models that have been driven through Mi Home's protocol with a token (`docs/live-lamp-router.txt`). The Yeelight plugin needs "LAN Control" switched on in the bulb. So stage 1 is tested live on one bulb with LAN Control on, and the other keeps the built-in code until stage 2. Core merges devices by hardware address, and one plugin owns each bulb.
+- From stage 1 to 3, the C# service still owns the device list, scenes, rules, "changed in Mi Home" detection and lamp memory. They move to core in stage 4.
+- The guardian pipe is built in C# first, for stage 4, with `programs`, the shared bus page and, if C1 fails, `client.identify`. So core never cares which guardian it talks to. Both guardians read the same `fans.json`.
+- Stage 3 needs one small change in the C# service: it accepts the new app. Fan control on a fresh install stays as today until stage 6.
+- For one release after stage 4, core also exports settings in today's format. "Go back" uses that copy.
+
+## 6. Tests and risks
+
+| Spike | Pass when |
+|---|---|
+| **S1 sandbox** (stage 0. Starting and limits in cloud Windows, lamps on the owner's LAN) | From the virtual account, a boxed plugin starts 100 times out of 100 and drives a real lamp. It can't open the app, bridge or guardian pipes, core's files or FanGuard. 300 MB use and a fifth process are refused. A CPU spinner stays under 11%. Killing core leaves no plugin after 2 s |
+| **C1 rights** (stage 0, cloud Windows) | Core has one privilege. It can check the app's path and hash with the guardian stopped, and refuses a copy of the app from another folder. We know if it can see game paths |
+| **C2 upgrade** (stage 1, cloud, then the owner's PC) | Ten upgrades and forced rollbacks. Same service key, no lost setting. Folder permissions match the list after both. Traps 1 and 2 of Go back pass, and trap 3 from stage 4 |
+| **C3 secrets** (stage 2, cloud, then the owner's PC) | Every token and password reads back. A normal user and a plugin can't read them, also right after an upgrade. A new token typed after stage 2 still works after Go back |
+| **C5 Xiaomi sign-in** (before stage 4, needs the owner's account) | Signing in on Xiaomi's own page in the browser gives the device keys. If not, the plugin asks for the password in our app, as today, and never stores it |
+| **S3 light frames** (before stage 4, cloud, then the owner's PC) | A sandboxed plugin takes 60 frames a second and passes them to OpenRGB through core, also while a game uses the whole processor ([numbers](lighting.md#8-tests)) |
+| **C4 OpenRGB service** (before stage 4, owner's PC) | RAM, GPU and board light up through the OpenRGB plugin with core at low rights, and no flicker in 1 h |
+| **S5 shared bus page** (before stage 4, owner's PC) | The C# guardian reads the graphics card and memory while a second program writes their lights, 1 h with a game. No flicker, and the guardian never waits longer than 120 ms |
+| **S2 USB devices** (before stage 4c, owner's PC) | Core opens the mouse's vendor part from its service account, or the app does it instead. A boxed plugin can't reach any key press |
+| **S4 memory** (stage 0, cloud) | Idle Rust plugin under 10 MB (target, not measured). Each process inside its share of the [memory budget](app.md#6-tests-and-budgets), or the budget changes before stage 1 |
+
+**Always in CI:** every test in DESIGN-plugins.md section 13, the winner logic with random inputs, migration from saved v1 files, and C# and Rust reading the same protocol samples. **On the owner's PC:** the [live fan tests](fans.md#live-tests-on-the-owners-pc).
+
+**Risks, worst first**
+1. **S1 fails.** Do it first. Fall back as in section 3, with no community plugins.
+2. **Two programs drive one device during the move.** Test the handover at each switch.
+3. **A fan command slips through the bridge.** The bridge has only device messages, and the C# side applies rule 9.
+4. **Lost tokens or scenes.** Old files stay, and C2 and C3 must pass.
+5. **LAN lamps fail in the sandbox.** Check the network, explain it, and keep the C# client as rollback.
+6. **The Windows crates change often.** `windows` jumped from 0.62 to [0.101](https://crates.io/crates/windows) in about a year. Pin it, and keep calls in one module.
+
+Questions for the owner are in the [README](README.md#open-questions-for-the-owner).

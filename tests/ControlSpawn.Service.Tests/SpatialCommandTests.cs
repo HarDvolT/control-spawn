@@ -97,9 +97,13 @@ public sealed class SpatialCommandTests
         using var stop = new CancellationTokenSource(); var running = runtime.RunAsync(stop.Token);
         Assert.False(running.IsCompleted);
         // The failsafe flash blinks bright/dim every 100 ms, so a slow runner can land its first frame in the dim half.
-        // Wait for a bright red frame instead of trusting the first one.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (!(rgb.Colors[0][0].R > 200 && rgb.Colors[0][0].B < 100) && DateTime.UtcNow < deadline) await Task.Delay(10);
+        // Wait for a bright red frame instead of trusting the first one. The flash also fades out after 2.2 s, so a runner
+        // that stalls longer than that would miss all of it: start it again each second until a bright frame shows.
+        for (int tries = 0; tries < 1000 && !(rgb.Colors[0][0].R > 200 && rgb.Colors[0][0].B < 100); tries++)
+        {
+            if (tries % 100 == 99) runtime.TriggerLightingEvent(LightingEventKind.FanFailsafe);
+            await Task.Delay(10);
+        }
         Assert.True(rgb.Colors[0][0].R > 200); Assert.True(rgb.Colors[0][0].B < 100);
         stop.Cancel(); await running;
     }

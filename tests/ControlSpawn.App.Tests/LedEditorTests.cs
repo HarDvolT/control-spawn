@@ -34,11 +34,9 @@ public sealed class LedEditorTests
             editor.SavePreset("Gradient");
             editor.Paint([0], erase: true); Assert.Equal("#000000", editor.Colors[0]);
             editor.LoadPreset("Gradient"); Assert.Equal("#FF0000", editor.Colors[0]);
-            await Task.Delay(180);
-            Assert.Equal("#FF0000", client.CurrentState.Lighting.Devices.Single(d => d.Id == "ram").CustomColors![0]);
+            await Eventually.True(() => client.CurrentState.Lighting.Devices.Single(d => d.Id == "ram").CustomColors?[0] == "#FF0000");
             editor.Layer = "overlay"; editor.Paint([0]); editor.Paint([0], erase: true);
-            await Task.Delay(180);
-            Assert.Equal("#00000000", client.CurrentState.Lighting.Devices.Single(d => d.Id == "ram").OverlayColors![0]);
+            await Eventually.True(() => client.CurrentState.Lighting.Devices.Single(d => d.Id == "ram").OverlayColors?[0] == "#00000000");
             await editor.ClearAsync(); Assert.All(editor.Colors, c => Assert.Equal("#00000000", c));
         }
         finally { if (File.Exists(path)) File.Delete(path); }
