@@ -4,6 +4,8 @@
 # Run 1 also saves the BIOS settings for this boot. Run 2 is the restart after a crash: it must reuse them.
 # Expect the fans to go quiet for about 15 s, then return to their normal BIOS speed after each kill.
 # Best run soon after a PC restart, before anything else has driven the fans.
+# Sleep / Fast Startup check: run this, put the PC to sleep (or shut down with Fast Startup on), start it, run this
+# again. The boot shown in the log lines should match the first run, with no new 'Saved the BIOS fan settings' line.
 # It leaves both fan groups on Silent in your settings: set them back in the app afterwards.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -42,7 +44,7 @@ finally {
   # What the service saved and what the Fan Guard wrote and read back, from this test only.
   Get-ChildItem $logs -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge (Get-Date).AddMinutes(-3) } |
     Get-Content | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
-    Where-Object { $_.message -match 'BIOS fan|Fans may not|heartbeat' } | ForEach-Object { Log "$($_.time)  $($_.level)  $($_.message)" }
+    Where-Object { $_.message -match 'BIOS fan|Fans may not|heartbeat|were lost|did not go back' } | ForEach-Object { Log "$($_.time)  $($_.level)  $($_.message)" }
   if ($wasRunning) { Start-Service ControlSpawn; Write-Host 'Restarted the installed Control Spawn service' }
   Write-Host "Saved to $out. Pass: two 'restored and read back' lines, and at most one 'Saved the BIOS fan settings' line." -ForegroundColor Cyan
 }

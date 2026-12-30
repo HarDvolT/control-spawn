@@ -88,6 +88,32 @@ public sealed class FanBaselineTests : IDisposable
     }
 
     [Fact]
+    public void LostSettingsAfterWeWroteGiveFullSpeedNeverOurOwnSpeed()
+    {
+        var store = Store();
+        new FanBaselineGate(store, () => ThisBoot).BeforeWrite(2, new FakeChip(Bios()));
+        File.WriteAllText(Path.Combine(directory, "fan-baseline.json"), "{ not json");
+        var chip = new FakeChip(Manual()); // A restarted service, with our last speed on the chip.
+
+        var gate = new FanBaselineGate(store, () => ThisBoot);
+        gate.BeforeWrite(2, chip);
+
+        Assert.Equal(0, chip.Reads);
+        Assert.Equal([(1, (byte)0x00, (byte)0xFF)], chip.Seeds);
+        Assert.Equal(FanBaseline.FullSpeed(ThisBoot).Duties, store.Load(ThisBoot)!.Duties);
+    }
+
+    [Fact]
+    public void AMarkFromAnotherBootDoesNotCount()
+    {
+        var store = Store();
+        store.MarkWritten(new(6, ThisBoot.StartedAt.AddHours(-3)));
+        Assert.False(store.WroteThisBoot(ThisBoot));
+        store.MarkWritten(ThisBoot);
+        Assert.True(store.WroteThisBoot(ThisBoot));
+    }
+
+    [Fact]
     public void AFileWeCannotTrustOrParseIsIgnored()
     {
         Store().Save(Bios() with { Boot = ThisBoot });
