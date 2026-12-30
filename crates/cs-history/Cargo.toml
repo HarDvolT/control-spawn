@@ -1,0 +1,18 @@
+[package]
+name = "cs-history"
+description = "Readings over time: 90 days or 50 MB, with older readings thinned out. No I/O and no clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

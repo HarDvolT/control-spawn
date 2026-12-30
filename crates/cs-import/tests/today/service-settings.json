@@ -1,0 +1,419 @@
+{
+ "schemaVersion": 1,
+ "devices": [
+  {
+   "id": "lamp:1001",
+   "kind": "Lamp",
+   "name": "Desk lamp",
+   "source": "miio",
+   "firstSeen": "2026-05-01T10:00:00.1234567+02:00",
+   "lastSeen": "2026-12-29T21:30:00+01:00",
+   "status": "Ready",
+   "capabilities": [
+    "color",
+    "brightness"
+   ],
+   "detectedName": "Bulb",
+   "model": "example.light.one",
+   "firmware": "2.0.6",
+   "deviceId": 1001,
+   "ip": "192.0.2.11",
+   "mac": "02:00:00:00:00:01",
+   "dismissed": false,
+   "configured": true,
+   "userName": "Desk lamp",
+   "sources": [
+    "miio",
+    "mdns"
+   ],
+   "onlineStatus": "Ready"
+  },
+  {
+   "id": "appliance:9001",
+   "kind": "Appliance",
+   "name": "Kitchen air fryer",
+   "source": "miio",
+   "firstSeen": "2026-05-01T10:00:00+02:00",
+   "lastSeen": "2026-12-29T21:30:00+01:00",
+   "status": "NeedsToken",
+   "capabilities": [],
+   "deviceId": 9001,
+   "ip": "192.0.2.3",
+   "dismissed": false,
+   "configured": false
+  }
+ ],
+ "discovery": {
+  "autoJoinNewRgb": true,
+  "notifyNewDevices": false,
+  "cookingLightFlash": true
+ },
+ "headerFans": {
+  "1": {
+   "mode": "Turbo",
+   "source": "Cpu",
+   "response": "Normal",
+   "hold": 2
+  },
+  "2": {
+   "mode": "Custom",
+   "source": "Gpu",
+   "response": "Calm",
+   "hold": 3.5,
+   "points": [
+    {
+     "temperature": 30,
+     "percent": 25
+    },
+    {
+     "temperature": 40,
+     "percent": 30
+    },
+    {
+     "temperature": 50,
+     "percent": 40
+    },
+    {
+     "temperature": 60,
+     "percent": 55
+    },
+    {
+     "temperature": 70,
+     "percent": 70
+    },
+    {
+     "temperature": 75,
+     "percent": 80
+    },
+    {
+     "temperature": 80,
+     "percent": 90
+    },
+    {
+     "temperature": 85,
+     "percent": 100
+    }
+   ]
+  }
+ },
+ "fans": {
+  "Radiator": {
+   "mode": "Standard",
+   "source": "Cpu",
+   "response": "Normal",
+   "hold": 2,
+   "profiles": {
+    "Silent": [
+     {
+      "temperature": 30,
+      "percent": 25
+     },
+     {
+      "temperature": 40,
+      "percent": 30
+     },
+     {
+      "temperature": 50,
+      "percent": 40
+     },
+     {
+      "temperature": 60,
+      "percent": 55
+     },
+     {
+      "temperature": 70,
+      "percent": 70
+     },
+     {
+      "temperature": 75,
+      "percent": 80
+     },
+     {
+      "temperature": 80,
+      "percent": 90
+     },
+     {
+      "temperature": 85,
+      "percent": 100
+     }
+    ]
+   }
+  },
+  "Case fans": {
+   "mode": "Standard",
+   "source": "Maximum",
+   "response": "Normal",
+   "hold": 2
+  }
+ },
+ "fanProfiles": {
+  "Turbo": [
+   {
+    "temperature": 30,
+    "percent": 25
+   },
+   {
+    "temperature": 40,
+    "percent": 30
+   },
+   {
+    "temperature": 50,
+    "percent": 40
+   },
+   {
+    "temperature": 60,
+    "percent": 55
+   },
+   {
+    "temperature": 70,
+    "percent": 70
+   },
+   {
+    "temperature": 75,
+    "percent": 80
+   },
+   {
+    "temperature": 80,
+    "percent": 90
+   },
+   {
+    "temperature": 85,
+    "percent": 100
+   }
+  ]
+ },
+ "lighting": {
+  "effect": "GradientFlow",
+  "color": "#36D6FF",
+  "brightness": 0.8,
+  "speed": 0.5,
+  "parameters": {
+   "palette": "Spectrum",
+   "stops": [
+    {
+     "position": 0,
+     "color": "#FF0000"
+    },
+    {
+     "position": 1,
+     "color": "#0000FF"
+    }
+   ],
+   "angle": 90,
+   "scale": 1,
+   "intensity": 1,
+   "cometCount": 2,
+   "tailLength": 0.25,
+   "heartbeatCpu": false,
+   "devices": {
+    "board-1": true
+   }
+  }
+ },
+ "bindings": {
+  "ram-1": {
+   "source": "cpu.temperature",
+   "min": 30,
+   "max": 95,
+   "style": "FillBar",
+   "palette": [
+    {
+     "position": 0,
+     "color": "#0080FF"
+    },
+    {
+     "position": 1,
+     "color": "#FF2000"
+    }
+   ],
+   "smoothing": 0.5,
+   "alert": {
+    "threshold": 90
+   },
+   "autoLearn": false,
+   "hysteresis": 2
+  }
+ },
+ "map": {
+  "devices": [
+   {
+    "device": "board-1",
+    "x": 0.6,
+    "y": 0.47,
+    "length": 0.05,
+    "rotation": 90,
+    "flip": false,
+    "rings": 0
+   },
+   {
+    "device": "board-1",
+    "x": 0.5,
+    "y": 0.1,
+    "length": 0.6,
+    "rotation": 0,
+    "flip": true,
+    "zone": 0,
+    "rings": 3,
+    "firstRing": {
+     "x": 0.4,
+     "y": 0.4
+    }
+   }
+  ],
+  "lamps": {
+   "lamp:1001": {
+    "x": 0.1,
+    "y": 0.9
+   }
+  }
+ },
+ "events": {
+  "pingSpike": true,
+  "poorSignal": false,
+  "fanFailsafe": true,
+  "sceneChange": false,
+  "notification": true
+ },
+ "syncedDevices": {
+  "board-1": true,
+  "ram-1": false
+ },
+ "ledLayers": {
+  "ram-1": {
+   "custom": [
+    "#FF0000",
+    "#00FF00"
+   ],
+   "overlay": [
+    "#FF000080"
+   ],
+   "customEnabled": true
+  }
+ },
+ "partLooks": {
+  "board-1/zone/0": {
+   "effect": "Comet",
+   "color": "#6366F1",
+   "brightness": 0.4,
+   "speed": 1.5
+  }
+ },
+ "zoneSizes": {
+  "board-1": {
+   "0": 48,
+   "1": 36
+  }
+ },
+ "lamp": {
+  "on": true,
+  "brightness": 60,
+  "color": "#FF4D1A",
+  "follow": "own",
+  "id": "unresolved",
+  "name": "Lamp",
+  "transport": "miio"
+ },
+ "lamps": [
+  {
+   "on": true,
+   "brightness": 60,
+   "color": "#FF4D1A",
+   "follow": "pc",
+   "id": "lamp:1001",
+   "name": "Desk lamp",
+   "transport": "miio",
+   "deviceId": 1001,
+   "host": "192.0.2.11",
+   "lastHost": "192.0.2.12",
+   "mapPoint": {
+    "x": 0.1,
+    "y": 0.9
+   }
+  },
+  {
+   "on": false,
+   "brightness": 60,
+   "color": "#FF4D1A",
+   "follow": "own",
+   "id": "lamp:1002",
+   "name": "Shelf",
+   "transport": "miio",
+   "deviceId": 1002,
+   "kelvin": 3500
+  }
+ ],
+ "openRgbPath": "C:\\Program Files\\Example\\OpenRGB.exe",
+ "launchOpenRgb": true,
+ "routerEnabled": true,
+ "routerHost": "192.0.2.1",
+ "automations": {
+  "gameEnabled": false,
+  "gameScene": "Gaming",
+  "nightEnabled": true,
+  "nightScene": "Night",
+  "nightStart": "22:30",
+  "nightEnd": "07:00",
+  "lockEnabled": true,
+  "lockScene": "Away",
+  "extraGames": [
+   "example.exe"
+  ]
+ },
+ "scenes": {
+  "Gaming": {
+   "fans": "Turbo",
+   "lighting": {
+    "effect": "Smart",
+    "color": "#FF4D1A",
+    "brightness": 1,
+    "speed": 1
+   },
+   "lamp": {
+    "on": true,
+    "brightness": 60,
+    "color": "#FF4D1A",
+    "follow": "own",
+    "id": "unresolved",
+    "name": "Lamp",
+    "transport": "miio"
+   }
+  },
+  "Night": {
+   "fans": "Silent",
+   "lighting": {
+    "effect": "Breathing",
+    "color": "#6366F1",
+    "brightness": 0.15,
+    "speed": 0.5
+   },
+   "lamp": {
+    "on": false,
+    "brightness": 60,
+    "color": "#FF4D1A",
+    "follow": "own",
+    "id": "unresolved",
+    "name": "Lamp",
+    "transport": "miio"
+   }
+  },
+  "My evening": {
+   "fans": "Standard",
+   "lighting": {
+    "effect": "Candle",
+    "color": "#FF4D1A",
+    "brightness": 1,
+    "speed": 1
+   },
+   "lamp": {
+    "on": true,
+    "brightness": 20,
+    "color": "#FF4D1A",
+    "follow": "own",
+    "id": "unresolved",
+    "name": "Lamp",
+    "transport": "miio",
+    "kelvin": 2700
+   }
+  }
+ }
+}
