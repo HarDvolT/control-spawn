@@ -13,7 +13,7 @@ $service = Join-Path $root 'src\ControlSpawn.Service\bin\Release\net10.0-windows
 $app = Join-Path $root 'src\ControlSpawn.App\bin\Release\net10.0-windows\ControlSpawn.exe'
 # 1.0.3 renamed the exes; the old names catch a copy left running from an older build.
 $processNames = 'ControlSpawn', 'ControlSpawn.Service', 'ControlSpawn.App', 'ControlSpawn.Service'
-$openrgb = 'C:\Users\Hakim\AppData\Local\Temp\orgb\OpenRGB.exe'
+$openrgb = "$env:USERPROFILE\AppData\Local\Temp\orgb\OpenRGB.exe"
 Get-Process $processNames -ErrorAction SilentlyContinue | Stop-Process -Force
 # Always run the latest code: build the service and app first.
 Write-Host 'Building the latest Control Spawn...' -ForegroundColor Cyan

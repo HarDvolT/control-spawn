@@ -12,7 +12,7 @@ public sealed class OpenRgbLocationTests
 {
     private static readonly string Root = OperatingSystem.IsWindows() ? @"C:\Program Files" : "/opt/programs";
     private static string In(params string[] parts) => Path.Combine([Root, .. parts]);
-    private static string Outside => OperatingSystem.IsWindows() ? @"C:\Users\Hakim\AppData\Local\Temp\orgb\OpenRGB.exe" : "/home/hakim/orgb/OpenRGB.exe";
+    private static string Outside => OperatingSystem.IsWindows() ? @"C:\Users\owner\AppData\Local\Temp\orgb\OpenRGB.exe" : "/home/owner/orgb/OpenRGB.exe";
 
     [Fact]
     public void OnlyPathsInsideAdminOnlyFoldersAreAllowed()

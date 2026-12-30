@@ -358,7 +358,7 @@ public class DeviceTests
         var resp = D.Map(
             ("dhcp_list_info", new List<object?>
             {
-                D.Map(("hostname", "Galaxy-S21"), ("ip", "192.0.2.10"), ("mac", "02:00:00:00:00:01"), ("interface", "wlan")),
+                D.Map(("hostname", "Phone"), ("ip", "192.0.2.10"), ("mac", "02:00:00:00:00:01"), ("interface", "wlan")),
                 D.Map(("hostname", "*"), ("ip", "192.0.2.11"), ("mac", "a4-4c-c8-00-00-02"), ("interface", "eth")),
                 D.Map(("hostname", "bad")),
             }),
@@ -370,7 +370,7 @@ public class DeviceTests
         Assert.Equal(2, Devices.MergeRouterList(tracker, resp, now: 50));
 
         var phone = store["02:00:00:00:00:01"];
-        Assert.Equal("Galaxy-S21", phone.Name);
+        Assert.Equal("Phone", phone.Name);
         Assert.Equal("Wi-Fi 5 GHz (-54 dBm)", phone.Link);
 
         var pc = store["A4:4C:C8:00:00:02"];
