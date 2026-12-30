@@ -1,0 +1,213 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look } from "tokens.slint";
+import { Label, Glass } from "parts.slint";
+
+// Words only. Nothing on this page can be changed, so nothing on it looks like a control.
+export struct TempRow { name: string, value: string, note: string, hot: bool }
+export struct FanRow {
+    name: string, value: string, words: string, trouble: bool, unknown: bool, setting: string, power: string,
+    curve: string, note: string, low: string, high: string, summary: string, now: string, now-x: float, spoken: string,
+}
+
+component TempTile inherits Rectangle {
+    in property <TempRow> temp;
+    border-radius: 18px;
+    background: #FFFFFF0D;
+    accessible-role: text;
+    accessible-label: root.temp.name + ", " + (root.temp.value == "–" ? "" : root.temp.value + " ") + root.temp.note;
+    min-height: body.preferred-height;
+    body := VerticalLayout {
+        padding: 14px;
+        alignment: start;
+        spacing: 2px;
+        Label { text: root.temp.name; font-size: 14px; color: Look.muted; }
+        Label { text: root.temp.value; font-size: 32px; letter-spacing: -1px; color: root.temp.hot ? Look.bad : Look.text; }
+        if root.temp.note != "": Label { text: root.temp.note; font-size: 14px; color: root.temp.hot ? Look.bad : Look.muted; }
+    }
+}
+
+component FanTile inherits Rectangle {
+    in property <FanRow> fan;
+    border-radius: 18px;
+    background: #FFFFFF0D;
+    accessible-role: text;
+    accessible-label: root.fan.spoken;
+    min-height: body.preferred-height;
+    body := VerticalLayout {
+        padding: 18px;
+        alignment: start;
+        spacing: 6px;
+        Label { text: root.fan.name; font-size: 17px; font-weight: 500; }
+        HorizontalLayout {
+            spacing: 14px;
+            Label {
+                text: root.fan.value;
+                font-size: 32px;
+                letter-spacing: -1px;
+                color: root.fan.trouble ? Look.bad : root.fan.unknown ? Look.muted : Look.text;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+                // The speed is never cut: the words beside it give way.
+                overflow: clip;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Label { text: root.fan.words; font-size: 14px; color: root.fan.trouble ? Look.bad : Look.soft; }
+                if root.fan.power != "": Label { text: root.fan.power; font-size: 14px; color: Look.muted; }
+            }
+        }
+        Label { text: root.fan.setting; font-size: 14px; color: Look.soft; }
+        if root.fan.note != "": Label { text: root.fan.note; font-size: 14px; color: Look.muted; }
+        // A bare line: dots on it would ask to be dragged.
+        if root.fan.curve != "": VerticalLayout {
+            spacing: 2px;
+            Rectangle {
+                height: 72px;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
+                // Path draws half its stroke in from each edge, so it is that much larger: the line then meets the axis.
+                Path {
+                    x: -1px;
+                    y: -1px;
+                    width: parent.width + 2px;
+                    height: parent.height + 2px;
+                    viewbox-width: 320;
+                    viewbox-height: 72;
+                    fit: fill;
+                    commands: root.fan.curve;
+                    stroke: Look.soft;
+                    stroke-width: 2px;
+                }
+                if root.fan.now-x >= 0: Rectangle {
+                    x: root.fan.now-x * parent.width - 0.5px;
+                    width: 1px;
+                    background: #FFFFFF80;
+                }
+            }
+            Rectangle {
+                height: 20px;
+                Label { x: 0; text: root.fan.low; font-size: 14px; color: Look.muted; }
+                Label { x: (parent.width - self.width) / 2; text: root.fan.now; font-size: 14px; color: Look.muted; }
+                Label { x: parent.width - self.width; text: root.fan.high; font-size: 14px; color: Look.muted; }
+            }
+            Label { text: root.fan.summary; font-size: 14px; color: Look.muted; }
+        }
+    }
+}
+
+export component CoolingPage inherits Rectangle {
+    in property <bool> low;
+    in property <[TempRow]> temps;
+    in property <[FanRow]> fans;
+    in property <string> mode;
+    in property <string> safety-title;
+    in property <string> safety-words;
+    in property <int> safety-mood; // 0 good, 1 unknown, 2 bad
+
+    // Up is positive, as the view moves the other way.
+    function roll(step: length) {
+        scroll.content-y = max(min(0px, scroll.visible-height - scroll.content-height), min(0px, scroll.content-y + step));
+    }
+
+    // Nothing behind the words should shine through them.
+    Rectangle { background: #0C0E1680; }
+    Glass {
+        x: (root.width - self.width) / 2;
+        y: root.low ? 84px : 104px;
+        width: min(1040px, root.width - 64px);
+        height: root.height - self.y - 28px;
+        VerticalLayout {
+            padding: root.low ? 20px : 28px;
+            spacing: root.low ? 12px : 20px;
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Label { text: "Cooling"; font-size: 24px; font-weight: 500; }
+                    Label { text: "Fans are set in today's app, on its Fans page. This page only shows."; color: Look.soft; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 26px;
+                        height: 26px;
+                        source: @image-url("icons/shield.svg");
+                        colorize: root.safety-mood == 0 ? Look.ok : root.safety-mood == 1 ? Look.muted : Look.bad;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Label { text: root.safety-title; font-weight: 500; }
+                    Label { text: root.safety-words; font-size: 14px; color: Look.muted; }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 0px;
+                // Under the list, so the mouse reaches the list first.
+                focus := FocusScope {
+                    key-pressed(event) => {
+                        if (event.text == Key.UpArrow) { root.roll(48px); return accept; }
+                        if (event.text == Key.DownArrow) { root.roll(-48px); return accept; }
+                        if (event.text == Key.PageUp) { root.roll(scroll.visible-height); return accept; }
+                        if (event.text == Key.PageDown) { root.roll(-scroll.visible-height); return accept; }
+                        if (event.text == Key.Home) { root.roll(100000px); return accept; }
+                        if (event.text == Key.End) { root.roll(-100000px); return accept; }
+                        reject
+                    }
+                }
+                // Wider than the header by the bar's own place, which lies in the panel's padding.
+                scroll := ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width + 18px;
+                    height: 100%;
+                    content-width: self.visible-width;
+                    content-height: list.preferred-height;
+                    list := VerticalLayout {
+                        // Without a place of its own Slint centres it, and a long list then starts above the top.
+                        x: 0px;
+                        y: 0px;
+                        width: scroll.visible-width - 18px;
+                        height: self.preferred-height;
+                        alignment: start;
+                        spacing: 8px;
+                        Label { text: "Temperatures"; font-size: 17px; font-weight: 500; }
+                        for row in ceil(root.temps.length / 4): HorizontalLayout {
+                            spacing: 8px;
+                            // Cards of a row are as tall as its tallest one.
+                            for i in 4: VerticalLayout {
+                                width: (list.width - 24px) / 4;
+                                if row * 4 + i < root.temps.length: TempTile { temp: root.temps[row * 4 + i]; }
+                            }
+                        }
+                        Rectangle { height: 8px; }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Label { text: "Fans"; font-size: 17px; font-weight: 500; horizontal-stretch: 1; }
+                            Label { text: root.mode; color: Look.soft; }
+                        }
+                        if root.fans.length == 0: Label { text: "The service reports no fans."; color: Look.muted; }
+                        for row in ceil(root.fans.length / 2): HorizontalLayout {
+                            spacing: 8px;
+                            for i in 2: VerticalLayout {
+                                width: (list.width - 8px) / 2;
+                                if row * 2 + i < root.fans.length: FanTile { fan: root.fans[row * 2 + i]; }
+                            }
+                        }
+                    }
+                }
+                if focus.has-focus: Rectangle {
+                    x: -4px;
+                    y: -4px;
+                    width: parent.width + 22px;
+                    height: parent.height + 8px;
+                    border-radius: 12px;
+                    border-width: 2px;
+                    border-color: #fff;
+                }
+            }
+        }
+    }
+}

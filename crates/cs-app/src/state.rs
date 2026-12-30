@@ -34,6 +34,18 @@ pub struct System {
     pub gpu_load: Option<f64>,
     pub net_down_mbps: Option<f64>,
     pub net_up_mbps: Option<f64>,
+    pub gpu_hotspot: Option<f64>,
+    pub gpu_memory_junction: Option<f64>,
+    pub board_temp: Option<f64>,
+    pub dimm_temps: Option<Vec<Option<f64>>>,
+    pub disks: Option<Vec<Disk>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Disk {
+    pub name: String,
+    pub temp_c: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -44,6 +56,31 @@ pub struct Fan {
     pub rpm: Option<f64>,
     pub is_pump: bool,
     pub stalled: bool,
+    /// The duty on the chip now, 0 to 100.
+    pub percent: Option<f64>,
+    pub controllable: Option<bool>,
+    /// The mode's name, `BIOS` or `Fixed 100%`.
+    pub curve: Option<String>,
+    pub configuration: Option<FanSetup>,
+    /// The temperature the curve is reading, averaged.
+    pub following: Option<f64>,
+    /// Set while the fan is being measured, like `60%`.
+    pub measuring: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FanSetup {
+    pub points: Vec<Point>,
+    pub source: Option<String>,
+    pub minimum: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Point {
+    pub temperature: Option<f64>,
+    pub percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
