@@ -301,43 +301,33 @@ Our public key is inside core. The private key never goes to the repo or to pull
 
 ## 4. Plugin SDK
 
-A complete lamp plugin. `cs-plugin-sdk` handles the pipe, pings, errors and shutdown:
+A complete lamp plugin. `cs-plugin-sdk` handles the pipe, pings, limits, errors and shutdown:
 
 ```rust
 use cs_plugin_sdk::prelude::*;
 
-#[derive(Default)]
-struct Yeelight { bulbs: HashMap<String, SocketAddr> }
+struct Demo;
 
-impl Plugin for Yeelight {
-    const CAPABILITIES: &'static [Capability] = &[Capability::Light];
+impl Plugin for Demo {
+    const CAPABILITIES: &'static [CapabilityKind] = &[CapabilityKind::Light];
 
     async fn discover(&mut self, host: &Host) -> Result<()> {
-        for bulb in lan::ssdp("239.255.255.250:1982", "wifi_bulb", Duration::from_secs(2)).await? {
-            let Ok(address) = bulb.text("location").trim_start_matches("yeelight://").parse() else { continue };
-            let state = LightState {
-                on: Some(bulb.text("power") == "on"),
-                brightness: bulb.number("bright").map(|b| b as u8),
-                ..Default::default()
-            };
-            self.bulbs.insert(bulb.text("id").into(), address);
-            host.add(Device::light(bulb.text("id"), "Yeelight", bulb.text("model"), state)).await?;
-        }
+        host.add(Device::light("demo", "Demo lamp")).await?;
+        host.online("demo").await;
         Ok(())
     }
 
-    async fn light(&mut self, id: &str, set: LightSet) -> Result<()> {
-        let mut bulb = lan::JsonLines::connect(*self.bulbs.get(id).ok_or(Error::Offline)?).await?;
-        if let Some(on) = set.on { bulb.call("set_power", json!([if on { "on" } else { "off" }, "smooth", 300])).await?; }
-        if let Some(percent) = set.brightness { bulb.call("set_bright", json!([percent, "smooth", 300])).await?; }
-        if let Some(color) = set.color { bulb.call("set_rgb", json!([color.0, "smooth", 300])).await?; }
-        if let Some(kelvin) = set.kelvin { bulb.call("set_ct_abx", json!([kelvin, "smooth", 300])).await?; }
-        Ok(()) // the SDK now sends state.update with what was set
+    async fn light(&mut self, host: &Host, device: &str, set: LightSet) -> Result<()> {
+        // Tell the real lamp here. Then say what it shows.
+        host.shows(device, set.get()).await;
+        Ok(())
     }
 }
 
-fn main() -> ExitCode { run(Yeelight::default()) }
+fn main() -> std::process::ExitCode { cs_plugin_sdk::run(Demo) }
 ```
+
+The real one is in `plugins/yeelight`. Two things changed from the first sketch. A lamp needs a lasting connection, so each one has its own task, and `light` only hands it the work. And the kit no longer reports by itself what was set: only the lamp knows if it did it.
 
 ```json
 {
@@ -345,7 +335,7 @@ fn main() -> ExitCode { run(Yeelight::default()) }
   "sdk": "^0.1", "platforms": ["windows-x64"],
   "provides": { "capabilities": ["light@1"] },
   "permissions": { "network.lan": true },
-  "backend": { "run": "backend/yeelight.exe" }
+  "backend": { "run": "yeelight.exe" }
 }
 ```
 

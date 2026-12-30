@@ -1,6 +1,6 @@
 [package]
 name = "cs-plugin-host"
-description = "When a plugin starts, restarts and gets switched off. Starting real processes comes in stage 1."
+description = "Runs plugins: the conversation with one, its limits, and when it starts, restarts and gets switched off."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,20 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Starts a plugin without its sandbox. For tests and `cs plugin test`. The core must never switch it on.
+unboxed = ["tokio/net", "tokio/process"]
+
 [dependencies]
 cs-ipc.workspace = true
+cs-model.workspace = true
 cs-plugin-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"] }
 
 [dev-dependencies]
+cs-plugin-sdk.workspace = true
+tokio = { workspace = true, features = ["rt", "test-util"] }
 proptest.workspace = true

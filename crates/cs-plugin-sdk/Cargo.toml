@@ -1,0 +1,24 @@
+[package]
+name = "cs-plugin-sdk"
+description = "Write a plugin for Control Spawn: the pipe, the pings, the limits and the shutdown are done for you."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-ipc.workspace = true
+cs-model.workspace = true
+cs-plugin-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

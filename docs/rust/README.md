@@ -1,6 +1,6 @@
 # Control Spawn 2: the Rust plan
 
-Status: plan, 2026-12-30. The first ground work is written: `cs-model`, `cs-ipc`, `cs-plugin-protocol` and the decisions of `cs-plugin-host`, with tests. None of it runs on a PC yet, and nothing in it touches fans. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
+Status: plan, 2026-12-30. The ground work is written: the shared types and messages, the part that runs plugins (`cs-plugin-host`), the kit for plugin authors (`cs-plugin-sdk`) and the Yeelight plugin. They work together in tests, against a pretend lamp. The sandbox and the service around them aren't written, no real lamp was tried, and nothing in it touches fans. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
 
 **Fan safety comes first.** Fan control is verified on one board only, the ASUS ROG STRIX B850-F GAMING WIFI, and only in C#. In Rust it counts as unverified until the live tests pass on that PC.
 
