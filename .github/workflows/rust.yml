@@ -52,3 +52,34 @@ jobs:
       - run: rustup toolchain install
       - run: cargo install cargo-deny --version 0.22.3 --locked
       - run: cargo deny --locked check advisories bans licenses sources
+  window:
+    # The only place where the new window meets today's service, which only runs on Windows.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: rustup toolchain install
+      - run: dotnet build src/ControlSpawn.Service -c Debug
+      - run: cargo build --release --locked -p cs-app
+      - name: show the pretend PC of today's service in the new window
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/controlspawn.exe out/ControlSpawn-Preview.exe
+          $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
+          try {
+            # A program without a console: only a pipe makes PowerShell wait for it and see what it says.
+            foreach ($arguments in @("--check"), @("--picture", "out/live.png"), @("--pretend", "--picture", "out/pretend.png")) {
+              & out/ControlSpawn-Preview.exe @arguments 2>&1 | Out-Host
+              if ($LASTEXITCODE -ne 0) { throw "$arguments ended with $LASTEXITCODE" }
+            }
+            foreach ($picture in "live", "pretend") { if (!(Test-Path "out/$picture.png")) { throw "no $picture picture" } }
+          } finally { Stop-Process $service; Get-Content service.log -Tail 20 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: out

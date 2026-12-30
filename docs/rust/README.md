@@ -1,6 +1,6 @@
 # Control Spawn 2: the Rust plan
 
-Status: plan, 2026-12-30. The ground work is written: the shared types and messages, the part that runs plugins (`cs-plugin-host`), the kit for plugin authors (`cs-plugin-sdk`) and the Yeelight plugin. They work together in tests, against a pretend lamp. The sandbox is written too (`cs-win`), but the compiler has only checked it: it never ran on Windows. The service around them isn't written, no real lamp was tried, and nothing in it touches fans. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
+Status: plan, 2026-12-30. The ground work is written: the shared types and messages, the part that runs plugins (`cs-plugin-host`), the kit for plugin authors (`cs-plugin-sdk`) and the Yeelight plugin. They work together in tests, against a pretend lamp. The sandbox (`cs-win`) passes its tests on GitHub's Windows machine, with a test program inside it. The new window (`cs-app`) has its Home page, which shows what today's service knows and changes nothing. The service around the plugins isn't written, no real lamp was tried, and nothing in it touches fans. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
 
 **Fan safety comes first.** Fan control is verified on one board only, the ASUS ROG STRIX B850-F GAMING WIFI, and only in C#. In Rust it counts as unverified until the live tests pass on that PC.
 
@@ -40,7 +40,7 @@ Status: plan, 2026-12-30. The ground work is written: the shared types and messa
 19. Buttons and keys are changed on the device. No key hooks in 2.0.
 20. Proposed: the reviewed list of plugins from others opens with 2.0, if its checklist is done.
 21. **The PC's lights go through plugins.** Effects, colours and scenes stay in the app. OpenRGB is the first lighting plugin and is optional. Later our own Rust plugin drives the devices it knows, starting with the owner's board, and OpenRGB keeps the rest. One plugin drives a device at a time. Agreed with the owner on 2026-12-30.
-22. **One last small C# release, 1.0.8**: fan safety and the secrets folder, nothing else. Everything else the two reviews found is solved in Rust, and writing Rust doesn't wait for it. Agreed with the owner on 2026-12-30.
+22. **One last small C# release, 1.0.8**: fan safety and the secrets folder, nothing else. Everything else the two reviews found is solved in Rust, and writing Rust doesn't wait for it. Agreed with the owner on 2026-12-30. Later that day the owner parked the release: all work goes into Rust. Its code is in `main`.
 23. We drive only the fan headers the user confirmed. The BIOS keeps the rest, on the verified board too.
 24. Core lets a plugin send OpenRGB lighting messages only, never its other commands.
 
