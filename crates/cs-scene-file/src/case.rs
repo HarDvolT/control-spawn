@@ -2,9 +2,10 @@
 //!
 //! The zip's list is checked by our own code first, and only then does the `zip` crate unpack. Two readers of one zip
 //! can disagree about what is in it, so we open only the plain kind: one disk, no zip64, no comment, nothing before or
-//! between the list and its end, and the same names in the list and before the data.
+//! between the list and its end, the same story in the list and before the data, and no bytes used by two files.
 
 use std::io::{self, Cursor, Read};
+use std::ops::Range;
 
 use zip::ZipArchive;
 
@@ -109,17 +110,28 @@ fn list(bytes: &[u8]) -> Result<Vec<Item>, Error> {
         return Err(CUT);
     }
     let mut items = Vec::new();
+    let mut used = Vec::new();
     let mut at = start;
     for _ in 0..count {
-        let (item, next) = one(bytes, at, start)?;
+        let (item, bytes_used, next) = one(bytes, at, start)?;
         items.push(item);
+        used.push(bytes_used);
         at = next;
     }
-    if at == end { Ok(items) } else { Err(CUT) }
+    if at != end {
+        return Err(CUT);
+    }
+    // Files inside one another would have the same bytes unpacked again and again.
+    used.sort_unstable_by_key(|range| range.start);
+    if used.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return Err(Error::Damaged("two of its files share the same bytes"));
+    }
+    Ok(items)
 }
 
-/// One line of the list, and where the next starts. `data_end` is where the list starts: all data lies before it.
-fn one(bytes: &[u8], at: usize, data_end: usize) -> Result<(Item, usize), Error> {
+/// One line of the list, the bytes its file takes up, and where the next line starts. `data_end` is where the list starts:
+/// all data lies before it.
+fn one(bytes: &[u8], at: usize, data_end: usize) -> Result<(Item, Range<usize>, usize), Error> {
     let head = part(bytes, at, CENTRAL)?;
     if !head.starts_with(b"PK\x01\x02") {
         return Err(CUT);
@@ -156,10 +168,22 @@ fn one(bytes: &[u8], at: usize, data_end: usize) -> Result<(Item, usize), Error>
     if part(bytes, header + LOCAL, name_len)? != raw {
         return Err(CUT);
     }
-    let data = header + LOCAL + name_len + usize::from(u16_at(local, 28)?);
-    if data.checked_add(size_at(head, 20)?).is_none_or(|end| end > data_end) {
+    // A reader that goes through the zip from the front must find the same file as we do.
+    let flags = u16_at(local, 6)?;
+    if flags & 0x2041 != 0 || u16_at(local, 8)? != method {
         return Err(CUT);
     }
+    // Checksum and both sizes. With bit 3 they follow the data, and zero may stand here.
+    for (here, listed) in [(14, 16), (18, 20), (22, 24)] {
+        let here = u32_at(local, here)?;
+        if here != u32_at(head, listed)? && (flags & 8 == 0 || here != 0) {
+            return Err(CUT);
+        }
+    }
+    let local_extra_len = usize::from(u16_at(local, 28)?);
+    extras(part(bytes, header + LOCAL + name_len, local_extra_len)?)?;
+    let data = header + LOCAL + name_len + local_extra_len;
+    let stop = data.checked_add(size_at(head, 20)?).filter(|&stop| stop <= data_end).ok_or(CUT)?;
 
     let (path, folder) = match name.strip_suffix('/') {
         Some(path) => (path, true),
@@ -170,7 +194,7 @@ fn one(bytes: &[u8], at: usize, data_end: usize) -> Result<(Item, usize), Error>
         return Err(CUT);
     }
     let entry = Entry { path: path.to_owned(), kind, size: u64::from(size) };
-    Ok((Item { entry, name: name.to_owned(), header: header as u64 }, next))
+    Ok((Item { entry, name: name.to_owned(), header: header as u64 }, header..stop, next))
 }
 
 /// The upper half holds a Unix file type, where links are marked. The lower half holds the DOS marks.
@@ -276,6 +300,40 @@ mod tests {
         assert!(matches!(with(|f| f.crc ^= 1), Err(Error::Read(_))));
         assert!(with(|f| f.size = Some(f.data.len() as u32 + 1)).is_err());
         assert!(with(|f| f.size = Some(f.data.len() as u32 - 1)).is_err());
+    }
+
+    #[test]
+    fn another_story_before_the_data_is_refused() {
+        // The first file's header starts the zip: flags at 6, method at 8, checksum at 14, sizes at 18 and 22.
+        for at in [6, 8, 14, 18, 22] {
+            let mut bytes = good_zip();
+            bytes[at] ^= if at == 8 { 8 } else { 1 };
+            assert!(matches!(open_case(&bytes), Err(Error::Damaged(_))), "{at}");
+        }
+        for id in [0x0001u16, 0x7075, 0x756E] {
+            let result = with(|f| f.local_extra = [&id.to_le_bytes()[..], &[0, 0]].concat());
+            assert!(matches!(result, Err(Error::Unsupported(_))), "{id:x}");
+        }
+        // A zip written as a stream has zeros there and says so with bit 3.
+        let mut bytes = good_zip();
+        bytes[6] |= 8;
+        bytes[14..26].fill(0);
+        assert!(open_case(&bytes).is_ok());
+    }
+
+    #[test]
+    fn files_that_share_bytes_are_refused() {
+        let inner = Zipped::file("b.png", &png(1, 1));
+        let record = 30 + inner.name.len() + inner.data.len();
+        let outer = Zipped::file("a.png", &zip_of(std::slice::from_ref(&inner))[..record]);
+        let mut files = vec![outer];
+        files.extend(crate::testing::drawn().zipped());
+        files.push(inner);
+        let mut bytes = zip_of(&files);
+        // Point the last line of the list at the copy inside the first file, after its 30 bytes and 5 letters.
+        let line = bytes.len() - END - CENTRAL - "b.png".len();
+        bytes[line + 42..line + 46].copy_from_slice(&35u32.to_le_bytes());
+        assert_eq!(open_case(&bytes).map(drop), Err(Error::Damaged("two of its files share the same bytes")));
     }
 
     #[test]

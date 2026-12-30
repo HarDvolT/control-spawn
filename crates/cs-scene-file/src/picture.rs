@@ -32,26 +32,34 @@ pub struct Picture {
 }
 
 impl Picture {
-    pub(crate) fn check(path: &str, bytes: Vec<u8>) -> Result<Picture, Error> {
+    /// An `led_map` has a light's number in each pixel, so every decoder must get the very same values out of it.
+    pub(crate) fn check(path: &str, bytes: Vec<u8>, led_map: bool) -> Result<Picture, Error> {
         let wrong = |why| Error::Picture { name: shown(path), why };
         let format = Format::of_name(path).ok_or_else(|| Error::OtherFile(shown(path)))?;
         let found = match format {
             Format::Png => png(&bytes),
-            Format::Jpeg => jpeg(&bytes),
+            Format::Jpeg => jpeg(&bytes).map(|size| (size, false)),
         };
-        let (width, height) = found.ok_or_else(|| wrong("it is damaged, or not what its name says"))?;
+        let ((width, height), exact) = found.ok_or_else(|| wrong("it is damaged, or not what its name says"))?;
         if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
             return Err(wrong("a side is empty or longer than 4096"));
+        }
+        if led_map && !exact {
+            return Err(wrong(
+                "an LED map must be an 8-bit grey or RGB PNG without transparency, animation or colour correction",
+            ));
         }
         Ok(Picture { format, width, height, bytes })
     }
 }
 
-/// Every chunk must be whole, with one header first and the end mark last.
-fn png(bytes: &[u8]) -> Option<(u32, u32)> {
+/// Every chunk must be whole, with one header first and the end mark last. Also says whether the pixel values are safe
+/// from a decoder: it may scale other bit depths, look up a palette, multiply by the transparency or correct colours.
+fn png(bytes: &[u8]) -> Option<((u32, u32), bool)> {
     let mut rest = bytes.strip_prefix(PNG)?;
     let mut size = None;
     let mut data = false;
+    let mut exact = false;
     loop {
         let (length, after) = rest.split_first_chunk::<4>()?;
         let (kind, after) = after.split_first_chunk::<4>()?;
@@ -62,12 +70,15 @@ fn png(bytes: &[u8]) -> Option<(u32, u32)> {
         match (kind, size) {
             (b"IHDR", None) if length == 13 => {
                 let (width, body) = body.split_first_chunk::<4>()?;
-                let (height, _) = body.split_first_chunk::<4>()?;
+                let (height, body) = body.split_first_chunk::<4>()?;
+                // Bit depth, then colour type: 0 is grey, 2 is RGB.
+                exact = matches!(body, [8, 0 | 2, ..]);
                 size = Some((u32::from_be_bytes(*width), u32::from_be_bytes(*height)));
             }
             (b"IHDR", _) | (_, None) => return None,
             (b"IDAT", _) => data = true,
-            (b"IEND", _) => return size.filter(|_| data && rest.is_empty()),
+            (b"IEND", _) => return size.filter(|_| data && rest.is_empty()).map(|size| (size, exact)),
+            (b"tRNS" | b"acTL" | b"gAMA" | b"cHRM" | b"iCCP" | b"cICP", _) => exact = false,
             _ => {}
         }
     }
@@ -114,7 +125,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn check(path: &str, bytes: &[u8]) -> Result<(u32, u32), Error> {
-        Picture::check(path, bytes.to_vec()).map(|p| (p.width, p.height))
+        Picture::check(path, bytes.to_vec(), false).map(|p| (p.width, p.height))
     }
 
     #[test]
