@@ -55,7 +55,7 @@ fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
             if plugin.id.as_str() == "com.controlspawn.openrgb" && devices.iter().all(|d| d.reason.is_none()) =>
         {
             let found = if n == 1 { "One device".to_owned() } else { format!("{n} devices") };
-            format!("Running. {found} with lights. Today's app still sets their colours.")
+            format!("Running. {found} with lights.")
         }
         // What went wrong with something that was just typed in.
         (PluginState::Running, 1) if !plugin.setup.is_empty() && plugin.why.is_some() => why("Running. One device."),

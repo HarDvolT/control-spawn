@@ -1076,6 +1076,7 @@ name = "cs-core"
 version = "0.0.0"
 dependencies = [
  "cs-ipc",
+ "cs-lighting",
  "cs-model",
  "cs-plugin-host",
  "cs-plugin-protocol",

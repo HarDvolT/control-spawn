@@ -155,6 +155,23 @@ fn a_secret_comes_back_and_never_reaches_the_log() {
 }
 
 #[test]
+fn only_so_many_secrets_are_remembered() {
+    let mut talk = Talk::running();
+    let set = |id: u64, value: &str| json!({"id":id,"method":"secret.set","params":{"name":"token","value":value}});
+    talk.says(set(3, &"x".repeat(limits::LONGEST_SECRET + 1)), s(1));
+    assert_eq!(talk.refused(), rpc::code::INVALID_PARAMS);
+    for i in 0..500 {
+        talk.says(set(4, &format!("secret-{i:03}")), s(2 + i));
+        talk.0.answer(4, Ok(json!({})));
+        assert_eq!(talk.sent().len(), 1);
+    }
+    assert_eq!(talk.0.secrets.len(), SECRETS_HIDDEN);
+    talk.events();
+    talk.says(json!({"method":"log","params":{"level":"info","text":"secret-499"}}), s(502));
+    assert_eq!(talk.events(), [Event::Log { level: LogLevel::Info, text: "[hidden]".into() }]);
+}
+
+#[test]
 fn state_is_put_together_from_the_changes() {
     let mut talk = Talk::with_lamp();
     let mut shown = |state: Value| {

@@ -24,6 +24,7 @@ pub struct Hub {
     control: Control,
     plugins: BTreeMap<PluginId, Plugin>,
     devices: BTreeMap<DeviceId, Known>,
+    lights: Option<wire::Lights>,
     changed: bool,
     told: Snapshot,
 }
@@ -93,6 +94,12 @@ impl Hub {
             plugin.setup = setup;
             self.changed = true;
         }
+    }
+
+    /// What the lights of the PC show. The hub only passes it on.
+    pub fn lights(&mut self, lights: wire::Lights) {
+        self.lights = Some(lights);
+        self.changed = true;
     }
 
     /// The user changes a light.
@@ -308,7 +315,7 @@ impl Hub {
             why: plugin.why.clone(),
             setup: plugin.setup.clone(),
         });
-        Snapshot { devices: devices.collect(), plugins: plugins.collect() }
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights: self.lights.clone() }
     }
 }
 

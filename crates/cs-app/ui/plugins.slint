@@ -28,8 +28,8 @@ export component PluginsPage inherits Rectangle {
         // In a low window the list scrolls.
         height: min(page.preferred-height, root.height - self.y - 28px);
         Flickable {
-            viewport-width: self.width;
-            viewport-height: page.preferred-height;
+            content-width: self.width;
+            content-height: page.preferred-height;
             page := VerticalLayout {
                 width: 640px;
                 padding: 32px;
@@ -86,7 +86,7 @@ export component PluginsPage inherits Rectangle {
                 }
                 if root.core && root.plugins.length == 0: Label { text: "No plugins are installed."; color: Look.muted; }
                 Label {
-                    text: "The colours of the PC's lights come next. Until then, today's app sets them.";
+                    text: "Lighting has a switch that lets this app set the colours of the PC's lights.";
                     font-size: 14px;
                     color: Look.muted;
                     wrap: word-wrap;
