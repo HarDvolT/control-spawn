@@ -1,0 +1,20 @@
+[package]
+name = "cs-device-protocols"
+description = "What lamps and other gadgets say, as bytes. No network and no clock: the plugins do that part."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-model.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
