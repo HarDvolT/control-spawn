@@ -2,11 +2,11 @@ import "../assets/Geist.ttf";
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
-import { LightingPage, EffectRow, LookRow } from "lighting.slint";
+import { LightingPage, EffectRow, FoundRow, LookRow } from "lighting.slint";
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 
-export { Stage, EffectRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow }
+export { Stage, EffectRow, FoundRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool }
 export enum Link { connecting, live, pretend, gone }
@@ -54,6 +54,7 @@ export component MainWindow inherits Window {
     }
     in property <[EffectRow]> effects;
     in property <LookRow> look;
+    in property <[FoundRow]> found;
     in-out property <int> part: -1;
     callback pick-part(int);
     callback change-effect(int);
@@ -120,6 +121,7 @@ export component MainWindow inherits Window {
         low: root.low;
         effects: root.effects;
         look: root.look;
+        found: root.found;
         part: root.part;
         pick(i) => { root.pick-part(i); }
         effect(i) => { root.change-effect(i); }

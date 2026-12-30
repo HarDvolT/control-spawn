@@ -1,0 +1,294 @@
+//! Reads which lights OpenRGB knows, and keeps the list right. It never changes a light: the app wouldn't let such a
+//! message through yet, because today's app still colours them.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cs_plugin_sdk::prelude::{self as sdk, CapabilityKind, Device, HealthState, Host, LogLevel, PartKind, Plugin};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::{Client, Controller, Error, Event};
+
+/// OpenRGB doesn't wait for us, so somebody has to look whether it said that its list changed.
+const LISTENS_EVERY: Duration = Duration::from_secs(2);
+/// As long as today's app waits. OpenRGB needs a while to start.
+const CALLS_AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// It can say many times in a row that its list changed.
+const LIST_SETTLES: Duration = Duration::from_secs(1);
+
+pub struct OpenRgb {
+    calls_again_after: Duration,
+    now: Arc<Notify>,
+    watch: Option<JoinHandle<()>>,
+}
+
+impl Default for OpenRgb {
+    fn default() -> Self {
+        Self::calling_again_after(CALLS_AGAIN_AFTER)
+    }
+}
+
+impl OpenRgb {
+    /// How long to wait for an OpenRGB that isn't there. For tests.
+    pub fn calling_again_after(calls_again_after: Duration) -> Self {
+        Self { calls_again_after, now: Arc::default(), watch: None }
+    }
+}
+
+impl Plugin for OpenRgb {
+    const CAPABILITIES: &'static [CapabilityKind] = &[CapabilityKind::Zones];
+
+    async fn discover(&mut self, host: &Host) -> sdk::Result<()> {
+        self.now.notify_one();
+        if self.watch.as_ref().is_none_or(JoinHandle::is_finished) {
+            self.watch = Some(tokio::spawn(watch(host.clone(), self.now.clone(), self.calls_again_after)));
+        }
+        Ok(())
+    }
+
+    async fn stop(&mut self) {
+        if let Some(watch) = self.watch.take() {
+            watch.abort();
+        }
+    }
+}
+
+async fn watch(host: Host, now: Arc<Notify>, calls_again_after: Duration) {
+    let mut lights = Lights { host: &host, known: BTreeSet::new() };
+    let mut oldest = false;
+    let mut said = String::new();
+    loop {
+        let Err(why) = follow(&host, &now, &mut lights, oldest).await;
+        // The oldest OpenRGB doesn't answer a greeting, so that one is left out the next time.
+        oldest = !oldest && why == Trouble::Protocol(Error::NoGreeting);
+        if oldest {
+            continue;
+        }
+        let words = match why {
+            Trouble::Away => "OpenRGB isn't running on this PC.".to_owned(),
+            Trouble::Protocol(error) => format!("OpenRGB can't be read: {error}."),
+            Trouble::App(error) => error,
+        };
+        lights.away(&words).await;
+        if words != said {
+            host.log(LogLevel::Warning, words.clone()).await;
+            said = words;
+        }
+        // Too long is the normal case.
+        let _ = timeout(calls_again_after, now.notified()).await;
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Trouble {
+    Away,
+    Protocol(Error),
+    App(String),
+}
+
+impl From<Error> for Trouble {
+    fn from(error: Error) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+impl From<sdk::Error> for Trouble {
+    fn from(error: sdk::Error) -> Self {
+        match error {
+            sdk::Error::Offline => Self::Away,
+            other => Self::App(other.to_string()),
+        }
+    }
+}
+
+/// One connection, from the greeting until it breaks.
+async fn follow(host: &Host, now: &Notify, lights: &mut Lights<'_>, oldest: bool) -> Result<Never, Trouble> {
+    let (mut client, mut send) = if oldest { Client::connect_oldest() } else { Client::connect() };
+    let mut fresh = true;
+    let mut answer_by = Instant::now();
+    loop {
+        if !send.is_empty() {
+            answer_by = Instant::now() + client.reply_timeout().unwrap_or_default();
+        }
+        let waits = client.reply_timeout().is_some();
+        if !waits && send.is_empty() {
+            // Somebody pressed Find devices: ask again, also when OpenRGB says nothing new.
+            if timeout(LISTENS_EVERY, now.notified()).await.is_ok() {
+                send = client.refresh()?;
+                continue;
+            }
+        }
+        let wait = if waits { answer_by.saturating_duration_since(Instant::now()) } else { Duration::ZERO };
+        let bytes = host.ask_service(&std::mem::take(&mut send), std::mem::take(&mut fresh), wait).await?;
+        if bytes.is_empty() {
+            if waits && Instant::now() >= answer_by {
+                send = client.no_answer()?;
+            }
+            continue;
+        }
+        let received = client.receive(&bytes)?;
+        send = received.send;
+        // Only the last one counts: a list that changed again isn't worth showing.
+        match received.events.last() {
+            Some(Event::Devices) => lights.are(client.devices()).await?,
+            Some(Event::ListChanged) => {
+                sleep(LIST_SETTLES).await;
+                send = client.refresh()?;
+            }
+            None => {}
+        }
+    }
+}
+
+enum Never {}
+
+struct Lights<'a> {
+    host: &'a Host,
+    /// Every device the app was told about.
+    known: BTreeSet<String>,
+}
+
+impl Lights<'_> {
+    async fn are(&mut self, devices: &[Controller]) -> sdk::Result<()> {
+        let mut here = BTreeSet::new();
+        for device in devices {
+            let id = name_of(device, &here);
+            let name = Some(one_line(&device.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Unnamed lights".into());
+            let model = one_line(&device.vendor);
+            let new = Device::new(&id, name, OpenRgb::CAPABILITIES);
+            self.host.add(if model.is_empty() { new } else { new.model(model) }).await?;
+            match zones(device) {
+                Some(zones) => {
+                    self.host.zones(&id, &zones).await;
+                    self.host.online(&id).await;
+                }
+                None => {
+                    let why = "This version can't show lights of this size.";
+                    self.host.health(&id, HealthState::Unsupported, Some(why)).await;
+                }
+            }
+            here.insert(id);
+        }
+        for gone in self.known.difference(&here) {
+            self.host.offline(gone, "OpenRGB doesn't find it any more.").await;
+        }
+        if here.is_empty() {
+            self.host.log(LogLevel::Warning, "OpenRGB is running, but it found no lights.").await;
+        }
+        self.known.extend(here);
+        Ok(())
+    }
+
+    async fn away(&self, why: &str) {
+        for device in &self.known {
+            self.host.offline(device, why).await;
+        }
+    }
+}
+
+/// None when the app has no room for it, or there is nothing on it.
+fn zones(device: &Controller) -> Option<sdk::Zones> {
+    let zones = device.zones.iter().zip(1..).map(|(zone, number)| {
+        let name = Some(one_line(&zone.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Zone {number}"));
+        Some(sdk::Zone { name, lights: zone.count.try_into().ok()? })
+    });
+    sdk::Zones::new(part(device.kind), zones.collect::<Option<_>>()?).ok()
+}
+
+/// The first numbers never changed. Later ones moved between versions, so those are only trusted where today's app
+/// trusts them too.
+fn part(kind: i32) -> PartKind {
+    match kind {
+        0 => PartKind::Board,
+        1 => PartKind::Memory,
+        2 => PartKind::GraphicsCard,
+        3 => PartKind::Cooler,
+        4 => PartKind::Strip,
+        5 => PartKind::Keyboard,
+        6 => PartKind::Mouse,
+        7 => PartKind::Mousepad,
+        8 => PartKind::Headset,
+        15 => PartKind::Case,
+        _ => PartKind::Other,
+    }
+}
+
+/// A name that stays the same after a restart, although OpenRGB's own numbers don't. Two sticks of memory differ only
+/// in their place, so that counts as well. It is hashed: a serial number is nobody's business but the device's.
+fn name_of(device: &Controller, taken: &BTreeSet<String>) -> String {
+    // FNV-1a. It only has to be the same every time, on every PC and in every version.
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    for text in [&device.name, &device.vendor, &device.serial, &device.location] {
+        // 0xFF never stands in a text, so "ab" and "c" differ from "a" and "bc".
+        for byte in text.bytes().chain([0xFF]) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
+        }
+    }
+    let id = format!("{hash:016x}");
+    // Twins that OpenRGB itself can't tell apart are counted.
+    let twins = (2..).map(|number| format!("{id}-{number}"));
+    std::iter::once(id.clone()).chain(twins).find(|id| !taken.contains(id)).unwrap_or(id)
+}
+
+fn one_line(text: &str) -> String {
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    text.trim().chars().take(80).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Zone;
+
+    fn device(name: &str, location: &str, lights: &[u32]) -> Controller {
+        let zone = |count: &u32| Zone { name: String::new(), kind: 1, min: 0, max: 120, count: *count, matrix: None };
+        Controller {
+            kind: 1,
+            name: name.into(),
+            vendor: "Nobody".into(),
+            description: String::new(),
+            firmware: String::new(),
+            serial: String::new(),
+            location: location.into(),
+            modes: Vec::new(),
+            active_mode: None,
+            zones: lights.iter().map(zone).collect(),
+            leds: Vec::new(),
+            colors: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn names_stay_and_twins_differ() {
+        let mut taken = BTreeSet::new();
+        let mut name = |name: &str, place: &str| {
+            let id = name_of(&device(name, place, &[]), &taken);
+            taken.insert(id.clone());
+            id
+        };
+        // Written down, because every choice the user makes hangs on it.
+        assert_eq!(name("Pretend memory", "I2C: 1"), "690f4ebc1c6c7bcc");
+        let other = name("Pretend memory", "I2C: 2");
+        assert_ne!(other, "690f4ebc1c6c7bcc");
+        assert_eq!(name("Pretend memory", "I2C: 2"), format!("{other}-2"));
+    }
+
+    #[test]
+    fn a_zone_without_a_name_gets_a_number() {
+        let found = zones(&device("Pretend board", "", &[48, 0])).unwrap();
+        let found: Vec<_> = found.zones().iter().map(|z| (z.name.as_str(), z.lights)).collect();
+        assert_eq!(found, [("Zone 1", 48), ("Zone 2", 0)]);
+        for too_many in [&[2000][..], &[70_000], &[]] {
+            assert!(zones(&device("Pretend strip", "", too_many)).is_none());
+        }
+    }
+
+    #[test]
+    fn a_text_is_one_short_line() {
+        assert_eq!(one_line("  Pretend\nboard\0 "), "Pretend board");
+        assert_eq!(one_line(&"é".repeat(200)).chars().count(), 80);
+    }
+}

@@ -61,6 +61,7 @@ methods! {
         Notify = "notify" request,
         HidList = "hid.list" request,
         HidRequest = "hid.request" request,
+        ServiceRequest = "service.request" request,
     }
 }
 
@@ -234,21 +235,42 @@ pub struct HidAnswer {
     pub message: HexBytes,
 }
 
+/// Whole messages for the program of the manifest's `local.service`, and what it says back. The core checks each message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceRequest {
+    /// Hang up first, and call again.
+    #[serde(default)]
+    pub fresh: bool,
+    /// Empty to only listen.
+    pub message: HexBytes,
+    /// How long to wait for something to arrive, 2 seconds at most.
+    #[serde(default)]
+    pub wait_ms: u16,
+}
+
+/// What has arrived. It can be empty, or end in the middle of a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceAnswer {
+    pub received: HexBytes,
+}
+
 /// Bytes as text, such as `11ff0011`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct HexBytes(pub Vec<u8>);
 
 impl HexBytes {
-    /// More than any settings message has.
-    pub const MOST: usize = 1024;
+    /// As text they still fit well into one line of the pipe.
+    pub const MOST: usize = 16 * 1024;
 }
 
 impl TryFrom<String> for HexBytes {
     type Error = &'static str;
     fn try_from(text: String) -> Result<Self, &'static str> {
         if text.len() > 2 * Self::MOST {
-            return Err("a message has 1024 bytes at most");
+            return Err("that is more than 16384 bytes");
         }
         if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("bytes are written as pairs of hex digits");
@@ -362,7 +384,7 @@ mod tests {
         for bad in ["1", "0x", "+1", "é"] {
             assert!(HexBytes::try_from(bad.to_owned()).is_err(), "{bad}");
         }
-        assert!(HexBytes::try_from("00".repeat(1025)).is_err());
+        assert!(HexBytes::try_from("00".repeat(HexBytes::MOST + 1)).is_err());
     }
 
     #[test]

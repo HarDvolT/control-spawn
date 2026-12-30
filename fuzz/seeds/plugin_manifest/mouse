@@ -1,0 +1,1 @@
+1{"id":"com.example.mouse","name":"Example mouse","version":"0.1.0","publisher":"Example","sdk":"^0.1","platforms":["windows-x64"],"provides":{"capabilities":["battery@1"]},"permissions":{"hid":[{"vendor":"0001","product":"0002","page":"FF00","protocol":"hidpp20"}]},"backend":{"run":"mouse.exe"}}

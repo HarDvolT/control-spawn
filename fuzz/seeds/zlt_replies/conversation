@@ -1,0 +1,5 @@
+{"token":"made-up-token"}
+{"success":true,"sessionId":"made-up-session"}
+{"success":true,"network_type_str":"5G(NSA)","network_operator":"Example Mobile","signal_lvl":"3","RSRP":"-93","RSRQ":"-13.0","SINR":"1.0","currentband":"1+3","PCI":"10","CELL_ID":"0ABCD12","RSRP_5G":"-95","SINR_5G":"6","PCI_5G":"20","currentband_5g":"78","lte_info":"1500,30,-88,-11,5;","plmn":"00101"}
+{"success":true,"dhcp_list_info":[{"hostname":"Example","ip":"192.0.2.10","mac":"02:00:00:00:00:01","interface":"wlan"}],"wlan5g_wifi_info":[{"ip":"192.0.2.10","rssi":"-54"}]}
+{"message":"NO_AUTH"}

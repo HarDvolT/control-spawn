@@ -13,6 +13,7 @@ fn allowed() -> Allowed {
         secrets: ["token".to_owned()].into(),
         notifications: false,
         hid: false,
+        service: false,
     }
 }
 
