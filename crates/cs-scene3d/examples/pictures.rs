@@ -202,6 +202,33 @@ fn main() -> Result<(), Box<dyn Error>> {
         view.set_leds(Role::FansFront, &rainbow(36));
         view.set_leds(Role::Memory, &rainbow(8));
         save(&folder, &format!("{name}-rainbow.png"), &view.render().ok_or("nothing to draw")?)?;
+
+        // The lights may change 60 times a second, so one redraw has about 16 ms. Only a --release build tells the truth.
+        let mut view = View::new(&case, &BTreeMap::new(), [2 * WIDTH, 2 * HEIGHT])?;
+        let (front, memory) = (rainbow(36), rainbow(8));
+        let mut times = Vec::new();
+        for turn in 0..60_u8 {
+            let mut turned = front.clone();
+            turned.rotate_left(usize::from(turn) % front.len());
+            let mut sticks = memory.clone();
+            sticks.rotate_left(usize::from(turn) % memory.len());
+            let colour = Rgb { r: 255, g: turn, b: 26 };
+            let start = std::time::Instant::now();
+            view.set_leds(Role::FansFront, &turned);
+            view.set_leds(Role::Memory, &sticks);
+            for role in [Role::FansBack, Role::Cooler, Role::Gpu] {
+                view.set_colour(role, colour);
+            }
+            let frame = view.render().ok_or("nothing to draw")?;
+            times.push(start.elapsed());
+            std::hint::black_box(frame);
+        }
+        times.sort();
+        println!(
+            "{name}, 2160 x 1560, all lights changed: middle {:?}, slowest {:?}",
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
     }
     Ok(())
 }
