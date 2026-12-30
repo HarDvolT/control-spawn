@@ -1,17 +1,16 @@
 [package]
-name = "controlspawn-openrgb"
+name = "openrgb"
+description = "The lights that OpenRGB knows, for Control Spawn. Finds them, and changes nothing yet."
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.89"
-license = "MPL-2.0"
-description = "Builds and reads OpenRGB's network messages, the base of Control Spawn's OpenRGB plugin. Opens no connection."
-publish = false
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
-
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-unwrap_used = "warn"
+cs-plugin-sdk.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }

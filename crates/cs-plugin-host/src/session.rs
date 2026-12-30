@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
-use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones};
 use cs_plugin_protocol::manifest::Manifest;
 use cs_plugin_protocol::messages::{self as msg, HealthState, LogLevel, ToHost, ToPlugin, params};
 use cs_plugin_protocol::{PROTOCOL_VERSION, code, limits};
@@ -31,6 +31,8 @@ pub struct Allowed {
     pub notifications: bool,
     /// Which devices is for the core to check, because it opens them.
     pub hid: bool,
+    /// Which one is for the core to know, because it does the talking.
+    pub service: bool,
 }
 
 impl From<&Manifest> for Allowed {
@@ -41,6 +43,7 @@ impl From<&Manifest> for Allowed {
             secrets: m.permissions.secrets.clone(),
             notifications: m.permissions.notifications,
             hid: !m.permissions.hid.is_empty(),
+            service: m.permissions.local_service.is_some(),
         }
     }
 }
@@ -84,6 +87,10 @@ pub enum Event {
         device: DeviceId,
         state: Appliance,
     },
+    Zones {
+        device: DeviceId,
+        state: Zones,
+    },
     Happened {
         event: String,
         device: Option<DeviceId>,
@@ -113,6 +120,7 @@ pub enum Ask {
     Notify(msg::Notify),
     HidList,
     HidRequest(msg::HidRequest),
+    Service(msg::ServiceRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -300,7 +308,8 @@ impl Session {
     }
 
     /// The answer to an [`Event::Asks`]. For [`Ask::SecretGet`] it is a [`msg::Secret`], for [`Ask::HidList`]
-    /// [`msg::HidDevices`], for [`Ask::HidRequest`] a [`msg::HidAnswer`], and for the others `{}`.
+    /// [`msg::HidDevices`], for [`Ask::HidRequest`] a [`msg::HidAnswer`], for [`Ask::Service`] a [`msg::ServiceAnswer`], and for the
+    /// others `{}`.
     pub fn answer(&mut self, id: u64, result: Result<Value, RpcError>) {
         let Some(ask) = self.asked.remove(&id) else { return };
         self.in_flight.end();
@@ -395,6 +404,10 @@ impl Session {
             }),
             ToHost::HidList => self.may_use_hid().map(|()| Ask::HidList),
             ToHost::HidRequest => self.may_use_hid().and_then(|()| params::<msg::HidRequest>(value)).map(Ask::HidRequest),
+            ToHost::ServiceRequest if !self.allowed.service => {
+                Err(RpcError::new(code::NOT_ALLOWED, "The manifest doesn't declare that program."))
+            }
+            ToHost::ServiceRequest => params::<msg::ServiceRequest>(value).map(Ask::Service),
             // Not requests, so `find` and the filter above never let them through.
             ToHost::DeviceRemove | ToHost::DeviceHealth | ToHost::StateUpdate | ToHost::EventEmit | ToHost::Log => {
                 Err(RpcError::new(rpc::code::METHOD_NOT_FOUND, "That isn't a request."))
@@ -471,6 +484,7 @@ impl Session {
                     CapabilityKind::Pointer => self.events.push_back(Event::Pointer { device, state: params(state)? }),
                     CapabilityKind::Network => self.events.push_back(Event::Network { device, state: params(state)? }),
                     CapabilityKind::Appliance => self.events.push_back(Event::Appliance { device, state: params(state)? }),
+                    CapabilityKind::Zones => self.events.push_back(Event::Zones { device, state: params(state)? }),
                     other => return Err(RpcError::new(code::NOT_ALLOWED, format!("{other} can't be shown yet."))),
                 }
             }
@@ -486,7 +500,13 @@ impl Session {
                 let log: msg::Log = params(value)?;
                 self.events.push_back(Event::Log { level: log.level, text: self.text(&log.text, 1000) });
             }
-            ToHost::DeviceAdd | ToHost::SecretGet | ToHost::SecretSet | ToHost::Notify | ToHost::HidList | ToHost::HidRequest => {
+            ToHost::DeviceAdd
+            | ToHost::SecretGet
+            | ToHost::SecretSet
+            | ToHost::Notify
+            | ToHost::HidList
+            | ToHost::HidRequest
+            | ToHost::ServiceRequest => {
                 return Err(RpcError::new(rpc::code::INVALID_REQUEST, "That needs an id, because it gets an answer."));
             }
         }

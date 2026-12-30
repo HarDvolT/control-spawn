@@ -78,6 +78,16 @@ pub struct Permissions {
     /// The names of the secrets it may keep.
     pub secrets: BTreeSet<String>,
     pub hid: Vec<Hid>,
+    /// A program on this PC. Windows doesn't let a boxed plugin reach one, so the core talks to it.
+    #[serde(rename = "local.service", skip_serializing_if = "Option::is_none")]
+    pub local_service: Option<LocalService>,
+}
+
+/// The core knows where each one is, and which messages may pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalService {
+    OpenRgb,
 }
 
 /// One part of one USB device. The core opens it and checks every message; the plugin never does.
@@ -160,6 +170,8 @@ pub enum BadManifest {
     HeatNeedsOfficial,
     #[error("this USB protocol is only for plugins that ship with the app")]
     PatternNeedsOfficial,
+    #[error("only plugins that ship with the app may talk to another program on this PC")]
+    ServiceNeedsOfficial,
     #[error("a plugin may only use the part of a USB device its maker set aside for settings")]
     UsbPageRefused,
 }
@@ -221,6 +233,9 @@ impl Manifest {
         }
         if trust != Trust::Official && self.provides.capabilities.contains(&CapabilityKind::Appliance) {
             return Err(BadManifest::HeatNeedsOfficial);
+        }
+        if trust != Trust::Official && self.permissions.local_service.is_some() {
+            return Err(BadManifest::ServiceNeedsOfficial);
         }
         for hid in &self.permissions.hid {
             // Makers put their settings on pages 0xFF00 and up. Keyboards, mice, media keys and security keys (0xF1D0)
@@ -345,6 +360,9 @@ mod tests {
         for trust in [Trust::Local, Trust::Community] {
             assert!(matches!(read(&fryer, trust), Err(BadManifest::HeatNeedsOfficial)));
         }
+        let openrgb = with("/permissions/local.service", json!("openrgb"));
+        assert!(read(&openrgb, Trust::Official).is_ok());
+        assert!(matches!(read(&openrgb, Trust::Community), Err(BadManifest::ServiceNeedsOfficial)));
         let hid = |page: &str, protocol: &str| {
             with("/permissions/hid", json!([{ "vendor": "046D", "product": "C54D", "page": page, "protocol": protocol }]))
         };
