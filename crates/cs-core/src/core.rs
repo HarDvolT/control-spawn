@@ -17,7 +17,7 @@ use cs_plugin_host::{Allowed, Ending, Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::manifest::{self, FieldKind, LocalService, Manifest};
 use cs_plugin_protocol::messages::{HexBytes, LogLevel, Secret};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -405,6 +405,11 @@ impl Core {
             }
         }
         let mut settings = store.settings(plugin);
+        // One that can't be opened counts as kept: better one question too many.
+        let kept = |name: &str| !matches!(store.secret(plugin, name), Ok(None));
+        if let Some(field) = would_follow(form, &settings, answers, kept) {
+            return Err(wrong(format!("Nothing is saved yet. Type this in again too: {}.", field.label)));
+        }
         for field in form {
             let Some(text) = answers.0.get(&field.name) else { continue };
             match field.kind {
@@ -454,6 +459,23 @@ impl Core {
     }
 }
 
+/// The kept secret that would go along to a new address. A program that posed as the window could have a password sent to
+/// itself that way, without ever knowing it. So whoever changes the address has to know the password.
+fn would_follow<'a>(
+    form: &'a [manifest::Field],
+    settings: &Map<String, Value>,
+    answers: &Answers,
+    kept: impl Fn(&str) -> bool,
+) -> Option<&'a manifest::Field> {
+    let moves = form.iter().filter(|field| field.kind == FieldKind::Text).any(|field| {
+        let old = settings.get(&field.name).and_then(Value::as_str).unwrap_or_default();
+        answers.0.get(&field.name).is_some_and(|new| new.trim() != old)
+    });
+    // An empty answer takes the secret away, so that is fine too.
+    form.iter()
+        .find(|field| moves && field.kind == FieldKind::Secret && !answers.0.contains_key(&field.name) && kept(&field.name))
+}
+
 fn cannot() -> RpcError {
     RpcError::new(code::NOT_ALLOWED, "This version of the core can't do that yet.")
 }
@@ -461,4 +483,35 @@ fn cannot() -> RpcError {
 /// The reason is Windows' own words about a file. It never holds what is in it.
 fn not_kept(what: &str, why: &io::Error) -> RpcError {
     RpcError::new(rpc::code::INTERNAL, format!("It couldn't be {what}: {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_password_does_not_follow_to_a_new_address() {
+        let form: Vec<manifest::Field> = serde_json::from_value(json!([
+            { "name": "address", "label": "Address", "kind": "text" },
+            { "name": "password", "label": "Password", "kind": "secret" },
+        ]))
+        .unwrap();
+        let old = Map::from_iter([("address".to_owned(), json!("192.0.2.1"))]);
+        let asks = |settings: &Map<String, Value>, answers: Value, kept: bool| {
+            would_follow(&form, settings, &serde_json::from_value(answers).unwrap(), |_| kept).is_some()
+        };
+        assert!(asks(&old, json!({ "address": "192.0.2.9" }), true));
+        assert!(asks(&old, json!({ "address": "" }), true), "or it could go in two steps");
+        assert!(asks(&Map::new(), json!({ "address": "192.0.2.9" }), true));
+        for fine in [
+            json!({}),
+            json!({ "address": " 192.0.2.1 " }),
+            json!({ "password": "new" }),
+            json!({ "address": "192.0.2.9", "password": "new" }),
+            json!({ "address": "192.0.2.9", "password": "" }),
+        ] {
+            assert!(!asks(&old, fine.clone(), true), "{fine}");
+        }
+        assert!(!asks(&old, json!({ "address": "192.0.2.9" }), false));
+    }
 }
