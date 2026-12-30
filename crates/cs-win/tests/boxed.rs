@@ -280,8 +280,10 @@ fn takes_no_more_than_a_tenth_of_the_processor() {
         let setup = Setup::new("spin");
         let (_core, told) = setup.ask(json!({ "do": "spin" })).await;
         let process = Watched::open(id_of(&told));
+        // Windows hands out the 10% in portions, and one more may fall at either end of our look. Over 5 seconds that
+        // read as 11.1% once. Over 20 it hardly counts.
         let (since, before) = (Instant::now(), process.busy());
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
         let processors = std::thread::available_parallelism().unwrap().get() as f64;
         let share = 100.0 * (process.busy() - before).as_secs_f64() / since.elapsed().as_secs_f64() / processors;
         println!("{share:.1}% of {processors} processors");
