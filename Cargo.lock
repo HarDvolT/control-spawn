@@ -1109,6 +1109,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-hw-sensors"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "cs-import"
 version = "0.0.0"
 dependencies = [
