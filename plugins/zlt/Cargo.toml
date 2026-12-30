@@ -32,3 +32,5 @@ zeroize = "1.9.2"
 
 [dev-dependencies]
 rcgen = "0.14"
+# Only for the pretend router in the tests. It works the same on Windows and Linux.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
