@@ -3,15 +3,18 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cs_core::core::{Core, Door};
 use cs_core::{plugins, serve};
 use cs_win::Boxed;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
+use tokio::time::{Instant, sleep};
 
 /// The window, its widgets, and one that is just closing.
 const WINDOWS: usize = 8;
+const OLD_ONE_ENDS_WITHIN: Duration = Duration::from_secs(6);
 
 pub fn run() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -28,8 +31,7 @@ pub fn run() -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     runtime.block_on(async {
         // First, because a second core must not start a second set of plugins.
-        let pipe =
-            pipe_end(true).map_err(|error| io::Error::other(format!("the core runs already, or its pipe is taken: {error}")))?;
+        let pipe = only_core().await?;
         let (mut core, door) = Core::new();
         for found in plugins::find(&installed)? {
             let manifest = match found.manifest {
@@ -57,6 +59,20 @@ pub fn run() -> io::Result<()> {
         .await;
         Ok(())
     })
+}
+
+/// The first end of the pipe. Somebody who closes the window and opens it again meets the old core on its way out.
+async fn only_core() -> io::Result<NamedPipeServer> {
+    let until = Instant::now() + OLD_ONE_ENDS_WITHIN;
+    loop {
+        match pipe_end(true) {
+            Ok(pipe) => return Ok(pipe),
+            Err(error) if Instant::now() >= until => {
+                return Err(io::Error::other(format!("a core runs already, or its pipe is taken: {error}")));
+            }
+            Err(_) => sleep(Duration::from_millis(250)).await,
+        }
+    }
 }
 
 /// Whoever started us holds our input. Windows closes it when that program ends, whichever way that is.
@@ -94,7 +110,7 @@ async fn listen(mut pipe: NamedPipeServer, door: Door) {
                 Ok(next) => break next,
                 Err(error) => {
                     eprintln!("no pipe for the next window: {error}");
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    sleep(Duration::from_secs(1)).await;
                 }
             }
         };
