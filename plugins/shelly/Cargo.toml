@@ -1,0 +1,26 @@
+[package]
+name = "controlspawn-shelly"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+description = "Builds and reads the RPC messages of Shelly plugs and lights (Gen2 and newer). Opens no connection."
+repository = "https://github.com/HarDvolT/control-spawn"
+publish = false
+
+# Standalone for now. Delete this line when plugins/shelly joins the repository's Cargo workspace.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[dependencies]
+serde_json = "1.0.157"
+thiserror = "2.0.27"
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

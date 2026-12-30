@@ -4,7 +4,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use controlspawn_openrgb::*;
+use openrgb::*;
 
 #[test]
 fn greets_lists_and_colours_with_a_server_that_sends_byte_by_byte() {
