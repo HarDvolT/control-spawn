@@ -945,6 +945,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-core"
+version = "0.0.0"
+dependencies = [
+ "cs-ipc",
+ "cs-model",
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "cs-win",
+ "proptest",
+ "semver",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "yeelight",
+]
+
+[[package]]
 name = "cs-device-protocols"
 version = "0.0.0"
 dependencies = [
@@ -958,6 +976,7 @@ dependencies = [
 name = "cs-ipc"
 version = "0.0.0"
 dependencies = [
+ "cs-model",
  "proptest",
  "serde",
  "serde_json",

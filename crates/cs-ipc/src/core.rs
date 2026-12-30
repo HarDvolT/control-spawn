@@ -1,0 +1,196 @@
+//! The pipe between the window and the core. JSON-RPC lines, like the plugin pipes.
+//!
+//! The window says hello, and then gets a [`Snapshot`] at once and after every change. It is the whole picture each
+//! time, so a window that missed one has lost nothing.
+
+use cs_model::control::Source;
+use cs_model::{CapabilityKind, DeviceId, LightSet, LightState, PluginId};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::rpc::{Message, RpcError, code};
+
+pub const PIPE_NAME: &str = "controlspawn-core";
+/// Rises when an older window could no longer talk to the core.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// For a [`Snapshot`]. Every plugin may have 256 devices. What the window sends keeps the normal limit.
+pub const LONGEST_SNAPSHOT: usize = 1024 * 1024;
+/// The notification that carries a [`Snapshot`].
+pub const SNAPSHOT: &str = "snapshot";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub devices: Vec<Device>,
+    pub plugins: Vec<Plugin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: DeviceId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub capabilities: Vec<CapabilityKind>,
+    pub health: Health,
+    /// Why it isn't online, for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// What the lamp itself says it shows.
+    #[serde(default)]
+    pub light: LightState,
+    /// What it should show. A lamp takes a second or more to say that it does, and a slider shouldn't jump back.
+    #[serde(default)]
+    pub wanted: LightState,
+    /// Who's in control. None when nobody asked for anything yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<By>,
+    /// A change by hand is on it, so "Give back" would do something.
+    #[serde(default)]
+    pub by_hand: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Health {
+    /// Found, but it hasn't said anything yet.
+    Unknown,
+    Online,
+    Slow,
+    Offline,
+    NeedsSetup,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "who", content = "name")]
+pub enum By {
+    Default,
+    Scene(String),
+    Rule(String),
+    Agent(String),
+    Alert(String),
+    App,
+    Outside,
+}
+
+impl From<&Source> for By {
+    fn from(source: &Source) -> Self {
+        match source.clone() {
+            Source::Default => By::Default,
+            Source::Scene(name) => By::Scene(name),
+            Source::Rule(name) => By::Rule(name),
+            Source::Agent(name) => By::Agent(name),
+            Source::Alert(name) => By::Alert(name),
+            Source::App => By::App,
+            Source::Outside => By::Outside,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plugin {
+    pub id: PluginId,
+    pub name: String,
+    pub state: PluginState,
+    /// What went wrong last, for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginState {
+    Starting,
+    Running,
+    /// It failed, and the core starts it again by itself.
+    Restarting,
+    /// Somebody turned it off.
+    Off,
+    /// It failed too often. Only a person starts it again.
+    GaveUp,
+}
+
+/// Everything the window may ask. There is nothing about fans here: the core doesn't have them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum Ask {
+    /// Always the first one.
+    #[serde(rename = "hello")]
+    Hello { protocol: u32 },
+    #[serde(rename = "light.set")]
+    SetLight { device: DeviceId, set: LightSet },
+    #[serde(rename = "device.giveBack")]
+    GiveBack { device: DeviceId },
+    #[serde(rename = "devices.find")]
+    FindDevices {},
+    /// On is also "Try again" for a plugin that failed too often.
+    #[serde(rename = "plugin.turn")]
+    TurnPlugin { plugin: PluginId, on: bool },
+}
+
+impl Ask {
+    pub fn into_request(self, id: u64) -> Message {
+        // Plain names and numbers: turning them into JSON can't fail.
+        let mut asked = serde_json::to_value(self).unwrap_or_default();
+        let method = asked["method"].as_str().unwrap_or_default().to_owned();
+        Message::Request { id, method, params: asked["params"].take() }
+    }
+
+    pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
+        const METHODS: [&str; 5] = ["hello", "light.set", "device.giveBack", "devices.find", "plugin.turn"];
+        if !METHODS.contains(&method) {
+            return Err(RpcError::new(code::METHOD_NOT_FOUND, "The core doesn't know that request."));
+        }
+        serde_json::from_value(json!({ "method": method, "params": params }))
+            .map_err(|error| RpcError::new(code::INVALID_PARAMS, error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_read_back_as_they_were_written() {
+        let lamp: DeviceId = "com.example.lamp:aa:bb".parse().unwrap();
+        let set: LightSet = serde_json::from_value(json!({ "on": true, "color": "#FF4D1A" })).unwrap();
+        for (ask, line) in [
+            (Ask::Hello { protocol: 1 }, r#"{"jsonrpc":"2.0","id":3,"method":"hello","params":{"protocol":1}}"#),
+            (
+                Ask::SetLight { device: lamp.clone(), set },
+                r##"{"jsonrpc":"2.0","id":3,"method":"light.set","params":{"device":"com.example.lamp:aa:bb","set":{"color":"#FF4D1A","on":true}}}"##,
+            ),
+            (
+                Ask::GiveBack { device: lamp.clone() },
+                r#"{"jsonrpc":"2.0","id":3,"method":"device.giveBack","params":{"device":"com.example.lamp:aa:bb"}}"#,
+            ),
+            (Ask::FindDevices {}, r#"{"jsonrpc":"2.0","id":3,"method":"devices.find","params":{}}"#),
+            (
+                Ask::TurnPlugin { plugin: lamp.plugin().clone(), on: false },
+                r#"{"jsonrpc":"2.0","id":3,"method":"plugin.turn","params":{"on":false,"plugin":"com.example.lamp"}}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&ask.clone().into_request(3)).unwrap(), line);
+            let Ok(Message::Request { method, params, .. }) = Message::parse(line) else { panic!("{line}") };
+            assert_eq!(Ask::from_request(&method, params), Ok(ask));
+        }
+    }
+
+    #[test]
+    fn a_wrong_request_says_what_is_wrong() {
+        let code_of = |method, params| Ask::from_request(method, params).unwrap_err().code;
+        assert_eq!(code_of("fans.setMode", json!({})), code::METHOD_NOT_FOUND);
+        assert_eq!(code_of("light.set", json!({ "device": "com.example.lamp:1" })), code::INVALID_PARAMS);
+        let too_bright = json!({ "device": "com.example.lamp:1", "set": { "brightness": 101 } });
+        assert!(Ask::from_request("light.set", too_bright).unwrap_err().message.contains("1 to 100"));
+    }
+
+    #[test]
+    fn a_snapshot_reads_back() {
+        let line = r##"{"devices":[{"id":"com.example.lamp:1","name":"Desk lamp","capabilities":["light@1"],"health":"online","light":{"on":true,"color":"#112233"},"wanted":{"on":true},"by":{"who":"scene","name":"Night"},"byHand":false}],"plugins":[{"id":"com.example.lamp","name":"Lamps","state":"gaveUp","why":"It failed."}]}"##;
+        let snapshot: Snapshot = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&snapshot).unwrap(), line);
+        assert_eq!(snapshot.devices[0].by, Some(By::Scene("Night".into())));
+    }
+}

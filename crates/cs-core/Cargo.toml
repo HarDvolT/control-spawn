@@ -1,0 +1,36 @@
+[package]
+name = "cs-core"
+description = "Runs the plugins, knows every device, and decides who controls it."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "controlspawn-core"
+path = "src/main.rs"
+
+[dependencies]
+cs-ipc.workspace = true
+cs-model.workspace = true
+cs-plugin-host.workspace = true
+cs-plugin-protocol.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+cs-win = { path = "../cs-win" }
+tokio = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+cs-plugin-sdk.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+yeelight = { path = "../../plugins/yeelight" }
