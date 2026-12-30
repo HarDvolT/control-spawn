@@ -157,15 +157,15 @@ public sealed class AutomationTests
         await reader.ReadLineAsync(stop.Token);
         await writer.WriteLineAsync(JsonSerializer.Serialize(Request(2, Commands.Subscribe), PipeContract.Json));
         var states = new List<StateMessage>();
-        while (states.Count < 2)
+        // Two pushes within StateHub.MaxAge share one build, so the second can rightly have nothing new.
+        while (states.Count < 2 || states[^1].History!.Count == 0)
         {
             using var json = JsonDocument.Parse((await reader.ReadLineAsync(stop.Token))!);
             if (json.RootElement.GetProperty("type").GetString() == "state") states.Add(json.RootElement.Deserialize<StateMessage>(PipeContract.Json)!);
         }
         Assert.False(states[0].HistoryIsDelta); Assert.True(states[0].History!.Count >= 3);
-        Assert.True(states[1].HistoryIsDelta);
-        Assert.All(states[1].History!, s => Assert.True(s.Timestamp > states[0].History![^1].Timestamp));
-        Assert.NotEmpty(states[1].History!);
+        Assert.All(states.Skip(1), s => Assert.True(s.HistoryIsDelta));
+        Assert.All(states[^1].History!, s => Assert.True(s.Timestamp > states[0].History![^1].Timestamp));
         await client.DisposeAsync(); await session;
     }
 }
