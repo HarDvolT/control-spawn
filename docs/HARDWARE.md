@@ -23,7 +23,7 @@
 ## Critical facts
 
 - **AsusFanControlService must be stopped/disabled.** While it runs, every NCT6701D register reads 0xFF/0 (all RPM = 0). Disabled + reboot → real readings. Same as LibreHardwareMonitor issue #1610 on this board.
-- Control: `ISensor.Control.SetSoftware(percent)` works; `SetDefault()` hands the header back to BIOS. Always call `SetDefault()` on exit/crash.
+- Control: `ISensor.Control.SetSoftware(percent)` works; `SetDefault()` hands the header back to BIOS. Always call `SetDefault()` on exit/crash. LHM 0.9.6 only restores what the same process saved on its first write, so another process (FanGuard) or a restarted service restores nothing or our own last speed. `FanBaseline.cs` saves the BIOS mode and duty once per boot and seeds LHM with them (mode registers 0x102…0xB02, duty 0x109…0xB09).
 - ASUS firmware WMI `root\wmi ASUSManagement` has GetFanPolicy/SetFanPolicy (FanType 0–3, profiles like STANDARD) and Get/SetManualFanCurvePro (8 points). Its port/RHWM methods (asio_hw_fun07/13/21) return 0 on this BIOS: do not use them.
 - OpenRGB: its SDK server is TCP 6742. iCUE and the ASUS AURA services fight over the same chips, so they must be stopped when Control Spawn controls lighting.
 - PawnIO kernel driver 2.2 is installed (service "PawnIO"). Hardware access needs admin, so the hardware runs in an elevated Windows service, and the UI talks to it over a named pipe.

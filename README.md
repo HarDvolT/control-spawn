@@ -126,7 +126,7 @@ Versions before 1.0.3 used the Prism name for their exes, service key and folder
 - The AIO pump always runs at 100%. It can't be changed from the app.
 - If the CPU or GPU reaches 90 °C, or the sensors fail three times in a row, every fan goes to 100%.
 - No fan setting goes below its minimum.
-- If the service stops or crashes, fan control goes back to the BIOS. The Fan Guard, a separate small process, does this even if the service hangs or is killed.
+- If the service stops, fan control goes back to the BIOS. Before its first fan write after each PC start, the service saves the BIOS fan settings. If the service hangs or is killed, the Fan Guard, a separate small process, writes those settings back and reads them back to check. This crash path is new and not yet tested on a real PC.
 - The air fryer asks before it starts or resumes, and won't start while it's offline or already cooking.
 - The router is only read, never changed. Passwords and tokens are stored with Windows DPAPI.
 
