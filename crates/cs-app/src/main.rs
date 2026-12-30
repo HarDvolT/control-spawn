@@ -27,7 +27,7 @@ mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{DeviceRow, EffectRow, FieldRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
+use ui::{DeviceRow, EffectRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
@@ -454,6 +454,9 @@ fn listen_to_plugins(window: &MainWindow, shown: &Arc<Shown>) {
 
 fn put_plugins(window: &MainWindow, state: &State) {
     window.set_core(state.core.is_some());
+    let found = lighting::found(state).into_iter();
+    let found = found.map(|part| FoundRow { name: part.name.into(), words: part.words.into(), trouble: part.trouble });
+    window.set_found(ModelRc::new(found.collect::<VecModel<_>>()));
     let rows = plugins::rows(state).into_iter();
     let rows = rows.map(|row| PluginRow {
         name: row.name.into(),

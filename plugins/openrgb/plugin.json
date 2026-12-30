@@ -1,0 +1,11 @@
+{
+  "id": "com.controlspawn.openrgb",
+  "name": "OpenRGB",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["zones@1"] },
+  "permissions": { "local.service": "openrgb" },
+  "backend": { "run": "openrgb.exe" }
+}

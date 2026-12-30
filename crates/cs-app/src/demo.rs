@@ -1,7 +1,7 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
 use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
-use cs_model::{Battery, CapabilityKind, LightState, Network, Pointer};
+use cs_model::{Battery, CapabilityKind, LightState, Network, PartKind, Pointer, Zone as LightZone, Zones};
 
 use crate::state::*;
 
@@ -79,6 +79,7 @@ fn plugins() -> Snapshot {
             pointer: None,
             network: None,
             appliance: None,
+            zones: None,
         })
     };
     let desk = vec![CapabilityKind::Pointer, CapabilityKind::Battery];
@@ -93,6 +94,23 @@ fn plugins() -> Snapshot {
     }
     let router = device("com.controlspawn.zlt:pretend", "5G router", "ZLT X17M", vec![CapabilityKind::Network]);
     let router = router.map(|router| Device { network, ..router });
+    let lights = [
+        (
+            "board",
+            "ASUS ROG STRIX B850-F",
+            PartKind::Board,
+            &[("Sign", 2), ("Connector 1", 48), ("Connector 2", 36), ("Connector 3", 0)][..],
+        ),
+        ("memory-1", "Corsair Vengeance RGB", PartKind::Memory, &[("Memory", 10)]),
+        ("memory-2", "Corsair Vengeance RGB", PartKind::Memory, &[("Memory", 10)]),
+        ("card", "ASRock Taichi RX 9070 XT", PartKind::GraphicsCard, &[("Card", 4)]),
+    ];
+    let lights = lights.into_iter().filter_map(|(id, name, part, zones)| {
+        let id = format!("com.controlspawn.openrgb:{id}");
+        let zones = zones.iter().map(|(name, lights)| LightZone { name: (*name).into(), lights: *lights }).collect();
+        let found = device(&id, name, "Pretend", vec![CapabilityKind::Zones])?;
+        Some(Device { zones: Zones::new(part, zones).ok(), ..found })
+    });
     let field = |name: &str, label: &str, hint: &str, filled| Field {
         name: name.into(),
         label: label.into(),
@@ -110,9 +128,13 @@ fn plugins() -> Snapshot {
         running("com.controlspawn.logitech", "Logitech", Vec::new()),
         running("com.controlspawn.yeelight", "Yeelight", Vec::new()),
         running("com.controlspawn.mihome", "Mi Home", keys),
+        running("com.controlspawn.openrgb", "OpenRGB", Vec::new()),
         running("com.controlspawn.zlt", "ZLT 5G router", form),
     ];
-    Snapshot { devices: mouse.into_iter().chain(router).collect(), plugins: plugins.into_iter().flatten().collect() }
+    Snapshot {
+        devices: mouse.into_iter().chain(router).chain(lights).collect(),
+        plugins: plugins.into_iter().flatten().collect(),
+    }
 }
 
 /// Lamps that match the PC take its new colour, as the service would tell them to.

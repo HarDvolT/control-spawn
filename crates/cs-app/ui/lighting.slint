@@ -2,6 +2,7 @@ import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Option, Button, Slider } from "parts.slint";
 
 export struct EffectRow { name: string, c0: color, c1: color, c2: color, c3: color, c4: color }
+export struct FoundRow { name: string, words: string, trouble: bool }
 export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool }
 
 component Swatch inherits Rectangle {
@@ -166,6 +167,7 @@ component Spot inherits Rectangle {
 export component LightingPage inherits Rectangle {
     in property <bool> low;
     in property <[EffectRow]> effects; // six for the bar, then the rest
+    in property <[FoundRow]> found; // real parts, by the names they give themselves
     in property <LookRow> look; // of the picked part, or of the whole PC
     in property <int> part: -1; // -1 is the whole PC
     callback pick(int);
@@ -190,6 +192,34 @@ export component LightingPage inherits Rectangle {
         name: root.names[i];
         on: root.part == i;
         chosen => { root.pick(root.part == i ? -1 : i); }
+    }
+
+    // Beside the PC only where there is room for it.
+    if root.found.length > 0 && root.width >= 1240px && !root.low: Glass {
+        x: 32px;
+        y: 104px;
+        width: 300px;
+        height: min(list.preferred-height, root.height - self.y - 148px);
+        TouchArea { }
+        Flickable {
+            viewport-width: self.width;
+            viewport-height: list.preferred-height;
+            list := VerticalLayout {
+                width: 300px;
+                padding: 28px;
+                spacing: 16px;
+                VerticalLayout {
+                    Label { text: "Parts with lights"; font-size: 20px; font-weight: 500; }
+                    Label { text: "Found through OpenRGB"; font-size: 14px; color: Look.muted; }
+                }
+                for part in root.found: VerticalLayout {
+                    accessible-role: list-item;
+                    accessible-label: part.name + ", " + part.words;
+                    Label { text: part.name; font-weight: 500; }
+                    Label { text: part.words; font-size: 14px; color: part.trouble ? Look.bad : Look.muted; wrap: word-wrap; overflow: clip; }
+                }
+            }
+        }
     }
 
     Glass {
