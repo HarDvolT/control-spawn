@@ -1063,6 +1063,7 @@ dependencies = [
  "cs-core",
  "cs-ipc",
  "cs-model",
+ "cs-rules",
  "image",
  "serde",
  "serde_json",

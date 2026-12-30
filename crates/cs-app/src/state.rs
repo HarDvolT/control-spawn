@@ -2,9 +2,10 @@
 //!
 //! Everything may be missing. A missing reading stays missing: it is never 0.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use cs_ipc::core::Snapshot;
+use cs_rules::{Rule, Why};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -23,6 +24,43 @@ pub struct State {
     /// What the new core says. It comes over a pipe of its own, and not at all when no core runs.
     #[serde(skip)]
     pub core: Option<Snapshot>,
+    /// The user's own rules. Neither the service nor the core has any yet, so only the pretend PC fills this.
+    #[serde(skip)]
+    pub rules: Option<RuleList>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RuleList {
+    pub rules: Vec<SeenRule>,
+    /// What the user calls a device or a reading, by the id the rule holds.
+    pub names: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeenRule {
+    pub rule: Rule,
+    pub last: Last,
+}
+
+/// What the rule did last. The times are words, such as "today at 07:00".
+#[derive(Debug, Clone, PartialEq)]
+pub enum Last {
+    NotYet,
+    Running {
+        since: String,
+    },
+    /// It left things that way, so it has no end.
+    Ran {
+        at: String,
+    },
+    Ended {
+        at: String,
+        why: Why,
+    },
+    /// Today's lock, game or night rule sets the scene.
+    Waits,
+    NoReading,
+    NoScene,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
