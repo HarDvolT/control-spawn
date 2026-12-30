@@ -48,7 +48,15 @@ fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
         (PluginState::Running, 0) if plugin.id.as_str() == "com.controlspawn.mihome" => {
             why("Running. A device shows up after you paste its key.")
         }
+        // The reason says whether it is OpenRGB that is missing, or its lights.
+        (PluginState::Running, 0) if plugin.id.as_str() == "com.controlspawn.openrgb" && plugin.why.is_some() => why("Running."),
         (PluginState::Running, 0) => why("Running. Nothing found yet."),
+        (PluginState::Running, n)
+            if plugin.id.as_str() == "com.controlspawn.openrgb" && devices.iter().all(|d| d.reason.is_none()) =>
+        {
+            let found = if n == 1 { "One device".to_owned() } else { format!("{n} devices") };
+            format!("Running. {found} with lights.")
+        }
         // What went wrong with something that was just typed in.
         (PluginState::Running, 1) if !plugin.setup.is_empty() && plugin.why.is_some() => why("Running. One device."),
         (PluginState::Running, 1) => match &devices[0].reason {

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":4,"method":"plugin.setUp","params":{"answers":{"address":"192.0.2.1"},"plugin":"com.example.lamp"}}

@@ -1,0 +1,25 @@
+[package]
+name = "cs-plugin-trust"
+description = "Checks before a plugin starts: our signature over the list of its files, and that the files match the list."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-model.workspace = true
+cs-plugin-protocol.workspace = true
+minisign-verify.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

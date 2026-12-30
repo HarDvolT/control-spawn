@@ -1,0 +1,11 @@
+r["on","40","16711680","4000","1"]
+lthis is not JSON
+l{"method":"props","params":{"color_mode":"2","ct":"2700"}}
+c{"on":true,"brightness":50}
+r["ok"]
+e{"code":-1,"message":"client quota exceeded"}
+e{"code":-1,"message":"client quota exceeded"}
+s
+x
+x
+r["off",10,0,3000,2]

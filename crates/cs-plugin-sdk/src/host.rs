@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cs_ipc::line;
 use cs_ipc::rpc::{Message, RpcError};
-use cs_model::{Appliance, Battery, CapabilityKind, LightState, Network, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, LightState, Network, Pointer, Zones};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, HidDevice, LogLevel, ToHost};
 use serde::Serialize;
@@ -18,6 +18,8 @@ use crate::{Error, Result};
 
 /// A little under the host's 20 a second. The two clocks don't start their seconds at the same time.
 const REQUESTS_PER_SECOND: usize = 15;
+/// For the program of `local.service`, a little under the host's 600.
+const SERVICE_REQUESTS_PER_SECOND: usize = 550;
 const NOTIFICATIONS_PER_SECOND: usize = 80;
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
@@ -78,6 +80,7 @@ pub struct Host {
     lines: mpsc::Sender<Vec<u8>>,
     waiting: Arc<Mutex<Waiting>>,
     requests: Arc<Pacer>,
+    services: Arc<Pacer>,
     notifications: Arc<Pacer>,
 }
 
@@ -87,6 +90,7 @@ impl Host {
             lines,
             waiting: Arc::default(),
             requests: Arc::new(Pacer::new(REQUESTS_PER_SECOND)),
+            services: Arc::new(Pacer::new(SERVICE_REQUESTS_PER_SECOND)),
             notifications: Arc::new(Pacer::new(NOTIFICATIONS_PER_SECOND)),
         }
     }
@@ -140,6 +144,11 @@ impl Host {
         self.update(device, CapabilityKind::Appliance, state).await;
     }
 
+    /// The lights of a device, whole each time.
+    pub async fn zones(&self, device: &str, state: &Zones) {
+        self.update(device, CapabilityKind::Zones, state).await;
+    }
+
     async fn update(&self, device: &str, capability: CapabilityKind, state: &impl Serialize) {
         if let Ok(Value::Object(state)) = serde_json::to_value(state) {
             self.notify_host(ToHost::StateUpdate, &msg::StateUpdate { device: device.into(), capability, state }).await;
@@ -184,13 +193,24 @@ impl Host {
         Ok(answer.message.0)
     }
 
+    /// Talks to the program your manifest names in `local.service`: sends whole messages, and gives back what arrives
+    /// within `wait`, 2 seconds at most. That can be nothing. `fresh` starts a new connection.
+    pub async fn ask_service(&self, message: &[u8], fresh: bool, wait: Duration) -> Result<Vec<u8>> {
+        let wait_ms = wait.as_millis().try_into().unwrap_or(u16::MAX);
+        let ask = msg::ServiceRequest { fresh, message: HexBytes(message.to_vec()), wait_ms };
+        let value = self.request(ToHost::ServiceRequest, &ask).await?;
+        let answer: msg::ServiceAnswer = serde_json::from_value(value).map_err(|_| Error::other("The app sent no answer."))?;
+        Ok(answer.received.0)
+    }
+
     /// Goes to your plugin's log. Don't put keys or passwords in it.
     pub async fn log(&self, level: LogLevel, text: impl Into<String>) {
         self.notify_host(ToHost::Log, &msg::Log { level, text: text.into() }).await;
     }
 
     async fn request(&self, method: ToHost, params: &impl Serialize) -> Result<Value> {
-        self.requests.turn().await;
+        let budget = if method == ToHost::ServiceRequest { &self.services } else { &self.requests };
+        budget.turn().await;
         let (answer, answered) = oneshot::channel();
         let id = {
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);

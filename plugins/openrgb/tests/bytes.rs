@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use controlspawn_openrgb::*;
+use openrgb::*;
 
 /// Protocol 0, written by hand: name "A", one light, colour 1, 2, 3.
 const OLDEST: &str =
