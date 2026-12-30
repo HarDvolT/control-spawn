@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "zones@1",
+  "description": "A device with many small lights, such as a graphics card or a keyboard. All zones together have 1,024 lights at most. Its colours come with `zones.colors`, all lights at once.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["part", "zones"],
+  "properties": {
+    "part": {
+      "enum": ["board", "memory", "graphicsCard", "cooler", "strip", "case", "keyboard", "mouse", "mousepad", "headset", "other"],
+      "description": "What the device is"
+    },
+    "zones": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "lights"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+          "lights": { "type": "integer", "minimum": 0, "maximum": 1024, "description": "0 for a connector when nobody said yet how many lights hang on it" },
+          "most": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "Only for a connector, where the user has to say how many lights hang on it: the most it can have" }
+        }
+      }
+    }
+  }
+}

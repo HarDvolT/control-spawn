@@ -1,6 +1,9 @@
 //! The PC's lights: which part shows what, and what a change does. The effects themselves run in the service. The
 //! picture stands still for now and shows an effect with several colours by spreading them over the parts.
 
+use cs_ipc::core::{Health, Lights, LightsLook};
+use cs_model::Place;
+
 use crate::scene::{Colours, LIGHTS, Light, Rgb};
 use crate::state::{LightDevice, Lighting, Look, State};
 
@@ -66,6 +69,46 @@ pub fn whole(lighting: &Lighting) -> Look {
     }
 }
 
+/// The look the core has for all lights, when this is what the PC shows. With only the core there is no other.
+pub fn of_core(state: &State) -> Option<&Lights> {
+    let lights = state.core.as_ref()?.lights.as_ref()?;
+    (state.alone || (lights.on && lights.waits.is_none())).then_some(lights)
+}
+
+/// Puts the core's look in the place of today's.
+pub fn use_core(state: &mut State) {
+    let Some(LightsLook { effect, color, speed, brightness }) = of_core(state).map(|lights| lights.look.clone()) else {
+        return;
+    };
+    let lighting = &mut state.lighting;
+    (lighting.effect, lighting.color, lighting.part_looks) = (effect, color.to_string(), None);
+    (lighting.speed, lighting.brightness) = (speed, brightness);
+}
+
+/// None when the colour isn't one. The core checks the rest.
+pub fn to_core(lighting: &Lighting) -> Option<LightsLook> {
+    let Look { effect, color, brightness, speed } = whole(lighting);
+    Some(LightsLook { effect, color: color.parse().ok()?, speed, brightness })
+}
+
+/// Who sets the colours of the lights that a plugin found: the core, and what the user should know about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setter {
+    pub core: bool,
+    pub words: String,
+    pub trouble: bool,
+}
+
+pub fn setter(state: &State) -> Option<Setter> {
+    let lights = state.core.as_ref()?.lights.as_ref()?;
+    let (words, trouble) = match &lights.waits {
+        Some(why) if lights.on => (why.clone(), true),
+        _ if lights.on => ("One look for all of them. The lights stay as they are when you close this window.".into(), false),
+        _ => ("Off: this window leaves the lights alone.".into(), false),
+    };
+    Some(Setter { core: lights.on, words, trouble })
+}
+
 /// The look a part has of its own, if it has one.
 pub fn own(lighting: &Lighting, part: Light) -> Option<&Look> {
     let looks = lighting.part_looks.as_ref()?;
@@ -88,6 +131,40 @@ pub fn colours(state: &State) -> Colours {
         };
         shown.dimmed(look.brightness)
     })
+}
+
+/// A part of the PC whose lights a plugin found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    pub words: String,
+    pub trouble: bool,
+}
+
+/// Real parts, by the names they give themselves. The six of the picture are what today's app makes of them.
+pub fn found(state: &State) -> Vec<Found> {
+    let devices = state.core.iter().flat_map(|core| &core.devices);
+    let parts = devices.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == Place::Lighting);
+    let found = parts.map(|device| {
+        let here = matches!(device.health, Health::Online | Health::Slow);
+        let words = match device.zones.as_ref().filter(|_| here) {
+            Some(zones) => {
+                let lights = match zones.lights() {
+                    1 => "1 light".to_owned(),
+                    count => format!("{count} lights"),
+                };
+                // A connector says 0 until somebody told OpenRGB what hangs on it. Often that is nothing.
+                match zones.zones().iter().filter(|zone| zone.lights == 0).count() {
+                    0 => lights,
+                    1 => format!("{lights}, one free connector"),
+                    free => format!("{lights}, {free} free connectors"),
+                }
+            }
+            None => device.reason.clone().unwrap_or_else(|| "Not responding".into()),
+        };
+        Found { name: device.name.clone(), words, trouble: !here }
+    });
+    found.collect()
 }
 
 /// What the user changed. The rest stays.
@@ -227,6 +304,18 @@ mod tests {
         let card = own(&lighting, Light::Card).unwrap();
         assert_eq!((card.effect.as_str(), card.color.as_str(), card.brightness), ("Static", "#FF5A1F", 0.5));
         assert_eq!(own(&lighting, Light::Memory), None);
+    }
+
+    #[test]
+    fn found_parts_say_how_many_lights_they_have() {
+        let mut state = demo::state("Gaming");
+        let words: Vec<_> = found(&state).into_iter().map(|part| part.words).collect();
+        assert_eq!(words, ["86 lights, one free connector", "10 lights", "10 lights", "4 lights"]);
+        let card = state.core.as_mut().unwrap().devices.iter_mut().rfind(|d| d.zones.is_some()).unwrap();
+        (card.health, card.reason) = (Health::Offline, Some("OpenRGB isn't running on this PC.".into()));
+        let card = found(&state).pop().unwrap();
+        assert_eq!((card.words.as_str(), card.trouble), ("OpenRGB isn't running on this PC.", true));
+        assert_eq!(found(&State::default()), []);
     }
 
     #[test]
