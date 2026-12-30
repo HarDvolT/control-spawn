@@ -15,6 +15,7 @@ const WINDOWS: usize = 8;
 
 pub fn run() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let watched = arguments.iter().any(|a| a == "--while-watched");
     let after = |name: &str| arguments.iter().position(|a| a == name).and_then(|i| arguments.get(i + 1)).map(PathBuf::from);
     let beside = std::env::current_exe()?.parent().map(PathBuf::from).unwrap_or_default();
     let installed = after("--plugins").unwrap_or_else(|| beside.join("plugins"));
@@ -46,14 +47,30 @@ pub fn run() -> io::Result<()> {
         }
         tokio::spawn(listen(pipe, door));
         core.run(async {
-            // Fails only when Windows has no console for us. Then only the end of the process stops us.
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
+            tokio::select! {
+                // Fails only when Windows has no console for us.
+                Ok(()) = tokio::signal::ctrl_c() => {}
+                () = nobody_watches(), if watched => {}
+                else => std::future::pending().await,
             }
         })
         .await;
         Ok(())
     })
+}
+
+/// Whoever started us holds our input. Windows closes it when that program ends, whichever way that is.
+async fn nobody_watches() {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let wait = move || {
+        // Nothing is ever sent. An error means the same as the end.
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        let _ = tell.send(());
+    };
+    // Not one of Tokio's threads: those have to end before we can, and this one may wait forever.
+    if std::thread::Builder::new().name("input".into()).spawn(wait).is_ok() {
+        let _ = told.await;
+    }
 }
 
 /// Without a list of our own, Windows lets the user who started us write to it, and nobody else but admins. A plugin

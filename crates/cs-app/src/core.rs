@@ -1,0 +1,172 @@
+//! Talks to the new core, which runs the plugins, and keeps trying when it isn't there.
+
+use std::io;
+use std::time::Duration;
+
+use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot};
+use cs_ipc::line::{self, LineDecoder};
+use cs_ipc::rpc::Message;
+use cs_model::{LightSet, LightState};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep, sleep_until};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum News {
+    Snapshot(Snapshot),
+    /// It said no, in words for the user.
+    Refused(String),
+    Gone,
+}
+
+const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// A mouse can move a slider a thousand times a second. The core gets one change in this time.
+const GATHER: Duration = Duration::from_millis(20);
+
+/// Runs until `tell` returns false or nobody can ask any more.
+pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut(News) -> bool) {
+    loop {
+        if let Ok(pipe) = open().await {
+            if let Ok(End::NobodyLeft) = talk(pipe, &mut asks, &mut tell).await {
+                return;
+            }
+            if !tell(News::Gone) {
+                return;
+            }
+        }
+        sleep(TRY_AGAIN).await;
+        // What was asked while nobody was there would come as a surprise later.
+        while asks.try_recv().is_ok() {}
+        if asks.is_closed() {
+            return;
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    Closed,
+    NobodyLeft,
+}
+
+/// One connection, from hello to its end.
+pub async fn talk<S>(pipe: S, asks: &mut mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut(News) -> bool) -> io::Result<End>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = tokio::io::split(pipe);
+    let (mut lines, mut chunk) = (LineDecoder::with_limit(LONGEST_SNAPSHOT), vec![0; 16 * 1024]);
+    let mut number = 0;
+    let mut waiting = vec![Ask::Hello { protocol: PROTOCOL_VERSION }];
+    let mut send_at = Instant::now();
+    loop {
+        tokio::select! {
+            got = reader.read(&mut chunk) => {
+                let n = got?;
+                if n == 0 {
+                    return Ok(End::Closed);
+                }
+                lines.push(&chunk[..n]);
+                while let Some(line) = lines.next_line().map_err(io::Error::other)? {
+                    let news = match Message::parse(&line).map_err(io::Error::other)? {
+                        Message::Notification { params, .. } => News::Snapshot(serde_json::from_value(params)?),
+                        Message::Reply { result: Err(error), .. } => News::Refused(error.message),
+                        // A newer core may say more than we know.
+                        Message::Reply { .. } | Message::Request { .. } => continue,
+                    };
+                    if !tell(news) {
+                        return Ok(End::NobodyLeft);
+                    }
+                }
+            }
+            ask = asks.recv() => match ask {
+                Some(ask) => gather(&mut waiting, ask),
+                None => return Ok(End::NobodyLeft),
+            },
+            () = sleep_until(send_at), if !waiting.is_empty() => {
+                for ask in waiting.drain(..) {
+                    number += 1;
+                    writer.write_all(&line::encode(&ask.into_request(number)).map_err(io::Error::other)?).await?;
+                }
+                send_at = Instant::now() + GATHER;
+            }
+        }
+    }
+}
+
+/// Changes of one lamp become one change, with the newest value of each field.
+fn gather(waiting: &mut Vec<Ask>, ask: Ask) {
+    if let (Some(Ask::SetLight { device, set }), Ask::SetLight { device: same, set: newer }) = (waiting.last_mut(), &ask)
+        && device == same
+    {
+        *set = merged(set.get(), newer.get());
+        return;
+    }
+    waiting.push(ask);
+}
+
+fn merged(old: &LightState, new: &LightState) -> LightSet {
+    let tone = if new.color.is_some() || new.kelvin.is_some() { new } else { old };
+    let merged = LightState {
+        on: new.on.or(old.on),
+        brightness: new.brightness.or(old.brightness),
+        color: tone.color,
+        kelvin: tone.kelvin,
+    };
+    // Both halves were fine, and the tone comes from one of them.
+    LightSet::new(merged).unwrap_or_default()
+}
+
+#[cfg(windows)]
+async fn open() -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    tokio::net::windows::named_pipe::ClientOptions::new().open(format!(r"\\.\pipe\{}", cs_ipc::core::PIPE_NAME))
+}
+
+#[cfg(not(windows))]
+async fn open() -> io::Result<tokio::io::DuplexStream> {
+    Err(io::Error::other("the core only runs on Windows"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn set(set: serde_json::Value) -> Ask {
+        Ask::SetLight { device: "com.example.lamp:1".parse().unwrap(), set: serde_json::from_value(set).unwrap() }
+    }
+
+    #[test]
+    fn a_thousand_steps_of_a_slider_are_one_change() {
+        let mut waiting = Vec::new();
+        gather(&mut waiting, set(json!({ "on": true, "kelvin": 2700 })));
+        for percent in 1..=90 {
+            gather(&mut waiting, set(json!({ "brightness": percent })));
+        }
+        gather(&mut waiting, set(json!({ "color": "#0000FF" })));
+        assert_eq!(waiting, [set(json!({ "on": true, "brightness": 90, "color": "#0000FF" }))]);
+        gather(&mut waiting, Ask::FindDevices {});
+        gather(&mut waiting, set(json!({ "on": false })));
+        assert_eq!(waiting.len(), 3, "what was asked in between keeps its place");
+    }
+
+    /// With the real core on the other end.
+    #[tokio::test]
+    async fn hears_the_core_and_its_refusals() {
+        let (core, door) = cs_core::core::Core::new();
+        let core = tokio::spawn(core.run(std::future::pending()));
+        let (ours, theirs) = tokio::io::duplex(4096);
+        tokio::spawn(cs_core::serve::serve(theirs, door));
+        let (ask, mut asks) = mpsc::unbounded_channel();
+        let mut heard = Vec::new();
+        ask.send(set(json!({ "on": true }))).unwrap();
+        let end = talk(ours, &mut asks, |news| {
+            heard.push(news);
+            heard.len() < 2
+        });
+        assert_eq!(end.await.unwrap(), End::NobodyLeft);
+        assert_eq!(heard, [News::Snapshot(Snapshot::default()), News::Refused("That device isn't there any more.".into())]);
+        core.abort();
+    }
+}

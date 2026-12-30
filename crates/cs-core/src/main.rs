@@ -1,7 +1,7 @@
 //! `controlspawn-core`: runs the plugins beside it, for the window. For now a normal program that the user starts, or
 //! the window does. It becomes the service `ControlSpawnCore` with the stage 1 installer.
 //!
-//! `--plugins <folder>` and `--data <folder>` choose other folders than the usual ones.
+//! `--while-watched` ends it when the program that started it does. `--plugins <folder>` and `--data <folder>` choose other folders than the usual ones.
 
 use std::process::ExitCode;
 

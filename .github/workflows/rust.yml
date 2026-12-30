@@ -66,20 +66,23 @@ jobs:
           dotnet-version: 10.0.x
       - run: rustup toolchain install
       - run: dotnet build src/ControlSpawn.Service -c Debug
-      - run: cargo build --release --locked -p cs-app
+      - run: cargo build --release --locked -p cs-app -p cs-core -p yeelight
       - name: show the pretend PC of today's service in the new window
         shell: pwsh
         run: |
-          New-Item -ItemType Directory out | Out-Null
+          $plugin = "out/plugins/com.controlspawn.yeelight"
+          New-Item -ItemType Directory $plugin | Out-Null
           Copy-Item target/release/controlspawn.exe out/ControlSpawn-Preview.exe
+          Copy-Item target/release/controlspawn-core.exe out/
+          Copy-Item target/release/yeelight.exe, plugins/yeelight/plugin.json $plugin
           $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
           try {
             # A program without a console: only a pipe makes PowerShell wait for it and see what it says.
-            foreach ($arguments in @("--check"), @("--picture", "out/live.png"), @("--pretend", "--picture", "out/pretend.png")) {
+            foreach ($arguments in @("--check"), @("--picture", "out/live.png"), @("--picture", "out/plugins.png", "--page", "5"), @("--pretend", "--picture", "out/pretend.png")) {
               & out/ControlSpawn-Preview.exe @arguments 2>&1 | Out-Host
               if ($LASTEXITCODE -ne 0) { throw "$arguments ended with $LASTEXITCODE" }
             }
-            foreach ($picture in "live", "pretend") { if (!(Test-Path "out/$picture.png")) { throw "no $picture picture" } }
+            foreach ($picture in "live", "plugins", "pretend") { if (!(Test-Path "out/$picture.png")) { throw "no $picture picture" } }
           } finally { Stop-Process $service; Get-Content service.log -Tail 20 }
       - uses: actions/upload-artifact@v4
         if: always()
