@@ -975,6 +975,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-history"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "cs-import"
+version = "0.0.0"
+dependencies = [
+ "cs-model",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "cs-ipc"
 version = "0.0.0"
 dependencies = [
@@ -1044,6 +1062,17 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.27",
  "tokio",
+]
+
+[[package]]
+name = "cs-rules"
+version = "0.0.0"
+dependencies = [
+ "cs-model",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

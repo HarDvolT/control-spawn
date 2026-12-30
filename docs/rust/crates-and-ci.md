@@ -20,6 +20,9 @@ The Cargo workspace sits at the repo root, beside `ControlSpawn.sln`, until the 
 | `plugins/yeelight`, `plugins/mihome`, `plugins/zlt` | bins | First plugins | 1, 2, 2 |
 | `plugins/logitech` | bin | Logitech mice, HID++ 2.0 | 4c |
 | `cs-lighting` | lib, no I/O | Effects, layers, timing of frames. No hardware | 3 (preview), 4 |
+| `cs-rules` | lib, no I/O | The rules a user builds as a sentence: checks them, says them back, decides which start and end. Hands the result to `Control` in `cs-model`. No fans, no heat | 4 |
+| `cs-import` | lib, no I/O | Reads the text of today's settings files, for `cs migrate` and the app. Notes what it couldn't take over. No secrets, and fan settings only as plain data | 3, 4 |
+| `cs-history` | lib, no I/O | Readings over time: thinning, limits, damaged data. Core stores its blocks | 4 |
 | `plugins/openrgb` | bin | Passes colours to OpenRGB | 4 |
 | `plugins/asus-board` | bin | Our own driver for the lights of tested ASUS boards | 4d |
 | `cs-scene3d` | lib | Draws the 3D PC, a photo with marks, and the room. Reads and checks `scene.json` and case files | 0 (spike), 3 |
