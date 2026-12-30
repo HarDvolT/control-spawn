@@ -119,15 +119,17 @@ pub fn load(files: &mut impl Files) -> Result<Loaded, Error> {
             return Err(Error::Missing(shown(path)));
         }
     }
+    let maps = scene.led_maps();
     let mut pictures = BTreeMap::new();
     for entry in plain().filter(|e| e.path != SCENE) {
         // A picture nobody names is checked too, then dropped.
-        let picture = Picture::check(&entry.path, read(files, entry)?)?;
+        let led_map = maps.contains(entry.path.as_str());
+        let picture = Picture::check(&entry.path, read(files, entry)?, led_map)?;
         if wanted.contains(entry.path.as_str()) {
             pictures.insert(entry.path.clone(), picture);
         }
     }
-    drop(wanted);
+    drop((wanted, maps));
     Ok(Loaded { scene, pictures })
 }
 
@@ -140,7 +142,7 @@ fn read(files: &mut impl Files, entry: &Entry) -> Result<Vec<u8>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{DRAWN, Mem, PHOTO, drawn, jpeg, png};
+    use crate::testing::{DRAWN, Mem, PHOTO, drawn, jpeg, png, png_with};
 
     #[test]
     fn a_good_case_folder_loads() {
@@ -182,6 +184,30 @@ mod tests {
             let mut files = drawn();
             files.add(name, &bytes);
             assert!(matches!(load(&mut files), Err(Error::Picture { .. })), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_led_map_keeps_exact_values() {
+        const MAP: &str = "black-water/front-leds.png";
+        let with = |name: &str, picture: Vec<u8>| {
+            let mut files = drawn();
+            files.remove(name);
+            files.add(name, &picture);
+            load(&mut files).map(drop)
+        };
+        let refused = |result| matches!(result, Err(Error::Picture { .. }));
+        for colour in [0, 2] {
+            assert_eq!(with(MAP, png_with(16, 16, 8, colour, &[])), Ok(()), "{colour}");
+        }
+        for (depth, colour) in [(1, 0), (4, 0), (16, 0), (16, 2), (8, 3), (8, 4), (8, 6)] {
+            let picture = png_with(16, 16, depth, colour, &[]);
+            assert!(refused(with(MAP, picture.clone())), "{depth} {colour}");
+            // Any other picture may be of that kind.
+            assert_eq!(with("black-water/front.png", picture), Ok(()), "{depth} {colour}");
+        }
+        for chunk in [b"tRNS", b"acTL", b"gAMA", b"cHRM", b"iCCP", b"cICP"] {
+            assert!(refused(with(MAP, png_with(16, 16, 8, 0, &[chunk]))), "{chunk:?}");
         }
     }
 

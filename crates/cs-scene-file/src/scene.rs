@@ -217,8 +217,8 @@ fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
     serde_json::from_str(text).map_err(|e| Error::Json {
         line: e.line(),
         column: e.column(),
-        // The message may quote the file, so it is cut and stripped of control characters.
-        message: e.to_string().chars().take(160).map(|c| if c.is_control() { ' ' } else { c }).collect(),
+        // The message may quote the file, so it is cut and stripped of hidden characters.
+        message: e.to_string().chars().take(160).map(|c| if hidden(c) { ' ' } else { c }).collect(),
     })
 }
 
@@ -250,11 +250,25 @@ fn need(good: bool, field: &'static str, why: &'static str) -> Result<(), Error>
     if good { Ok(()) } else { Err(Error::Field { field, why }) }
 }
 
-/// Text that is shown to a person: not empty, not long, and nothing that turns the writing around.
+/// Characters that turn the writing around, break the line or can't be seen. The two joiners (U+200C and U+200D) stay:
+/// some languages and emoji need them.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{FEFF}')
+        || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}')
+        || matches!(c, '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// Allowed in a name, but a name of nothing else looks empty.
+fn blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{200C}' | '\u{200D}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}')
+        || matches!(c, '\u{FE00}'..='\u{FE0F}')
+}
+
+/// Text that is shown to a person: something to see, not long, and nothing hidden.
 fn title(text: &str, field: &'static str) -> Result<(), Error> {
-    let hidden =
-        |c: char| c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    need(!text.trim().is_empty() && text.chars().count() <= MAX_TITLE, field, "is empty or too long")?;
+    need(!text.chars().all(blank) && text.chars().count() <= MAX_TITLE, field, "is empty or too long")?;
     need(!text.chars().any(hidden), field, "has hidden characters")
 }
 
@@ -324,6 +338,14 @@ impl Scene {
         }
     }
 
+    /// The pictures whose pixel values number the lights.
+    pub(crate) fn led_maps(&self) -> BTreeSet<&str> {
+        match &self.kind {
+            Kind::Drawn { looks, .. } => looks.iter().flat_map(|look| &look.layers).filter_map(|l| l.leds.as_deref()).collect(),
+            Kind::Photo { .. } => BTreeSet::new(),
+        }
+    }
+
     fn check(&self) -> Result<(), Error> {
         word(&self.id, "id")?;
         title(&self.name, "name")?;
@@ -370,6 +392,8 @@ fn check_drawn(choices: &BTreeMap<String, Vec<String>>, looks: &[Look]) -> Resul
             picture(&layer.mask, "looks.layers.mask")?;
             if let Some(leds) = &layer.leds {
                 picture(leds, "looks.layers.leds")?;
+                let png = Format::of_name(leds) == Some(Format::Png);
+                need(png, "looks.layers.leds", "must name a PNG, as a JPEG changes the numbers")?;
             }
         }
     }
@@ -447,6 +471,10 @@ mod tests {
             (r#""name": "My PC""#, r#""name": "  ""#),
             (r#""name": "My PC""#, r#""name": "a\u202eb""#),
             (r#""name": "My PC""#, r#""name": "a\nb""#),
+            (r#""name": "My PC""#, r#""name": "a\u061cb""#),
+            (r#""name": "My PC""#, r#""name": "a\u2028b""#),
+            (r#""name": "My PC""#, r#""name": "a\u200bb""#),
+            (r#""name": "My PC""#, r#""name": "\u200d\u3164""#),
             (r#""kind": "photo""#, r#""kind": "video""#),
             (r#"[2160, 1560]"#, r#"[0, 1560]"#),
             (r#"[2160, 1560]"#, r#"[4097, 1560]"#),
@@ -477,6 +505,15 @@ mod tests {
             refused(PHOTO, from, to);
         }
         assert!(parse(&PHOTO.replacen("fans.front", "strip.16", 1)).is_ok());
+        assert!(parse(&PHOTO.replacen("My PC", r"a\u200cb", 1)).is_ok());
+    }
+
+    #[test]
+    fn an_error_quotes_nothing_hidden() {
+        // serde names an unknown kind as it stands in the file.
+        let error = refused(PHOTO, r#""kind": "photo""#, r#""kind": "a\u202eb""#);
+        let Error::Json { message, .. } = error else { panic!("{error:?}") };
+        assert!(message.contains("unknown variant") && !message.contains('\u{202e}'), "{message:?}");
     }
 
     #[test]
@@ -492,6 +529,7 @@ mod tests {
             (r#""base": "black-water/base.png""#, r#""base": "/base.png""#),
             (r#""mask": "black-water/front.png""#, r#""mask": "black-water\\front.png""#),
             (r#""leds": "black-water/front-leds.png""#, r#""leds": "con.png""#),
+            (r#""leds": "black-water/front-leds.png""#, r#""leds": "black-water/front-leds.jpg""#),
             (r#"[0.58, 0.61]"#, r#"[0.58, 2]"#),
             (r#""part": "gpu""#, r#""part": "cpu""#),
         ] {

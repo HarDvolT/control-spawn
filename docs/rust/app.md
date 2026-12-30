@@ -90,6 +90,18 @@ pub trait SceneView {
 }
 ```
 
+The code above is a sketch. What `cs-scene-file` hands over differs:
+
+| Sketch | In `cs-scene-file` |
+|---|---|
+| `SceneSpec { id, base, layers, anchors }` | `Scene { id, name, author, licence, size, kind, labels }`. `labels` are the anchors |
+| One list of layers | A drawn case has `looks`, one per choice of colour, cooler and so on, each with its own `base` and `layers`. A photo has `base`, `darken` and `marks` |
+| `Shape { Mask, Ring(Mark), Strip(Mark) }` | A `Layer` is a mask. `Mark` is separate, and its `Shape` is only `Ring` or `Strip` |
+| `Layer.leds: Option<TextureRef>` | A drawn layer's `leds` is a path to a map. A mark's `leds` is a count, with `first` |
+| `TextureRef` | A path, and the picture still packed |
+
+The case shapes (glass, mesh, closed, laptop) aren't in the format: each is its own case. The LED map's pixel format isn't settled; the reader accepts 8-bit grey or RGB PNG only. The reader doesn't compare the sizes of masks or maps with the base picture or with `size`, and doesn't ask for grey or half-size layers. It sets no limit on the light numbers in a map, and none on all pictures together once decoded, so the part that draws has to.
+
 ## 3. Design system
 
 One file, `ui/tokens.slint`. CI rejects raw colours, sizes and durations in pages.

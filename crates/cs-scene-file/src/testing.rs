@@ -22,9 +22,16 @@ pub const PHOTO: &str = r#"{ "schema": 1, "id": "my-photo", "name": "My PC", "ki
 
 /// A PNG with a right frame. Its picture data and checksums are empty, which nothing here reads.
 pub fn png(width: u32, height: u32) -> Vec<u8> {
+    png_with(width, height, 8, 2, &[])
+}
+
+/// The same with a bit depth, a colour type and more chunks, empty ones, before the picture data.
+pub fn png_with(width: u32, height: u32, depth: u8, colour: u8, more: &[&[u8; 4]]) -> Vec<u8> {
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[8, 6, 0, 0, 0]].concat();
-    for (kind, body) in [(b"IHDR", header), (b"IDAT", vec![0]), (b"IEND", Vec::new())] {
+    let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[depth, colour, 0, 0, 0]].concat();
+    let more = more.iter().map(|kind| (*kind, Vec::new()));
+    let chunks = [(b"IHDR", header)].into_iter().chain(more).chain([(b"IDAT", vec![0]), (b"IEND", Vec::new())]);
+    for (kind, body) in chunks {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());
         out.extend_from_slice(kind);
         out.extend_from_slice(&body);
@@ -130,6 +137,8 @@ pub struct Zipped {
     pub method: u16,
     pub attributes: u32,
     pub extra: Vec<u8>,
+    /// The extra field before the data. `extra` is the one in the list.
+    pub local_extra: Vec<u8>,
 }
 
 impl Zipped {
@@ -144,6 +153,7 @@ impl Zipped {
             method: 0,
             attributes: 0,
             extra: Vec::new(),
+            local_extra: Vec::new(),
         }
     }
 }
@@ -172,8 +182,9 @@ pub fn zip_of(files: &[Zipped]) -> Vec<u8> {
         out.extend_from_slice(b"PK\x03\x04");
         put16(&mut out, &[20, file.flags, file.method, 0, 0x21]);
         put32(&mut out, &[file.crc, packed, size]);
-        put16(&mut out, &[local_name.len() as u16, 0]);
+        put16(&mut out, &[local_name.len() as u16, file.local_extra.len() as u16]);
         out.extend_from_slice(local_name.as_bytes());
+        out.extend_from_slice(&file.local_extra);
         out.extend_from_slice(&file.data);
 
         list.extend_from_slice(b"PK\x01\x02");
