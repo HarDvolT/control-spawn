@@ -55,7 +55,8 @@ impl fmt::Debug for DeviceId {
     }
 }
 
-/// One light that answered a scan. Only [`read_scan`] makes one, so its address is private and was the sender's.
+/// One light that answered a scan. Only [`read_scan`] makes one that other code can get, so its address is private and
+/// was the sender's. The plugin's tests use loopback addresses instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     address: Ipv4Addr,
@@ -66,10 +67,19 @@ pub struct Found {
 /// Reads a packet that arrived on [`SCAN_ANSWER_PORT`](crate::SCAN_ANSWER_PORT). `sender` is where the packet really
 /// came from. An answer that names another address is refused, so nobody can point the app at a different machine.
 pub fn read_scan(reply: &[u8], sender: IpAddr) -> Result<Found, ReplyError> {
+    scan_at(reply, sender, Ipv4Addr::is_private)
+}
+
+/// For tests with a pretend light: loopback addresses and no others, so it can't point anywhere off this PC.
+pub(crate) fn read_scan_on_this_pc(reply: &[u8], sender: IpAddr) -> Result<Found, ReplyError> {
+    scan_at(reply, sender, Ipv4Addr::is_loopback)
+}
+
+fn scan_at(reply: &[u8], sender: IpAddr, allowed: fn(&Ipv4Addr) -> bool) -> Result<Found, ReplyError> {
     let data = data(reply, "scan")?;
     let address = data.get("ip").and_then(Value::as_str).ok_or(ReplyError::NotGovee)?;
     let address: Ipv4Addr = address.parse().map_err(|_| ReplyError::NotLocal)?;
-    if !address.is_private() {
+    if !allowed(&address) {
         return Err(ReplyError::NotLocal);
     }
     from(address, sender)?;
