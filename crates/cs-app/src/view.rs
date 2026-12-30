@@ -1,7 +1,7 @@
 //! What the Home page says, worked out from the state. No window in here, so every sentence can be tested.
 
-use crate::scene::{Colours, LIGHTS, Light, Rgb};
-use crate::state::{Fan, LightDevice, Lighting, Look, State};
+use crate::scene::Rgb;
+use crate::state::{Fan, State};
 
 pub const NO_READING: &str = "No reading";
 
@@ -20,7 +20,6 @@ pub struct Home {
     pub scene: Option<usize>,
     pub fan_mode: String,
     pub safety: Safety,
-    pub colours: Colours,
     pub pretend: bool,
 }
 
@@ -82,7 +81,6 @@ pub fn home(state: &State) -> Home {
         scenes: shown.into_iter().map(str::to_owned).collect(),
         fan_mode: state.fan_mode.clone().unwrap_or_else(|| NO_READING.into()),
         safety: safety(state),
-        colours: colours(&state.lighting),
         pretend: state.health.mock,
     }
 }
@@ -199,80 +197,6 @@ fn safety(state: &State) -> Safety {
     }
 }
 
-/// A part shows its own look when it has one, else the look of the whole PC. The picture stands still for now.
-fn colours(lighting: &Lighting) -> Colours {
-    let whole = Look { effect: lighting.effect.clone(), color: lighting.color.clone(), brightness: lighting.brightness };
-    let mut looks = [const { None::<&Look> }; LIGHTS];
-    if let Some(own) = &lighting.part_looks {
-        for device in &lighting.devices {
-            for (light, keys) in keys(device) {
-                // The narrowest part wins, as in the service.
-                looks[light as usize] = keys.iter().rev().find_map(|key| own.get(key)).or(looks[light as usize]);
-            }
-        }
-    }
-    std::array::from_fn(|light| {
-        let look = looks[light].unwrap_or(&whole);
-        look_colours(look)[light % 3].dimmed(look.brightness)
-    })
-}
-
-/// The names under which a device's lights may have a look of their own, from wide to narrow. The first used header of
-/// the board carries the pump's ring of 12 LEDs and then the radiator fans, the second the case fans: the same reading
-/// as `SpatialEffects.PartName` and `Pieces` in the service.
-fn keys(device: &LightDevice) -> Vec<(Light, Vec<String>)> {
-    let id = &device.id;
-    let kind = device.kind.to_lowercase();
-    if kind.contains("ram") || kind.contains("memory") {
-        return vec![(Light::Memory, vec![id.clone()])];
-    }
-    if kind.contains("gpu") || kind.contains("graphics") {
-        return vec![(Light::Card, vec![id.clone()])];
-    }
-    if !kind.contains("motherboard") {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    let mut headers = 0;
-    for (index, zone) in device.zones.iter().flatten().enumerate() {
-        let (whole, header) = (vec![id.clone(), format!("{id}/zone/{index}")], zone.max_leds > zone.min_leds);
-        if !header {
-            found.push((Light::Board, whole));
-            continue;
-        }
-        if zone.led_count == 0 {
-            continue;
-        }
-        let piece =
-            |first: u32, count: u32| whole.iter().cloned().chain([format!("{id}/leds/{first}+{count}")]).collect::<Vec<_>>();
-        match headers {
-            0 => {
-                found.push((Light::Pump, piece(zone.first_led, 12)));
-                if zone.led_count > 12 {
-                    found.push((Light::Radiator, piece(zone.first_led + 12, zone.led_count - 12)));
-                }
-            }
-            1 => found.push((Light::CaseFans, whole)),
-            _ => {}
-        }
-        headers += 1;
-    }
-    found
-}
-
-/// An effect with several colours gets three that suit it.
-fn look_colours(look: &Look) -> [Rgb; 3] {
-    match look.effect.as_str() {
-        "Off" => [Rgb::DARK; 3],
-        "RainbowWave" | "ColorCycle" => [Rgb(255, 60, 60), Rgb(60, 220, 120), Rgb(70, 110, 255)],
-        "Aurora" => [Rgb(40, 220, 150), Rgb(60, 130, 255), Rgb(150, 80, 255)],
-        "Fire" | "Candle" => [Rgb(255, 90, 20), Rgb(255, 140, 40), Rgb(255, 60, 16)],
-        "OceanRipple" => [Rgb(20, 130, 255), Rgb(30, 210, 230), Rgb(40, 90, 230)],
-        "Plasma" => [Rgb(255, 60, 170), Rgb(120, 70, 255), Rgb(60, 130, 255)],
-        _ => [Rgb::parse(&look.color).unwrap_or(Rgb::WARM); 3],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,39 +243,6 @@ mod tests {
         let fan = |rpm| Fan { name: "Case fans".into(), rpm, ..Fan::default() };
         assert_eq!(fans(&[fan(Some(700.0)), fan(None), fan(Some(1000.4))]).1, "700 rpm");
         assert_eq!(rpm(12_005.0), "12,005 rpm");
-    }
-
-    /// The owner's board: its logo, the header with the pump and three radiator fans, and the one with the case fans.
-    #[test]
-    fn every_part_can_have_its_own_colour() {
-        let zone = |first_led, led_count, max_leds| Zone {
-            first_led,
-            led_count,
-            min_leds: if max_leds > led_count { 0 } else { max_leds },
-            max_leds,
-        };
-        let device = |id: &str, kind: &str, zones| LightDevice { id: id.into(), kind: kind.into(), zones: Some(zones) };
-        let look = |color: &str| Look { effect: "Static".into(), color: color.into(), brightness: 1.0 };
-        let own = [
-            ("board/zone/0", "#000001"),
-            ("board/zone/1", "#000002"),
-            ("board/leds/2+12", "#000003"),
-            ("board/zone/2", "#000004"),
-            ("gpu", "#000005"),
-        ];
-        let lighting = Lighting {
-            effect: "Static".into(),
-            color: "#0000FF".into(),
-            brightness: 1.0,
-            devices: vec![
-                device("board", "Motherboard", vec![zone(0, 2, 2), zone(2, 48, 120), zone(50, 36, 120), zone(86, 0, 120)]),
-                device("ram", "RAM", vec![zone(0, 10, 10)]),
-                device("gpu", "GPU", vec![zone(0, 4, 4)]),
-            ],
-            part_looks: Some(own.iter().map(|(key, color)| ((*key).to_owned(), look(color))).collect()),
-        };
-        assert_eq!(colours(&lighting).map(|c| c.2), [4, 2, 3, 255, 5, 1], "case fans, radiator, pump, RAM, card, board");
-        assert_eq!(colours(&Lighting { part_looks: None, ..lighting }), [Rgb(0, 0, 255); LIGHTS]);
     }
 
     #[test]

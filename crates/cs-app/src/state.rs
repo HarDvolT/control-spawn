@@ -27,7 +27,9 @@ pub struct System {
     pub cpu_temp: Option<f64>,
     pub cpu_load: Option<f64>,
     pub gpu_temp: Option<f64>,
+    pub gpu_load: Option<f64>,
     pub net_down_mbps: Option<f64>,
+    pub net_up_mbps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -46,6 +48,7 @@ pub struct Lighting {
     pub effect: String,
     pub color: String,
     pub brightness: f64,
+    pub speed: f64,
     pub devices: Vec<LightDevice>,
     /// Parts with their own effect: `device`, `device/zone/N` or `device/leds/first+count`.
     pub part_looks: Option<HashMap<String, Look>>,
@@ -57,6 +60,7 @@ pub struct Look {
     pub effect: String,
     pub color: String,
     pub brightness: f64,
+    pub speed: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -86,7 +90,16 @@ pub struct Lamp {
     pub on: bool,
     pub brightness: i32,
     pub color: String,
+    /// `own`, or a way to match the PC: `pc`, `average` or `map`.
     pub follow: String,
+    /// Set when it shows white of this warmth instead of `color`.
+    pub kelvin: Option<i32>,
+}
+
+impl Lamp {
+    pub fn matches_pc(&self) -> bool {
+        matches!(self.follow.as_str(), "pc" | "average" | "map")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -95,13 +108,21 @@ pub struct Appliance {
     pub name: String,
     pub connected: bool,
     pub status: String,
+    pub temperature: Option<f64>,
+    pub target_temperature: Option<f64>,
     pub remaining_minutes: Option<f64>,
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Router {
     pub connected: bool,
+    pub network: Option<String>,
+    /// How good the signal is, 0 to 100, and as 0 to 5 bars.
+    pub score: Option<i32>,
+    pub bars: Option<i32>,
+    pub ping_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

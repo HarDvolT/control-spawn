@@ -102,14 +102,14 @@ for g in ('case','rad','gpu'):
 def fan(loc,rot,grp,spin=0,nb=9,sc=1,frame=True):
     e=bpy.data.objects.new('fan',None); C.objects.link(e); e.location=loc; e.rotation_euler=rot; e.scale=(sc,sc,sc)
     if frame: ringframe(fanframe,e)
-    cyl((0,0,0),F*.155,.10,fanframe,parent=e,bev=.008)
-    for z in (.051,-.051): torus((0,0,z),F*.118,.0035,LED[grp],e)
+    cyl((0,0,0),F*.172,.10,fanframe,parent=e,bev=.008)
+    for z in (.051,-.051): torus((0,0,z),F*.135,.003,LED[grp],e)
     for b in range(nb):
         a0=2*math.pi*b/nb+spin; vs=[];fs=[]; nr,nc=12,9
         for i in range(nr):
-            u=i/(nr-1); R=F*(.15+.292*u)
+            u=i/(nr-1); R=F*(.165+.285*u)
             for j in range(nc):
-                v=j/(nc-1); ang=a0+(v-.5)*(.58+.08*u)*9/nb+.38*u; z=(.5-v)*(.085-.03*u)+.012*math.sin(v*math.pi)
+                v=j/(nc-1); ang=a0+(v-.5)*(.60-.02*u)*9/nb+.80*u**1.25; z=(.5-v)*(.085-.03*u)+.012*math.sin(v*math.pi)
                 vs.append((R*math.cos(ang),R*math.sin(ang),z))
         for i in range(nr-1):
             for j in range(nc-1): fs.append((i*nc+j,(i+1)*nc+j,(i+1)*nc+j+1,i*nc+j+1))
@@ -154,7 +154,7 @@ for x,s_ in ((-.96,1),(.80,-1)):
     for y in (-.40,.40):
         o=box((x,y,.04),(.24,.15,.085),rubber,.02); o.rotation_euler=(0,math.radians(9*s_),0)
 # The front: mesh with round edges, a solid rim at the top and bottom, and the wood strip at the far side.
-def frontwall(x1,r,z0,z1,m,pitch=.019,y1=Y1-.075):
+def frontwall(x1,r,z0,z1,m,pitch=.019,y1=Y1-.095):
     pts=[(XF,Y0)]+[(x1-r+r*math.sin(a),Y0+r-r*math.cos(a)) for a in [math.pi/2*i/12 for i in range(13)]]+[(x1,y1)]
     me=bpy.data.meshes.new('fw'); vs=[];fs=[];uvs=[];u=[0]
     for p,q in zip(pts,pts[1:]): u.append(u[-1]+math.dist(p,q))
@@ -165,11 +165,25 @@ def frontwall(x1,r,z0,z1,m,pitch=.019,y1=Y1-.075):
     o=bpy.data.objects.new('fw',me); C.objects.link(o); return finish(o,m)
 frontwall(X1,.10,Z0+.05,Z1-.05,mesh)
 for a,b_ in ((Z0,Z0+.055),(Z1-.055,Z1)): frontwall(X1+.002,.10,a,b_,steel)
-pts=[(XF,Y0)]+[(X1-.10+.10*math.sin(a),Y0+.10-.10*math.cos(a)) for a in [math.pi/2*i/12 for i in range(13)]]+[(X1,Y1-.075),(XF,Y1-.075)]
+pts=[(XF,Y0)]+[(X1-.10+.10*math.sin(a),Y0+.10-.10*math.cos(a)) for a in [math.pi/2*i/12 for i in range(13)]]+[(X1,Y1-.095),(XF,Y1-.095)]
 for z in (Z0+.004,Z1-.004):
     me=bpy.data.meshes.new('cap'); me.from_pydata([(x,y,z) for x,y in pts],[],[tuple(range(len(pts)))]); o=bpy.data.objects.new('cap',me); C.objects.link(o); finish(o,steel,smooth=False)
-box(((XF+X1)/2+.006,Y1-.035,(Z0+Z1)/2),(X1-XF+.02,.07,Z1-Z0),wood,.008)
-box(((XF+X1)/2-.03,Y1-.078,(Z0+Z1)/2),(X1-XF,.008,Z1-Z0-.03),dark,.001)
+box(((XF+X1)/2+.006,Y1-.046,(Z0+Z1)/2),(X1-XF+.02,.092,Z1-Z0),wood,.008)
+box(((XF+X1)/2-.03,Y1-.098,(Z0+Z1)/2),(X1-XF,.008,Z1-Z0-.03),dark,.001)
+# Behind the mesh is a steel plate, so only the three round openings show the fans.
+def plate(z,h,x=1.064):
+    vs=[];fs=[];seg=96;w0,w1=Y0+.045,Y1-.098
+    for i in range(seg):
+        a=2*math.pi*i/seg; c,s_=math.cos(a),math.sin(a); r=F*.466; cy_=-.01
+        k_=min(((w1 if c>0 else w0)-cy_)/c if abs(c)>1e-6 else 9,(h/2 if s_>0 else -h/2)/s_ if abs(s_)>1e-6 else 9)
+        vs+=[(x,cy_+r*c,z+r*s_),(x,cy_+k_*c,z+k_*s_)]
+    for i in range(seg): j=(i+1)%seg; fs.append((2*i,2*i+1,2*j+1,2*j))
+    me=bpy.data.meshes.new('pl'); me.from_pydata(vs,[],fs); o=bpy.data.objects.new('pl',me); C.objects.link(o); finish(o,dark,smooth=False)
+    for y,z_ in ((w0,z-h/2),(w0,z+h/2),(w1,z-h/2),(w1,z+h/2)): box((x-.002,y+(.02 if y<0 else -.02),z_),(.004,.05,.05),dark,0)
+for i in range(3): plate(.632+i*.594,.594)
+box((1.062,(Y0+Y1)/2-.027,.215),(.004,.91,.25),dark,0); box((1.062,(Y0+Y1)/2-.027,2.24),(.004,.91,.25),dark,0)
+box((.975,Y0+.04,(Z0+Z1)/2),(.185,.006,Z1-Z0-.03),dark,0)
+box((XF-.02,Y0+.032,(Z0+Z1)/2),(.03,.022,Z1-Z0-.03),dark,0)
 # ---- the board: IO cover, heatsinks, M.2 plates
 yb=Y1-.05
 box((-.46,yb,1.27),(1.18,.02,1.47),board,.004)
@@ -212,9 +226,11 @@ box((-.10,.02,2.275),(1.92,.60,.15),dark,.012)
 for i in range(3): fan((-.70+i*.585,.02,2.13),(0,0,0),'rad',i*.3,9)
 tube([(px+.13,yp-.20,pz+.13),(px+.32,yp-.38,1.80),(.28,yp-.46,1.86),(.66,.10,2.06),(.76,.12,2.22)],.034,rubber)
 tube([(px+.05,yp-.20,pz+.18),(px+.26,yp-.33,1.90),(.26,yp-.38,1.95),(.58,.20,2.10),(.68,.22,2.24)],.034,rubber)
+# Slot covers under the card.
+for q in range(4): box((X0+.028,.16,.60+q*.095),(.008,.40,.07),metal,.004)
 # ---- the case fans
-for i in range(3): fan((.995,-.03,.70+i*.60),(0,math.pi/2,0),'case',i*.25,9)
-fan((X0+.085,-.10,1.66),(0,math.pi/2,0),'case',.2,9)
+for i in range(3): fan((.995,-.01,.632+i*.594),(0,math.pi/2,0),'case',i*.25,9)
+fan((X0+.085,-.10,1.735),(0,math.pi/2,0),'case',.2,9)
 # room
 bpy.ops.mesh.primitive_plane_add(size=1); 
 def cyc():
