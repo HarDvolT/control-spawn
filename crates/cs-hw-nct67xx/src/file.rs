@@ -63,6 +63,12 @@ pub enum Distrust {
     Pump,
     #[error("it holds 100% on every header: the BIOS values were lost earlier in this boot")]
     FullSpeed,
+    #[error("there is no boot counter to compare, and the times don't match, so it may or may not be from this boot")]
+    CantTell,
+    #[error("Windows gives no boot counter, so this boot can't be told from others")]
+    NoBootId,
+    #[error("the chip may hold our own speeds, so it isn't read as the BIOS")]
+    ChipNotBios,
 }
 
 /// The mode and duty of every header, as the BIOS left them in one boot.
@@ -74,7 +80,8 @@ pub struct Baseline {
 
 impl Baseline {
     /// From values just read off the chip, or from a file. Refuses what a chip that can't be read gives.
-    pub fn new(boot: BootIdentity, regs: [HeaderRegs; HEADERS]) -> Result<Self, Distrust> {
+    /// Not public: a caller gets one from a [`crate::Verdict`], which knows when the chip may be read.
+    pub(crate) fn new(boot: BootIdentity, regs: [HeaderRegs; HEADERS]) -> Result<Self, Distrust> {
         let all = |byte| regs.iter().all(|r| r.mode == byte && r.duty == byte);
         if all(0) || all(255) {
             Err(Distrust::NoData)
@@ -89,7 +96,7 @@ impl Baseline {
     }
 
     /// Every header manual at 100%: saved when the real values were lost after we had written.
-    pub fn full_speed(boot: BootIdentity) -> Self {
+    pub(crate) fn full_speed(boot: BootIdentity) -> Self {
         Self { boot, regs: [FULL; HEADERS] }
     }
 
@@ -114,7 +121,7 @@ impl Baseline {
 }
 
 /// The bytes of `fans-written.json`.
-pub fn mark_bytes(boot: BootIdentity) -> Vec<u8> {
+pub(crate) fn mark_bytes(boot: BootIdentity) -> Vec<u8> {
     format!("{{{}}}", boot_fields(boot)).into_bytes()
 }
 

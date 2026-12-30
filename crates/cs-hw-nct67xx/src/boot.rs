@@ -23,19 +23,20 @@ pub(crate) enum When {
     ThisBoot,
     OtherBoot,
     Future,
+    CantTell,
 }
 
-/// Where a saved boot stands next to the running one. The counter decides; the time is for when one side has none.
+/// Where a saved boot stands next to the running one. The counter decides. Without it the time can only say "this boot":
+/// a clock can be moved, so times that don't match never prove another one.
 pub(crate) fn place(saved: BootIdentity, now_boot: BootIdentity, now: UnixMillis) -> When {
-    let ahead = saved.started_at.0 > now.0.saturating_add(TOLERANCE_MS as i64);
     match (saved.id, now_boot.id) {
         // The counter only goes up, so a higher one can't be from this PC's past.
         (Some(a), Some(b)) if a > b => When::Future,
         (Some(a), Some(b)) if a < b => When::OtherBoot,
-        _ if ahead => When::Future,
+        (Some(_), Some(_)) if saved.started_at.0 > now.0.saturating_add(TOLERANCE_MS as i64) => When::Future,
         (Some(_), Some(_)) => When::ThisBoot,
         _ if saved.started_at.0.abs_diff(now_boot.started_at.0) < TOLERANCE_MS => When::ThisBoot,
-        _ => When::OtherBoot,
+        _ => When::CantTell,
     }
 }
 
@@ -141,8 +142,10 @@ mod tests {
         for (a, b) in [(None, None), (None, Some(412)), (Some(412), None)] {
             assert_eq!(placed(boot(a, 119_999), boot(b, 0)), When::ThisBoot);
             assert_eq!(placed(boot(a, -119_999), boot(b, 0)), When::ThisBoot);
-            assert_eq!(placed(boot(a, 120_000), boot(b, 0)), When::OtherBoot);
-            assert_eq!(placed(boot(a, -120_000), boot(b, 0)), When::OtherBoot);
+            // Further apart could be another boot, or this one with its clock moved.
+            for off in [120_000, -120_000, 86_400_000, -86_400_000] {
+                assert_eq!(placed(boot(a, off), boot(b, 0)), When::CantTell, "{off}");
+            }
         }
     }
 
@@ -150,7 +153,7 @@ mod tests {
     fn a_start_after_now_is_from_the_future() {
         assert_eq!(placed(boot(Some(412), 3_720_001), boot(Some(412), 0)), When::Future);
         assert_eq!(placed(boot(Some(412), 3_720_000), boot(Some(412), 0)), When::ThisBoot);
-        assert_eq!(placed(boot(None, 3_720_001), boot(None, 0)), When::Future);
+        assert_eq!(placed(boot(None, 3_720_001), boot(None, 0)), When::CantTell);
     }
 
     #[test]
