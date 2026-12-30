@@ -90,7 +90,7 @@ pub struct SafetyStatus {
     pub failsafe: Option<Failsafe>,
     /// Failed reads in a row, counted to 3.
     pub failures: u8,
-    /// False when the CPU reading is stale: FanGuard then gets no beat.
+    /// False without a CPU reading, or with a stale one: FanGuard then gets no beat.
     pub may_beat: bool,
     pub test: TestStatus,
     pub fans: [Option<Shown>; 6],
@@ -149,11 +149,9 @@ impl LogicState {
         }
     }
 
-    /// Sets up a header, or gives it back to the BIOS with None. On an error nothing changes.
+    /// Sets up a header, or gives it back to the BIOS with None. A curve that follows a sensor never read is taken all
+    /// the same: every fan then runs at full speed until that sensor has been read, and the error names it.
     pub fn set_fan(&mut self, header: CurveHeader, settings: Option<FanSettings>) -> Result<(), NotArmed> {
-        if let Some(settings) = settings {
-            self.need(settings.source.needs())?;
-        }
         let slot = &mut self.fans[header.index()];
         *slot = settings.map(|settings| {
             let mut engine = slot.map_or_else(Engine::default, |fan| fan.engine);
@@ -162,16 +160,15 @@ impl LogicState {
             }
             Fan { settings, engine }
         });
-        Ok(())
+        settings.map_or(Ok(()), |settings| self.need(settings.source.needs()))
     }
 
-    /// Takes over what an earlier fan test found. A bad value is refused, and the old one stays.
+    /// Takes over what an earlier fan test found. A value outside 0 to 100 is damaged: the fan runs at full speed until
+    /// a good one is set, and the error says so. Pass NaN for a saved value that can't be read.
     pub fn set_stops_below(&mut self, header: CurveHeader, percent: Option<f64>) -> Result<(), BadFloor> {
-        if percent.is_some_and(|p| !(0.0..=100.0).contains(&p)) {
-            return Err(BadFloor);
-        }
-        self.stops_below[header.index()] = percent;
-        Ok(())
+        let good = percent.is_none_or(|p| (0.0..=100.0).contains(&p));
+        self.stops_below[header.index()] = if good { percent } else { Some(100.0) };
+        if good { Ok(()) } else { Err(BadFloor) }
     }
 
     /// The speed below which a standing fan is no stall, for [`crate::StallWatch`].
@@ -221,14 +218,16 @@ pub fn tick(state: &mut LogicState, input: &TickInput) -> (FanFrame, SafetyStatu
     state.last = Some(input.now);
 
     let hot = input.temps.iter().find_map(hot);
-    let missing = state.listed.iter().any(|&(id, kind)| !read_well(input.temps, id, kind));
-    state.failures = if missing { (state.failures + 1).min(FAILURES) } else { 0 };
     // One that turns up late, such as a hotspot, must not be able to vanish unnoticed either.
     for reading in input.temps {
         if reading.celsius().is_some() && !state.listed.iter().any(|&(id, _)| id == reading.id) {
             state.listed.push((reading.id, reading.kind));
         }
     }
+    // A curve that follows a sensor never read counts as a failed read, as in C#.
+    let unread = state.fans.iter().flatten().any(|fan| state.need(fan.settings.source.needs()).is_err());
+    let missing = unread || state.listed.iter().any(|&(id, kind)| !read_well(input.temps, id, kind));
+    state.failures = if missing { (state.failures + 1).min(FAILURES) } else { 0 };
     let full_speed = hot
         .map(FullSpeed::Hot)
         .or(missing.then_some(FullSpeed::MissingReading))
@@ -283,7 +282,9 @@ pub fn tick(state: &mut LogicState, input: &TickInput) -> (FanFrame, SafetyStatu
         state.test = None;
     }
 
-    let may_beat = !input.temps.iter().any(|t| t.kind == SensorKind::Cpu && t.value == Reading::Stale);
+    // A read that just failed still beats: the fans are at 100%, and without a beat the BIOS would take them.
+    let mut cpu = input.temps.iter().filter(|t| t.kind == SensorKind::Cpu).peekable();
+    let may_beat = cpu.peek().is_some() && cpu.all(|t| t.value != Reading::Stale);
     (frame, SafetyStatus { full_speed, failsafe, failures: state.failures, may_beat, test, fans: shown })
 }
 
@@ -440,7 +441,51 @@ mod tests {
         let two = &temps(45.0, 40.0)[..2];
         let mut state = LogicState::arm([None; 6], two).unwrap();
         assert_eq!(state.set_fan(CurveHeader::H1, follows(Source::Maximum)), Err(NotArmed(SensorKind::Board)));
-        assert_eq!(at(&mut state, 0, two).0, FanFrame::default());
+        assert_eq!(at(&mut state, 0, two).0.fans[0], Some(Duty::FULL));
+    }
+
+    #[test]
+    fn a_fan_moved_to_a_sensor_never_read_means_full_speed_until_it_is_read() {
+        let all = temps(45.0, 40.0);
+        let no_board = &all[..BOARD];
+        let both = [follows(Source::Cpu), follows(Source::Cpu), None, None, None, None];
+        let mut state = LogicState::arm(both, no_board).unwrap();
+        for second in 0..30 {
+            at(&mut state, second, no_board);
+        }
+        assert_eq!(state.set_fan(CurveHeader::H2, follows(Source::Board)), Err(NotArmed(SensorKind::Board)));
+        for second in 30..33 {
+            let (frame, status) = at(&mut state, second, no_board);
+            assert_eq!(frame.fans[..2], [Some(Duty::FULL); 2]);
+            assert_eq!(status.full_speed, Some(FullSpeed::MissingReading));
+            assert_eq!(status.failsafe.is_some(), second == 32);
+        }
+        let (frame, status) = at(&mut state, 33, &all);
+        assert_eq!((status.full_speed, status.failsafe), (None, None));
+        assert_eq!(percent(frame), 90.0, "follows the new curve from full speed");
+    }
+
+    #[test]
+    fn no_beat_without_a_cpu_reading() {
+        let all = temps(45.0, 40.0);
+        let mut state = armed(Source::Cpu);
+        assert!(at(&mut state, 0, &all).1.may_beat);
+        assert!(!at(&mut state, 1, &[]).1.may_beat);
+        assert!(!at(&mut state, 2, &all[GPU..]).1.may_beat);
+    }
+
+    #[test]
+    fn a_damaged_stop_speed_keeps_the_fan_at_full_speed_until_a_good_one() {
+        for damaged in [100.5, 1000.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut state = armed(Source::Cpu);
+            settle(&mut state);
+            assert_eq!(state.set_stops_below(CurveHeader::H2, Some(damaged)), Err(BadFloor));
+            assert_eq!(percent(at(&mut state, 30, &temps(45.0, 40.0)).0), 100.0, "{damaged}");
+            assert_eq!(settle_from(&mut state, 31), 100.0, "{damaged}");
+            assert_eq!(state.stall_floors()[1], 100.0);
+            assert_eq!(state.set_stops_below(CurveHeader::H2, Some(30.0)), Ok(()));
+            assert_eq!(settle_from(&mut state, 61), 39.5);
+        }
     }
 
     #[test]
@@ -502,7 +547,6 @@ mod tests {
     fn a_missing_rpm_ends_the_test_and_changes_nothing() {
         let mut state = armed(Source::Cpu);
         state.set_stops_below(CurveHeader::H2, Some(50.0)).unwrap();
-        assert_eq!(state.set_stops_below(CurveHeader::H2, Some(f64::NAN)), Err(BadFloor));
         state.start_test(CurveHeader::H2).unwrap();
         let input = TickInput { now: Duration::ZERO, temps: &temps(45.0, 40.0), rpm: [Reading::Failed; 6] };
         let status = tick(&mut state, &input).1;
