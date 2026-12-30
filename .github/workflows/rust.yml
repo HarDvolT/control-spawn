@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.89 --profile minimal
-      - run: cargo +1.89 check --locked -p cs-model -p cs-ipc -p cs-plugin-protocol
+      - run: cargo +1.89 check --locked -p cs-model -p cs-ipc -p cs-plugin-protocol -p cs-device-protocols
   supply:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

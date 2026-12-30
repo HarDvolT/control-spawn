@@ -109,6 +109,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-device-protocols"
+version = "0.0.0"
+dependencies = [
+ "cs-model",
+ "proptest",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "cs-ipc"
 version = "0.0.0"
 dependencies = [
