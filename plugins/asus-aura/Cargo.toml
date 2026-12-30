@@ -1,0 +1,24 @@
+[package]
+name = "controlspawn-asus-aura"
+version = "0.1.0"
+description = "Builds and reads the USB messages of the ASUS Aura light controller 0B05:19AF. Opens no device and can't save to it."
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+repository = "https://github.com/HarDvolT/control-spawn"
+publish = false
+
+# Standalone for now. Delete this line when plugins/asus-aura joins the repository's Cargo workspace.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[dependencies]
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
