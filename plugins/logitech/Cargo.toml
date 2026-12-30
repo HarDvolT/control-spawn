@@ -1,0 +1,17 @@
+[package]
+name = "controlspawn-logitech"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0 AND MIT"
+description = "Builds and reads the HID++ 2.0 messages of the Logitech PRO X Superlight 2. Opens no device."
+publish = false
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
