@@ -121,7 +121,7 @@ struct Fan {
 
 #[derive(Debug, Clone)]
 pub struct LogicState {
-    /// Every sensor that read well when the logic was armed. One that goes missing is a failed read.
+    /// Every sensor that has read well, at arming or since. One that goes missing is a failed read.
     listed: Vec<(SensorId, SensorKind)>,
     fans: [Option<Fan>; 6],
     stops_below: [Option<f64>; 6],
@@ -158,7 +158,7 @@ impl LogicState {
         *slot = settings.map(|settings| {
             let mut engine = slot.map_or_else(Engine::default, |fan| fan.engine);
             if slot.is_some_and(|fan| fan.settings.source != settings.source) {
-                engine.forget_temperature();
+                engine.change_source();
             }
             Fan { settings, engine }
         });
@@ -223,6 +223,12 @@ pub fn tick(state: &mut LogicState, input: &TickInput) -> (FanFrame, SafetyStatu
     let hot = input.temps.iter().find_map(hot);
     let missing = state.listed.iter().any(|&(id, kind)| !read_well(input.temps, id, kind));
     state.failures = if missing { (state.failures + 1).min(FAILURES) } else { 0 };
+    // One that turns up late, such as a hotspot, must not be able to vanish unnoticed either.
+    for reading in input.temps {
+        if reading.celsius().is_some() && !state.listed.iter().any(|&(id, _)| id == reading.id) {
+            state.listed.push((reading.id, reading.kind));
+        }
+    }
     let full_speed = hot
         .map(FullSpeed::Hot)
         .or(missing.then_some(FullSpeed::MissingReading))
@@ -263,6 +269,9 @@ pub fn tick(state: &mut LogicState, input: &TickInput) -> (FanFrame, SafetyStatu
                     }
                     Step::Done(map) => {
                         state.stops_below[index] = map.stops_below;
+                        // This tick's speed was worked out with the old floor.
+                        let floor = measure::floor(map.stops_below);
+                        frame.fans[index] = frame.fans[index].map(|duty| Duty::of(duty.percent().max(floor)));
                         TestStatus::Done { header, map }
                     }
                     Step::LostRpm => TestStatus::Aborted { header, why: Aborted::LostRpm },
@@ -502,12 +511,62 @@ mod tests {
     }
 
     #[test]
-    fn a_fan_that_now_follows_another_sensor_drops_the_old_average() {
+    fn a_fan_that_moves_to_a_hotter_sensor_follows_it_at_once() {
         let mut state = armed(Source::Cpu);
         settle(&mut state);
         let silent = FanSettings { curve: Profile::Silent.curve(), source: Source::Gpu, ..FanSettings::default() };
         state.set_fan(CurveHeader::H2, Some(silent)).unwrap();
         let status = at(&mut state, 30, &temps(45.0, 80.0)).1;
         assert_eq!(status.fans[1].and_then(|shown| shown.following), Some(80.0));
+    }
+
+    #[test]
+    fn moving_to_a_cooler_sensor_does_not_slow_the_fan_on_that_tick() {
+        let mut state = armed(Source::Gpu);
+        let hot = temps(45.0, 80.0);
+        for second in 0..30 {
+            at(&mut state, second, &hot);
+        }
+        state.set_fan(CurveHeader::H2, follows(Source::Cpu)).unwrap();
+        let (frame, status) = at(&mut state, 30, &hot);
+        assert_eq!((percent(frame), status.fans[1].and_then(|shown| shown.following)), (100.0, Some(80.0)));
+        // Then the average comes down to the new sensor as usual.
+        for second in 31..90 {
+            at(&mut state, second, &hot);
+        }
+        assert!(percent(at(&mut state, 90, &hot).0) < 50.0);
+    }
+
+    #[test]
+    fn a_sensor_that_turns_up_late_cannot_vanish_unnoticed() {
+        let all = temps(45.0, 40.0);
+        let without_hotspot = &all[..HOTSPOT];
+        let mut state = LogicState::arm([None, follows(Source::Gpu), None, None, None, None], without_hotspot).unwrap();
+        let mut hotspot = all;
+        hotspot[HOTSPOT].value = Reading::Fresh(88.0);
+        at(&mut state, 0, without_hotspot);
+        at(&mut state, 1, &hotspot);
+        let (frame, status) = at(&mut state, 2, without_hotspot);
+        assert_eq!(status.full_speed, Some(FullSpeed::MissingReading));
+        assert_eq!(percent(frame), 100.0);
+    }
+
+    #[test]
+    fn the_tick_that_ends_a_test_already_keeps_the_new_floor() {
+        let mut state = armed(Source::Cpu);
+        state.start_test(CurveHeader::H2).unwrap();
+        let mut held = 100.0;
+        for second in 0..60 {
+            let rpm = [Reading::Fresh(if held < 40.0 { 0.0 } else { 900.0 }); 6];
+            let input = TickInput { now: Duration::from_secs(second), temps: &temps(45.0, 40.0), rpm };
+            let (frame, status) = tick(&mut state, &input);
+            held = percent(frame);
+            if matches!(status.test, TestStatus::Done { .. }) {
+                // The curve alone asks for 39.5 here, where this fan stands still.
+                assert_eq!(held, 45.0);
+                return;
+            }
+        }
+        panic!("the test never finished");
     }
 }

@@ -7,7 +7,8 @@
 //! - **The pump has no speed here.** [`CurveHeader`] has no value for it, so the writer alone sets it, to 100%.
 //! - **A header nobody set up gets no speed.** The BIOS keeps it.
 //!
-//! Nothing here does I/O or reads a clock. Times are a [`std::time::Duration`] since any fixed start.
+//! Nothing here does I/O or reads a clock. Times are a [`std::time::Duration`] since any fixed start. Take them from a
+//! clock that runs on through sleep, or a reading from before a sleep looks new after it.
 
 #![forbid(unsafe_code)]
 

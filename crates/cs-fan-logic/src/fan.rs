@@ -84,6 +84,8 @@ pub(crate) struct Engine {
     previous: Option<f64>,
     averaged: Option<f64>,
     target: f64,
+    /// It follows another sensor since the last tick.
+    moved: bool,
 }
 
 impl Engine {
@@ -96,9 +98,12 @@ impl Engine {
         let seconds = elapsed.as_secs_f64();
         // A one-second spike moves the average a little, heat that stays moves it all the way.
         let averaged = match self.averaged {
+            // Just moved to another sensor: the hotter of old and new, so the change itself never slows the fan.
+            Some(before) if self.moved => before.max(celsius),
             Some(before) if ramp.averaging > 0.0 => before + (celsius - before) * (1.0 - (-seconds / ramp.averaging).exp()),
             _ => celsius,
         };
+        self.moved = false;
         self.averaged = Some(averaged);
         let accepted = match self.accepted {
             Some(accepted) if (averaged - accepted).abs() < hold.degrees() => accepted,
@@ -120,10 +125,11 @@ impl Engine {
         100.0
     }
 
-    /// For a fan that now follows another sensor: the old average says nothing about it.
-    pub fn forget_temperature(&mut self) {
+    /// For a fan that now follows another sensor. It keeps the highest temperature it was acting on until the next tick.
+    pub fn change_source(&mut self) {
+        self.averaged = self.averaged.map(|averaged| self.accepted.map_or(averaged, |accepted| averaged.max(accepted)));
         self.accepted = None;
-        self.averaged = None;
+        self.moved = true;
     }
 
     pub fn target(&self) -> f64 {

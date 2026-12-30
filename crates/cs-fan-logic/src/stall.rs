@@ -72,13 +72,22 @@ impl StallWatch {
         let Some(speeds) = speeds else { return Vec::new() };
         let mut started = Vec::new();
         for ((header, tachometer), floor) in CurveHeader::ALL.into_iter().zip(speeds.fans).zip(floors) {
+            let fan = FanId::Curve(header);
             let turning = tachometer.rpm.is_some_and(|rpm| rpm > 0.0);
-            // Below its floor a fan is meant to stop.
-            let driven = tachometer.duty.is_some_and(|duty| duty >= floor) && testing != Some(header);
-            if self.one(FanId::Curve(header), now, turning, driven) {
-                started.push(FanId::Curve(header));
+            // A fan being tested is meant to stop.
+            if testing == Some(header) {
+                self.seen[fan.index()] |= turning;
+                self.since[fan.index()] = None;
+                self.stalled[fan.index()] = false;
+                continue;
+            }
+            let driven = tachometer.duty.is_some_and(|duty| duty >= floor);
+            if self.one(fan, now, turning, driven) {
+                started.push(fan);
             }
         }
+        // Any rpm means something is on the header: a pump that only ever crawls must not pass for an empty one.
+        self.seen[FanId::Pump.index()] |= speeds.pump_rpm.is_some_and(|rpm| rpm > 0.0);
         let turning = speeds.pump_rpm.is_some_and(|rpm| rpm >= PUMP_STOPPED_BELOW);
         if self.one(FanId::Pump, now, turning, true) {
             started.push(FanId::Pump);
@@ -90,9 +99,14 @@ impl StallWatch {
     fn one(&mut self, fan: FanId, now: Duration, turning: bool, driven: bool) -> bool {
         let i = fan.index();
         self.seen[i] |= turning;
-        if turning || !self.seen[i] || !driven {
+        if turning || !self.seen[i] {
             self.since[i] = None;
             self.stalled[i] = false;
+            return false;
+        }
+        // Below its floor a fan may stand, so no new warning. One already given stays: the fan hasn't turned since.
+        if !driven {
+            self.since[i] = None;
             return false;
         }
         let since = self.since[i].map_or(now, |since| since.min(now));
@@ -133,6 +147,33 @@ mod tests {
         assert!(tick(&mut watch, 7, speeds(None, Some(0.0))).is_empty());
         tick(&mut watch, 8, speeds(None, Some(2750.0)));
         assert!(!watch.is_stalled(FanId::Pump));
+    }
+
+    #[test]
+    fn a_pump_that_only_ever_crawls_is_a_stall() {
+        let mut watch = StallWatch::default();
+        for second in 0..5 {
+            assert!(tick(&mut watch, second, speeds(None, Some(300.0))).is_empty());
+        }
+        assert_eq!(tick(&mut watch, 5, speeds(None, Some(300.0))), [FanId::Pump]);
+        assert!(watch.pump_seen());
+    }
+
+    #[test]
+    fn a_stall_stays_when_the_curve_drops_below_the_floor() {
+        let mut watch = StallWatch::default();
+        tick(&mut watch, 0, speeds(Some((1200.0, 40.0)), Some(2800.0)));
+        for second in 1..=6 {
+            tick(&mut watch, second, speeds(Some((0.0, 40.0)), Some(2800.0)));
+        }
+        assert!(watch.is_stalled(RADIATOR));
+        assert!(tick(&mut watch, 7, speeds(Some((0.0, 20.0)), Some(2800.0))).is_empty());
+        assert!(watch.is_stalled(RADIATOR), "it still hasn't turned");
+        for second in 8..=20 {
+            assert!(tick(&mut watch, second, speeds(Some((0.0, 40.0)), Some(2800.0))).is_empty(), "told once");
+        }
+        tick(&mut watch, 21, speeds(Some((600.0, 20.0)), Some(2800.0)));
+        assert!(!watch.is_stalled(RADIATOR));
     }
 
     #[test]

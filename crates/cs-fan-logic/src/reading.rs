@@ -17,11 +17,13 @@ pub enum Reading<T> {
 
 impl<T: Copy> Reading<T> {
     /// `read_started` and `now` are on the same clock. A read that "starts later than now" counts as stale.
+    /// So does an old failure: a reader that hung after one must not keep FanGuard's beat going.
     pub fn aged(value: Option<T>, read_started: Duration, now: Duration) -> Self {
+        let recent = now.checked_sub(read_started).is_some_and(|age| age < MAX_AGE);
         match value {
+            _ if !recent => Self::Stale,
+            Some(value) => Self::Fresh(value),
             None => Self::Failed,
-            Some(value) if now.checked_sub(read_started).is_some_and(|age| age < MAX_AGE) => Self::Fresh(value),
-            Some(_) => Self::Stale,
         }
     }
 
@@ -119,6 +121,12 @@ mod tests {
         assert_eq!(Reading::aged(Some(40.0), at(1000), at(3000)), Reading::Stale);
         assert_eq!(Reading::aged(Some(40.0), at(1000), at(999)), Reading::Stale);
         assert_eq!(Reading::<f64>::aged(None, at(0), at(0)), Reading::Failed);
+    }
+
+    #[test]
+    fn an_old_failure_is_stale() {
+        let at = Duration::from_secs;
+        assert_eq!(Reading::<f64>::aged(None, at(1), at(60)), Reading::Stale);
     }
 
     #[test]
