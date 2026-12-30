@@ -106,7 +106,6 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 name = "control-spawn-fuzz"
 version = "0.0.0"
 dependencies = [
- "controlspawn-openrgb",
  "cs-device-protocols",
  "cs-ipc",
  "cs-model",
@@ -116,14 +115,11 @@ dependencies = [
  "libfuzzer-sys",
  "md-5",
  "mihome",
+ "openrgb",
  "serde_json",
  "tokio",
  "zlt",
 ]
-
-[[package]]
-name = "controlspawn-openrgb"
-version = "0.1.0"
 
 [[package]]
 name = "core-foundation"
@@ -444,6 +440,14 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "openrgb"
+version = "0.1.0"
+dependencies = [
+ "cs-plugin-sdk",
+ "tokio",
+]
 
 [[package]]
 name = "openssl"
