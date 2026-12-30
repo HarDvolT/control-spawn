@@ -281,7 +281,9 @@ impl Lamp {
                     events.push(Event::Refused { method: command.message().0.name(), why });
                 }
             }
-            (asked, Outcome::Unanswered) => {
+            (Some(Asked::Info), Outcome::Missed) => self.next_info = now + INFO_AGAIN_AFTER,
+            // A late answer to an old question doesn't mean this one was heard.
+            (asked, Outcome::Missed | Outcome::Unanswered) => {
                 self.read_first = true;
                 // Setting a value twice does no harm. Losing it does.
                 if let Some(Asked::Set(command)) = asked

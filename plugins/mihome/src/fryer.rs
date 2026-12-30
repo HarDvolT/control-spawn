@@ -190,6 +190,7 @@ impl Fryer {
                     }
                 }
                 Outcome::Refused(why) => events.push(Event::Refused { method: Method::Info.name(), why }),
+                Outcome::Missed => {}
                 // The session waits by itself before it looks again.
                 Outcome::Unanswered => self.next_info = now,
             }
@@ -224,6 +225,8 @@ impl Fryer {
                 self.start_over();
                 events.push(Event::Refused { method: Method::GetProperties.name(), why });
             }
+            // It reads again at its usual time.
+            Outcome::Missed => self.start_over(),
             Outcome::Unanswered => {
                 self.start_over();
                 self.next_read = now;
