@@ -4,14 +4,21 @@
 //! our minisign signature over that list. [`Verifier::check`] says yes only when the signature is ours, the folder holds
 //! exactly the listed files, and the list is for this plugin and this version. Everything else is a no.
 //!
-//! **What this can't cover.** It says what was in the folder while it looked, and nothing about a moment later.
-//! - A file can be changed between the check and the start, or while the plugin runs and loads more files. So the folder
-//!   must be one that only admins (or, for plugins from others, only core) can write to, never the user or the plugin.
-//!   The caller checks at every start, right before it, and starts [`Checked::program`] and nothing else.
-//! - The folders above the plugin's folder aren't looked at. They need the same protection.
-//! - NTFS alternate data streams and hard links aren't seen. Whoever can make one can already write there.
+//! **What this can't cover, and the caller has to.** It says what was in the folder while it looked, and nothing about a
+//! moment later.
+//! - A file can be changed or added between the check and the start, or while the plugin runs and loads more files. So
+//!   only admins (or, for plugins from others, only core) may be able to write to the folder, everything in it and the
+//!   folders above it, never the user or the plugin. Check at every start, right before it, and start
+//!   [`Checked::program`] and nothing else.
+//! - Permissions aren't looked at. A file that was moved or hard linked into the folder can keep the permissions it had,
+//!   and a program that opened it earlier can still write to it. So install by writing new files into a new folder.
+//! - NTFS alternate data streams aren't seen. Never load or read one.
 //! - DLLs that Windows loads from outside the folder aren't checked.
 //! - An older plugin that we once signed still passes, unless it is on the block list.
+//! - Which key is which. The key for [`Verifier::official`] must never sign a plugin from others, and only the folder
+//!   that admins alone can write to should be checked with it.
+//! - Two plugins with one id. A plugin from others must not get the id of one of ours, or it would get that plugin's
+//!   settings and secrets. Nothing here knows which ids are ours.
 
 mod folder;
 mod list;
@@ -40,7 +47,7 @@ const MAX_SIGNATURE: u64 = 16 * 1024;
 pub enum NotTrusted {
     #[error("the key that plugins are checked with can't be read")]
     BadKey,
-    #[error("the plugin's folder isn't an ordinary folder")]
+    #[error("the plugin's folder isn't an ordinary folder with a full path")]
     BadFolder,
     #[error("the plugin isn't signed: {0} is missing")]
     NotSigned(&'static str),
@@ -92,8 +99,16 @@ pub enum NotTrusted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocked {
     pub id: PluginId,
-    /// `None` blocks every version.
+    /// `None` blocks every version. A version without build metadata (`+...`) blocks all its builds.
     pub version: Option<Version>,
+}
+
+impl Blocked {
+    fn covers(&self, id: &PluginId, version: &Version) -> bool {
+        // `==` would let `1.0.0+2` past a block of `1.0.0`.
+        let same = |v: &Version| v.cmp_precedence(version).is_eq() && (v.build.is_empty() || v.build == version.build);
+        self.id == *id && self.version.as_ref().is_none_or(same)
+    }
 }
 
 /// A plugin that passed every check, at the time of the check.
@@ -144,18 +159,20 @@ impl Verifier {
         Ok(Self { key: Box::new(Minisign(key)), trust, blocked: Vec::new() })
     }
 
-    /// The caller must have checked where this list came from: nothing here reads or verifies a block list.
+    /// Adds to what is blocked, so that a second list can't undo the first. The caller must have checked where the list
+    /// came from: nothing here reads or verifies a block list.
     pub fn block(mut self, blocked: Vec<Blocked>) -> Self {
-        self.blocked = blocked;
+        self.blocked.extend(blocked);
         self
     }
 
-    /// `folder` is named after the plugin, and `sdk` is the plugin kit the host serves. See the crate's notes for what
-    /// the caller has to do so that the answer still holds when the plugin starts.
+    /// `folder` is the full path of a folder named after the plugin, and `sdk` is the plugin kit the host serves. See the
+    /// crate's notes for what the caller has to do so that the answer still holds when the plugin starts.
     pub fn check(&self, folder: &Path, sdk: &Version) -> Result<Checked, NotTrusted> {
         // Without a slash at the end, which would make a link look like the folder it points to.
         let folder: PathBuf = folder.components().collect();
-        if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        // A path that isn't full could mean another folder by the time the program is started.
+        if !folder.is_absolute() || !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             return Err(NotTrusted::BadFolder);
         }
         let name = folder.file_name().and_then(|n| n.to_str()).ok_or(NotTrusted::BadFolder)?;
@@ -167,7 +184,7 @@ impl Verifier {
         self.key.check(&signed, &signature)?;
         let list = list::read(&signed)?;
 
-        if self.blocked.iter().any(|b| b.id == list.id && b.version.as_ref().is_none_or(|v| *v == list.version)) {
+        if self.blocked.iter().any(|b| b.covers(&list.id, &list.version)) {
             return Err(NotTrusted::Blocked);
         }
         folder::nothing_else(&folder, &list.names)?;

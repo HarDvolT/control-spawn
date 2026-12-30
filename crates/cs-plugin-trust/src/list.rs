@@ -8,10 +8,12 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::fmt;
+use std::marker::PhantomData;
 
 use cs_model::{PluginId, device::is_reserved_on_windows};
 use semver::Version;
-use serde::Deserialize;
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 
 use crate::{LIST, NotTrusted, SIGNATURE};
 
@@ -23,20 +25,46 @@ pub const MAX_FILES: usize = 1000;
 pub const MAX_FILE: u64 = 64 << 20;
 /// All its files together. They are all hashed at every start, so this is also a limit on how long that takes.
 pub const MAX_TOTAL: u64 = 256 << 20;
-/// Leaves room for the folder in front within what old Windows calls accept.
+/// Keeps paths short, as old Windows calls stop at 260 characters and the folder in front takes some of them.
 const MAX_PATH: usize = 160;
 const FORMAT: u32 = 1;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Written {
+/// Read first and alone, so that a newer list is called newer, whatever else is in it.
+#[derive(serde::Deserialize)]
+struct Kind {
     format: u32,
-    id: PluginId,
-    version: Version,
-    files: Vec<File>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    #[serde(rename = "format")]
+    _format: u32,
+    id: PluginId,
+    version: Version,
+    files: Vec<Object<File>>,
+}
+
+/// Only `{...}`. A derived struct also reads `[...]` with the values in order, which is not our format.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OnlyMap<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OnlyMap<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        deserializer.deserialize_map(OnlyMap(PhantomData))
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct File {
     pub path: String,
@@ -83,16 +111,18 @@ pub(crate) struct List {
 
 /// Only for bytes whose signature was checked. The limits hold anyway: we can sign a mistake.
 pub(crate) fn read(bytes: &[u8]) -> Result<List, NotTrusted> {
-    let written: Written = serde_json::from_slice(bytes).map_err(|_| NotTrusted::BadList)?;
-    if written.format != FORMAT {
+    let Object(kind) = serde_json::from_slice::<Object<Kind>>(bytes).map_err(|_| NotTrusted::BadList)?;
+    if kind.format != FORMAT {
         return Err(NotTrusted::UnknownFormat);
     }
+    let Object(written) = serde_json::from_slice::<Object<Written>>(bytes).map_err(|_| NotTrusted::BadList)?;
     if written.files.len() > MAX_FILES {
         return Err(NotTrusted::TooManyFiles);
     }
+    let files: Vec<File> = written.files.into_iter().map(|Object(file)| file).collect();
     let mut names = Names::default();
     let mut total = 0u64;
-    for file in &written.files {
+    for file in &files {
         let path = file.path.as_str();
         if !is_safe(path) {
             return Err(NotTrusted::UnsafePath(shortened(path)));
@@ -113,7 +143,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<List, NotTrusted> {
     if total > MAX_TOTAL {
         return Err(NotTrusted::TooBigTogether);
     }
-    Ok(List { id: written.id, version: written.version, files: written.files, names })
+    Ok(List { id: written.id, version: written.version, files, names })
 }
 
 fn shortened(path: &str) -> String {
@@ -127,8 +157,13 @@ pub(crate) fn is_safe(path: &str) -> bool {
         && path.split('/').all(|part| {
             let plain = part.bytes().all(|b| (b == b' ' || b.is_ascii_graphic()) && !br#"\:*?"<>|"#.contains(&b));
             // `..` and `.` end with a dot, and `//server` and `/x` have an empty part.
-            plain && !part.is_empty() && !part.ends_with(['.', ' ']) && !is_device(part)
+            plain && !part.is_empty() && !part.ends_with(['.', ' ']) && !is_device(part) && !is_short_name(part)
         })
+}
+
+/// `LONGFI~1.DLL` is the second name Windows may give `longfilename.dll`. Listed, it would open that other file.
+fn is_short_name(part: &str) -> bool {
+    part.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
 }
 
 /// `nul`, `NUL.txt` and `nul .txt` are all the device.

@@ -223,6 +223,36 @@ fn a_blocked_plugin_does_not_start() {
 }
 
 #[test]
+fn another_build_of_a_blocked_version_is_blocked_too() {
+    let plugin = Plugin::new("blocked-build");
+    let mut list = plugin.list(&FILES);
+    list["version"] = json!("1.0.0+2");
+    plugin.sign(&list);
+    let check = |version: &str| {
+        let blocked = vec![Blocked { id: ID.parse().unwrap(), version: Some(version.parse().unwrap()) }];
+        verifier(Trust::Official).block(blocked).check(&plugin.folder, &SDK)
+    };
+    assert!(matches!(check("1.0.0"), Err(NotTrusted::Blocked)));
+    assert!(matches!(check("1.0.0+2"), Err(NotTrusted::Blocked)));
+    // One build can be blocked alone. This one gets as far as the manifest, which says 1.0.0.
+    assert!(matches!(check("1.0.0+1"), Err(NotTrusted::OtherVersion)));
+}
+
+#[test]
+fn a_second_block_list_does_not_undo_the_first() {
+    let plugin = Plugin::new("blocked-twice");
+    let blocked = vec![Blocked { id: ID.parse().unwrap(), version: None }];
+    let verifier = verifier(Trust::Official).block(blocked).block(Vec::new());
+    assert!(matches!(verifier.check(&plugin.folder, &SDK), Err(NotTrusted::Blocked)));
+}
+
+#[test]
+fn the_folder_is_named_by_its_full_path() {
+    // Tests run in the crate's own folder, so this one is there.
+    assert!(matches!(verifier(Trust::Official).check(Path::new("src"), &SDK), Err(NotTrusted::BadFolder)));
+}
+
+#[test]
 fn a_list_or_signature_that_is_too_long_is_not_read() {
     let plugin = Plugin::new("long");
     plugin.sign_bytes(&vec![b' '; MAX_LIST as usize + 1]);
@@ -242,7 +272,7 @@ fn named(paths: &[&str]) -> Result<list::List, NotTrusted> {
 
 #[test]
 fn paths_that_windows_could_misread_are_refused() {
-    for good in ["plugin.json", "backend/lamp.exe", "a b/c-d_e.1.dll", ".hidden", "console.txt", "com10"] {
+    for good in ["plugin.json", "backend/lamp.exe", "a b/c-d_e.1.dll", ".hidden", "console.txt", "com10", "a~b", "a~"] {
         assert!(named(&[good]).is_ok(), "{good}");
     }
     for bad in [
@@ -279,6 +309,8 @@ fn paths_that_windows_could_misread_are_refused() {
         "a\nb",
         "a\0b",
         "lámpara",
+        "LONGFI~1.DLL",
+        "backen~1/lamp.exe",
     ] {
         assert!(matches!(named(&[bad]), Err(NotTrusted::UnsafePath(_))), "{bad:?}");
     }
@@ -312,6 +344,22 @@ fn a_list_of_a_kind_we_do_not_know_is_refused() {
     for own in ["files.json", "FILES.JSON.minisig"] {
         assert!(matches!(named(&[own]), Err(NotTrusted::BadList)), "{own}");
     }
+}
+
+#[test]
+fn a_newer_list_is_called_newer_whatever_is_in_it() {
+    let mut newer = list_of(vec![entry("a", b"")]);
+    newer["format"] = json!(2);
+    newer["expires"] = json!("2030-01-01");
+    assert!(matches!(read(&newer), Err(NotTrusted::UnknownFormat)));
+}
+
+#[test]
+fn the_list_and_its_files_are_objects_not_rows_of_values() {
+    let row = json!([1, ID, "1.0.0", []]);
+    assert!(matches!(read(&row), Err(NotTrusted::BadList)));
+    let row_inside = list_of(vec![json!(["a", 0, hash(b"")])]);
+    assert!(matches!(read(&row_inside), Err(NotTrusted::BadList)));
 }
 
 #[test]
