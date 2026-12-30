@@ -13,7 +13,7 @@ It is a library, not a running plugin yet. It **opens nothing**: no network, no 
 | What | How |
 |---|---|
 | Pair | Asks the bridge for a key while the user presses the button on the bridge |
-| List the lamps | Name, id, and what each one can do |
+| List the lamps | Name (from the device), id, and what each one can do |
 | Read a lamp | On or off, brightness, colour, white tone, and whether the bridge can reach it |
 | Change a lamp | On or off, brightness, colour, white tone |
 
@@ -74,6 +74,7 @@ Keep **one** `Bridge` for each real bridge. Two for the same one would send twic
 ```rust
 let mut bridge = Bridge::new(AppKey::from_secret_store(&saved)?);
 bridge.ask_lamps();
+bridge.ask_devices();
 bridge.ask_connections();
 bridge.set(lamp.change(Light { on: Some(true), brightness: Some(40), ..Light::default() })?)?;
 // In a loop:
@@ -90,6 +91,7 @@ match bridge.next(now) {
 
 - `Light` has the same fields as the app's contract `contracts/light@1.schema.json`. When reading, a missing field is unknown. When changing, it stays as it is.
 - `LampList::complete` is `false` when a part of the list couldn't be read. Don't remove lamps from the app then.
+- `name` is the device's name once `LampList::add_devices` was called. If the device has none, it is the light's own name, which the public OpenHue description marks as deprecated.
 - `reachable` is unknown until `LampList::add_connections` was called. A lamp without power keeps its old values in the bridge.
 - Names and ids belong to the user's home. Keep them out of logs.
 
@@ -128,8 +130,8 @@ This all comes from general knowledge of the public API. The numbers are also in
 6. The length and characters of a key. We take 10 to 64 letters, digits, `-` and `_`.
 7. `GET /clip/v2/resource/light` lists all lamps in one answer, without pages. `PUT` to the same path with `/id` changes one.
 8. `GET /clip/v2/resource/zigbee_connectivity` lists the connections, and its `owner` is the same device as the lamp's `owner`.
-9. Its `status` words: `connected`, `disconnected`, `connectivity_issue`, `unidirectional_incoming`.
-10. Every answer has `data` and `errors`. A lamp has `id`, `type` = `light`, `owner.rid`, `owner.rtype` = `device` and `metadata.name`. Is the name on the lamp still the one to use, or the one on the device?
+9. Its `status` words: `connected`, `disconnected`, `connectivity_issue`, `unidirectional_incoming`, `pending_discovery`. We count the last two as unknown.
+10. Every answer has `data` and `errors`. A lamp has `id`, `type` = `light`, `owner.rid`, `owner.rtype` = `device` and `metadata.name`. `GET /clip/v2/resource/device` lists the devices, with `id`, `type` = `device` and `metadata.name`. We use the device's name, and the lamp's only if that is missing.
 11. `on.on` is true or false. `dimming.brightness` goes from 0 to 100, and 0 is the dimmest, not off.
 12. `color.xy.x` and `y`, and `color.gamut` with `red`, `green` and `blue`.
 13. `color_temperature.mirek`, `mirek_valid` (false when the lamp shows a colour) and `mirek_schema` with `mirek_minimum` and `mirek_maximum`.

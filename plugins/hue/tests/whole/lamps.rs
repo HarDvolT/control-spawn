@@ -100,6 +100,42 @@ fn a_bad_entry_costs_only_itself() {
 }
 
 #[test]
+fn the_name_comes_from_the_device() {
+    let device = |n: u32, name: Value| json!({ "id": id(n + 0x1000), "type": "device", "metadata": { "name": name } });
+    let devices = |entries: Value| {
+        let (mut bridge, mut now) = (bridge(), Duration::ZERO);
+        bridge.ask_devices();
+        let request = send(&mut bridge, &mut now);
+        assert_eq!(request.path(), "/clip/v2/resource/device");
+        match bridge.answer(now, request.ticket(), 200, &body(entries)) {
+            Ok(Answer::Devices(found)) => found,
+            other => panic!("{other:?}"),
+        }
+    };
+    let mut other = device(4, json!("Fake room"));
+    other["type"] = json!("room");
+    let found = devices(json!([
+        device(1, json!("Fake \u{202e}device 1")),
+        device(1, json!("Fake twin")),
+        device(2, json!("")),
+        device(3, json!(7)),
+        other,
+        "nonsense",
+    ]));
+    let mut lamps: Vec<_> = (1..=6).map(color_lamp).collect();
+    lamps[5]["owner"]["rid"] = json!("no id");
+    let mut list = read(lamps.into());
+    list.add_devices(&found);
+    let names = |list: &LampList| list.lamps.iter().map(|l| l.name().unwrap().to_owned()).collect::<Vec<_>>();
+    // A device without a usable name, or no device at all: the light's own name.
+    let own: Vec<_> = (2..=6).map(|n| format!("Fake lamp {n}")).collect();
+    assert_eq!(names(&list), [&["Fake device 1".to_owned()][..], &own].concat());
+    // A later list without that device: its old name doesn't stay.
+    list.add_devices(&devices(json!([])));
+    assert_eq!(names(&list)[0], "Fake lamp 1");
+}
+
+#[test]
 fn says_which_lamps_can_be_reached() {
     let connection = |n: u32, status: &str| {
         json!({ "id": id(n + 0x2000), "type": "zigbee_connectivity", "status": status,
@@ -116,6 +152,7 @@ fn says_which_lamps_can_be_reached() {
         connection(4, "a new word"),
         connection(5, "connected"),
         connection(5, "disconnected"),
+        connection(6, "pending_discovery"),
         "nonsense",
     ]));
     let Ok(Answer::Connections(found)) = bridge.answer(now, request.ticket(), 200, &reply) else { panic!() };

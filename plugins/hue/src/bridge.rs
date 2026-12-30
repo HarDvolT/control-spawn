@@ -7,7 +7,7 @@ use crate::change::Change;
 use crate::clock::Clock;
 use crate::facts::{self, Meaning};
 use crate::json::MAX_ITEMS;
-use crate::lamp::{self, Connections, LampId, LampList};
+use crate::lamp::{self, Connections, Devices, LampId, LampList};
 use crate::{AppKey, Error, Request, Ticket};
 
 /// After this long without an answer we go on. [`Bridge::no_answer`] does it at once.
@@ -19,7 +19,7 @@ const LONGEST_REST: Duration = Duration::from_secs(30);
 /// Keeps the pace for the whole bridge. The numbers are fixed here and can't be changed from outside.
 ///
 /// - One message at a time, at most 10 a second. The next one waits for the answer to the last.
-/// - Lists (all lamps, all connections) at most once a second.
+/// - Lists (all lamps, all devices, all connections) at most once a second.
 /// - One waiting change per lamp. A newer one goes on top of it and keeps its place, so no lamp can push others back.
 /// - Too busy: rest 1 second, then 2, 4 and so on, up to 30.
 ///
@@ -48,6 +48,7 @@ struct Waiting {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum List {
     Lamps,
+    Devices,
     Connections,
 }
 
@@ -72,6 +73,7 @@ pub enum Next {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Lamps(LampList),
+    Devices(Devices),
     Connections(Connections),
     /// The bridge took the change. `sure` is `false` when it had a remark, for example that the lamp may be
     /// unreachable. Read the lamps again to know.
@@ -104,6 +106,11 @@ impl Bridge {
     /// Ask for all lamps and what they show.
     pub fn ask_lamps(&mut self) {
         self.ask(List::Lamps);
+    }
+
+    /// Ask for the names of all devices.
+    pub fn ask_devices(&mut self) {
+        self.ask(List::Devices);
     }
 
     /// Ask which lamps the bridge can reach.
@@ -158,7 +165,11 @@ impl Bridge {
         let request = match asked {
             Asked::List(list) => {
                 self.list_due = time + facts::LIST_PAUSE;
-                let path = if list == List::Lamps { facts::LIGHTS_PATH } else { facts::CONNECTIONS_PATH };
+                let path = match list {
+                    List::Lamps => facts::LIGHTS_PATH,
+                    List::Devices => facts::DEVICES_PATH,
+                    List::Connections => facts::CONNECTIONS_PATH,
+                };
                 Request::get(ticket, path, &self.key)
             }
             Asked::Change(Waiting { change, .. }) => Request::put(ticket, change.path(), change.body(), &self.key),
@@ -192,6 +203,7 @@ impl Bridge {
         }
         match asked {
             Asked::List(List::Lamps) => lamp::read_lamps(body).map(Answer::Lamps),
+            Asked::List(List::Devices) => lamp::read_devices(body).map(Answer::Devices),
             Asked::List(List::Connections) => lamp::read_connections(body).map(Answer::Connections),
             Asked::Change(Waiting { change, .. }) => {
                 lamp::change_went_well(status, body).map(|sure| Answer::Changed { lamp: change.lamp, sure })

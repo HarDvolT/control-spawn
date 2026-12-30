@@ -165,7 +165,7 @@ proptest! {
     #[test]
     fn any_bytes_and_any_status(reply in prop::collection::vec(any::<u8>(), 0..300), status: u16) {
         let _ = Pairing::new().answer(ms(0), status, reply.clone());
-        for ask in [Bridge::ask_lamps, Bridge::ask_connections] {
+        for ask in [Bridge::ask_lamps, Bridge::ask_devices, Bridge::ask_connections] {
             let (mut bridge, mut now) = (bridge(), Duration::ZERO);
             ask(&mut bridge);
             let ticket = send(&mut bridge, &mut now).ticket();

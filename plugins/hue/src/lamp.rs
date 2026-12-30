@@ -95,6 +95,8 @@ pub struct Light {
 pub struct Lamp {
     id: LampId,
     device: Option<Uuid>,
+    device_name: Option<String>,
+    /// The light's own name. Deprecated in the public OpenHue description, so it only stands in for a missing device name.
     name: Option<String>,
     light: Light,
     reachable: Option<bool>,
@@ -116,9 +118,10 @@ impl Lamp {
         self.id
     }
 
-    /// What the user called it. Cleaned up, at most 64 characters.
+    /// What the user called it: the device's name, or the light's own until [`LampList::add_devices`] knows one. Cleaned
+    /// up, at most 64 characters.
     pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
+        self.device_name.as_deref().or(self.name.as_deref())
     }
 
     pub fn light(&self) -> Light {
@@ -163,6 +166,13 @@ pub struct LampList {
 }
 
 impl LampList {
+    /// Fills in the devices' names for [`Lamp::name`].
+    pub fn add_devices(&mut self, devices: &Devices) {
+        for lamp in &mut self.lamps {
+            lamp.device_name = lamp.device.and_then(|device| devices.0.get(&device).cloned());
+        }
+    }
+
     /// Fills in [`Lamp::reachable`].
     pub fn add_connections(&mut self, connections: &Connections) {
         for lamp in &mut self.lamps {
@@ -170,6 +180,10 @@ impl LampList {
         }
     }
 }
+
+/// The names of the devices. Give it to [`LampList::add_devices`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Devices(HashMap<Uuid, String>);
 
 /// Which devices the bridge can reach. Give it to [`LampList::add_connections`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -343,7 +357,7 @@ fn lamp(entry: Entry) -> Option<Lamp> {
     };
     let id = LampId(Uuid::read(entry.id)?);
     let name = json::part(entry.metadata).and_then(|m: Metadata| json::name(m.name));
-    Some(Lamp { id, device: device(entry.owner), name, light, reachable: None, can })
+    Some(Lamp { id, device: device(entry.owner), device_name: None, name, light, reachable: None, can })
 }
 
 fn device(owner: Raw) -> Option<Uuid> {
@@ -374,6 +388,23 @@ fn white_range(raw: Raw) -> Option<(u16, u16)> {
     let range: WhiteRange = json::part(raw)?;
     let (small, large) = (mirek(range.mirek_minimum)?, mirek(range.mirek_maximum)?);
     (small <= large).then_some((small, large))
+}
+
+pub(crate) fn read_devices(body: &[u8]) -> Result<Devices, Error> {
+    let entries = json::items(envelope(body)?.data).ok_or(Error::Unreadable)?;
+    let mut names = HashMap::new();
+    for entry in entries.kept {
+        let Some(entry) = json::part::<Entry>(Some(entry)) else { continue };
+        if json::string(entry.kind).as_deref() != Some("device") {
+            continue;
+        }
+        let name = json::part(entry.metadata).and_then(|m: Metadata| json::name(m.name));
+        if let (Some(device), Some(name)) = (Uuid::read(entry.id), name) {
+            // The same id twice: the first one counts, as with lamps.
+            names.entry(device).or_insert(name);
+        }
+    }
+    Ok(Devices(names))
 }
 
 pub(crate) fn read_connections(body: &[u8]) -> Result<Connections, Error> {

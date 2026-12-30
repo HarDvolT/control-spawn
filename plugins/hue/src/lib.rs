@@ -109,6 +109,6 @@ pub use change::{CantChange, Change};
 pub use color::Rgb;
 pub use error::Error;
 pub use key::{AppKey, BadKey};
-pub use lamp::{Connections, Lamp, LampId, LampList, Light};
+pub use lamp::{Connections, Devices, Lamp, LampId, LampList, Light};
 pub use pair::{PairStep, Paired, Pairing};
 pub use request::{Header, Method, Request, Ticket};

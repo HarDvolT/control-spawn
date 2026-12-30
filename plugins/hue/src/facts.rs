@@ -29,11 +29,15 @@ pub fn key_character(c: u8) -> bool {
 pub const LIGHTS_PATH: &str = "/clip/v2/resource/light";
 /// [8] GET lists which devices the bridge can reach over Zigbee.
 pub const CONNECTIONS_PATH: &str = "/clip/v2/resource/zigbee_connectivity";
+/// [10] GET lists the devices. A lamp is one service of a device, and the device has the name.
+pub const DEVICES_PATH: &str = "/clip/v2/resource/device";
 /// [9] The words for it. A word that isn't here means "unknown".
 pub fn connected(status: &str) -> Option<bool> {
     match status {
         "connected" => Some(true),
         "disconnected" | "connectivity_issue" => Some(false),
+        // The bridge is still looking for it.
+        "pending_discovery" => None,
         _ => None,
     }
 }

@@ -19,7 +19,11 @@ fn check(request: &Request) {
     let (key, json) = (("hue-application-key", KEY), ("content-type", "application/json"));
     match request.method() {
         Method::Get => {
-            assert!([LIGHT, "/clip/v2/resource/zigbee_connectivity"].contains(&request.path()), "{}", request.path());
+            assert!(
+                [LIGHT, "/clip/v2/resource/device", "/clip/v2/resource/zigbee_connectivity"].contains(&request.path()),
+                "{}",
+                request.path()
+            );
             assert_eq!((request.body(), headers), (&b""[..], vec![key]));
         }
         Method::Post => {
@@ -97,8 +101,9 @@ fn only_the_allowed_messages_exist() {
 
     for _ in 0..3 {
         bridge.ask_lamps();
+        bridge.ask_devices();
         bridge.ask_connections();
-        for _ in 0..2 {
+        for _ in 0..3 {
             let request = send(&mut bridge, &mut now);
             assert_eq!(request.method(), Method::Get);
             check(&request);
