@@ -214,14 +214,22 @@ The guardian never starts plugins.
 
 1. Check the manifest, the signature and every file hash.
 2. `CreateAppContainerProfile`, or `DeriveAppContainerSidFromAppContainerName` if it exists. Names stop at 64 characters, so plugin ids do too.
-3. `DeriveCapabilitySidsFromName` for each declared network permission.
+3. `CreateWellKnownSid` for each declared network permission. These are the fixed SIDs the firewall looks for (`S-1-15-3-1` and `S-1-15-3-3`), so there is nothing to derive or free.
 4. `CreateJobObjectW` and `SetInformationJobObject` for the limits.
 5. `ConvertStringSecurityDescriptorToSecurityDescriptorW`, then `CreateNamedPipeW` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS` and one instance. The list allows core's SID and the plugin's SID, because Windows [needs both](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer).
 6. `CreateProcessW` with three attributes: AppContainer, job, and the log handle.
 7. `ConnectNamedPipe`, then `GetNamedPipeClientProcessId` must match our child.
 8. Send `initialize`. No valid answer in 10 s: end the job and count a failure.
 
-The process, job and AppContainer calls live in `cs-win`. The start order, protocol and limits live in `cs-plugin-host`, which core and `cs plugin test` share.
+The process, job, pipe and AppContainer calls live in `cs-win`, and so does the start order, because every step is a Windows call. The protocol, its limits and the restarts live in `cs-plugin-host`, which core and `cs plugin test` share. Step 1 isn't written yet.
+
+What the code in `cs-win` adds to this plan:
+- **The plugin's folder.** A plugin must be able to read its own program. Folders under Program Files let every AppContainer read. Anywhere else, `cs-win` adds one entry for that plugin to that one folder: read and execute, never write. Core needs the right to change the folder's permissions there, so it must own `core\local-plugins`.
+- **The pipe is marked low.** A boxed program has a low integrity level. The mark makes sure that level can't stop it from writing to its own pipe. Who gets in is still only the list.
+- **The environment** has the two `CONTROLSPAWN_` variables, `SystemRoot`, `LOCALAPPDATA`, `TEMP` and `TMP`, and nothing else.
+- **The program's path is passed in quotes.** Without them, a space in the path would turn into arguments.
+- **The log** is a pipe that core reads. At 1 MB the file becomes `.old` and a new one starts.
+- **SYSTEM may not start plugins.** `cs-win` refuses it.
 
 ```rust
 // cs-win
