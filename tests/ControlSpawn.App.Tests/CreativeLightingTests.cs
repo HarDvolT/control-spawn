@@ -50,8 +50,7 @@ public sealed class CreativeLightingTests
         Assert.Equal("#36D6FF", vm.ColorHex);   // and the brush survives the next state push
         await vm.SetPartLookAsync("ram"); vm.Apply(client.CurrentState);   // once it has its own look, colours change that look
         vm.SelectColorCommand.Execute("#53E08E");
-        await Task.Delay(50);
-        Assert.Equal("#53E08E", client.CurrentState.Lighting.PartLooks!["ram"].Color);
+        await Eventually.True(() => client.CurrentState.Lighting.PartLooks!["ram"].Color == "#53E08E");
     }
     [Fact]
     public async Task MockProjectsExactLayerActivationSeparatelyFromSavedColors()
