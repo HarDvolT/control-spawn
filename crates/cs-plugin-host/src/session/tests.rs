@@ -12,6 +12,7 @@ fn allowed() -> Allowed {
         capabilities: vec![CapabilityKind::Light],
         secrets: ["token".to_owned()].into(),
         notifications: false,
+        hid: false,
     }
 }
 
@@ -166,6 +167,33 @@ fn state_is_put_together_from_the_changes() {
     // One bad value, and none of it counts.
     assert!(matches!(&shown(json!({"on":false,"brightness":0}))[..], [Event::Log { .. }]));
     assert_eq!(shown(json!({"kelvin":2700})), [light(json!({"on":true,"kelvin":2700}))]);
+}
+
+#[test]
+fn a_mouse_says_how_it_is_and_the_core_talks_to_it() {
+    let capabilities = vec![CapabilityKind::Pointer, CapabilityKind::Battery];
+    let mut talk = Talk(Session::new(Allowed { capabilities, hid: true, ..allowed() }, String::new(), Map::new(), s(0)));
+    talk.sent();
+    talk.says(json!({"id":1,"result":{"sdk":"0.1.0","capabilities":["pointer@1"]}}), s(0));
+    talk.says(json!({"id":1,"method":"hid.list"}), s(0));
+    talk.says(json!({"id":2,"method":"hid.request","params":{"device":"a","message":"11ff"}}), s(0));
+    let message = msg::HexBytes(vec![0x11, 0xFF]);
+    let asks = [Ask::HidList, Ask::HidRequest(msg::HidRequest { device: "a".into(), message })];
+    assert_eq!(talk.events()[1..], asks.into_iter().zip(1..).map(|(ask, id)| Event::Asks { id, ask }).collect::<Vec<_>>());
+    let add = json!({"id":3,"method":"device.add","params":{"id":"m","name":"Mouse","capabilities":["pointer@1","battery@1"]}});
+    talk.says(add, s(0));
+    talk.events();
+    let device = || "com.example.lamp:m".parse().unwrap();
+    let mut shown = |capability: &str, state: Value| {
+        talk.says(json!({"method":"state.update","params":{"device":"m","capability":capability,"state":state}}), s(1));
+        talk.events()
+    };
+    let state = Battery::new(Some(0), None).unwrap();
+    assert_eq!(shown("battery@1", json!({"percent":0})), [Event::Battery { device: device(), state }]);
+    let state = Pointer::new(Some(1600), None).unwrap();
+    assert_eq!(shown("pointer@1", json!({"dpi":1600})), [Event::Pointer { device: device(), state }]);
+    assert!(matches!(shown("battery@1", json!({"percent":101}))[..], [Event::Log { .. }]));
+    assert!(matches!(shown("light@1", json!({"on":true}))[..], [Event::Log { .. }]), "it has no light");
 }
 
 #[test]

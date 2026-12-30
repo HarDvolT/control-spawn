@@ -63,9 +63,11 @@ component Tag inherits Rectangle {
 
 export component DevicesPage inherits Rectangle {
     in property <bool> low;
+    in property <bool> desk;
     in property <[DeviceRow]> devices;
     in property <int> picked; // -1 is none
     in property <PanelRow> panel;
+    callback choose-half(bool);
     callback pick(int);
     callback power(bool);
     callback brightness(float);
@@ -74,12 +76,11 @@ export component DevicesPage inherits Rectangle {
     callback match(bool);
     callback open-page(int);
 
-    private property <bool> desk;
 
     // A click on the floor puts the panel away.
     TouchArea { clicked => { root.pick(-1); } }
 
-    if !root.desk: Rectangle {
+    Rectangle {
         for device[i] in root.devices: Rectangle {
             if device.width > 0: Tag {
                 device: device;
@@ -89,8 +90,7 @@ export component DevicesPage inherits Rectangle {
         }
     }
 
-    if root.desk: Rectangle { background: #0C0E16B3; TouchArea { y: 164px; height: root.height - 164px; } }
-    if root.desk: Glass {
+    if root.desk && root.devices.length == 0: Glass {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 480px;
@@ -100,7 +100,7 @@ export component DevicesPage inherits Rectangle {
             spacing: 12px;
             Label { text: "Nothing on your desk yet"; font-size: 24px; font-weight: 500; }
             Label {
-                text: "Your mouse, keyboard and headset show up here once their plugins are ready.";
+                text: "A Logitech PRO X Superlight 2 shows up here by itself when you move it. Keyboards, headsets and other mice come later.";
                 font-size: 16px;
                 color: Look.soft;
                 wrap: word-wrap;
@@ -118,12 +118,12 @@ export component DevicesPage inherits Rectangle {
         halves := HorizontalLayout {
             padding: 6px;
             spacing: 4px;
-            Tab { text: "Room"; current: !root.desk; chosen => { root.desk = false; } }
-            Tab { text: "Desk"; current: root.desk; chosen => { root.desk = true; } }
+            Tab { text: "Room"; current: !root.desk; chosen => { root.choose-half(false); } }
+            Tab { text: "Desk"; current: root.desk; chosen => { root.choose-half(true); } }
         }
     }
 
-    if !root.desk && root.picked >= 0: Glass {
+    if root.picked >= 0: Glass {
         x: root.width - self.width - 32px;
         y: root.low ? 84px : 104px;
         width: 340px;
@@ -209,7 +209,7 @@ export component DevicesPage inherits Rectangle {
         }
     }
 
-    if !root.desk: Glass {
+    if root.devices.length > 0: Glass {
         x: 32px;
         y: root.height - self.height - 28px;
         width: bar.preferred-width;
@@ -221,7 +221,7 @@ export component DevicesPage inherits Rectangle {
             padding-left: 22px;
             padding-right: 22px;
             spacing: 10px;
-            Label { text: root.devices.length == 1 ? "Only your PC so far" : root.devices.length + " things in your room"; font-weight: 500; vertical-alignment: center; }
+            Label { text: root.desk ? (root.devices.length == 1 ? "1 thing on your desk" : root.devices.length + " things on your desk") : root.devices.length == 1 ? "Only your PC so far" : root.devices.length + " things in your room"; font-weight: 500; vertical-alignment: center; }
             Label { text: "Click one to see more"; color: Look.muted; vertical-alignment: center; }
             // What had no space left in the room
             for device[i] in root.devices: HorizontalLayout {

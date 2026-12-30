@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use cs_ipc::line;
 use cs_ipc::rpc::{Message, RpcError};
-use cs_model::{CapabilityKind, LightState};
-use cs_plugin_protocol::messages::{self as msg, HealthState, LogLevel, ToHost};
+use cs_model::{Battery, CapabilityKind, LightState, Pointer};
+use cs_plugin_protocol::code;
+use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, HidDevice, LogLevel, ToHost};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -116,9 +117,22 @@ impl Host {
 
     /// What a lamp shows now. Send what you know; the app keeps the rest. Never guess.
     pub async fn shows(&self, device: &str, state: &LightState) {
+        self.update(device, CapabilityKind::Light, state).await;
+    }
+
+    /// The battery, whole each time. Leave out what the device doesn't measure.
+    pub async fn battery(&self, device: &str, state: &Battery) {
+        self.update(device, CapabilityKind::Battery, state).await;
+    }
+
+    /// How a mouse is set, whole each time.
+    pub async fn pointer(&self, device: &str, state: &Pointer) {
+        self.update(device, CapabilityKind::Pointer, state).await;
+    }
+
+    async fn update(&self, device: &str, capability: CapabilityKind, state: &impl Serialize) {
         if let Ok(Value::Object(state)) = serde_json::to_value(state) {
-            let update = msg::StateUpdate { device: device.into(), capability: CapabilityKind::Light, state };
-            self.notify_host(ToHost::StateUpdate, &update).await;
+            self.notify_host(ToHost::StateUpdate, &msg::StateUpdate { device: device.into(), capability, state }).await;
         }
     }
 
@@ -144,6 +158,22 @@ impl Host {
         self.request(ToHost::Notify, &msg::Notify { title: title.into(), text: text.into() }).await.map(drop)
     }
 
+    /// The USB devices your manifest names that are plugged in now.
+    pub async fn usb(&self) -> Result<Vec<HidDevice>> {
+        let value = self.request(ToHost::HidList, &json!({})).await?;
+        let found: msg::HidDevices = serde_json::from_value(value).map_err(|_| Error::other("The app sent no list."))?;
+        Ok(found.devices)
+    }
+
+    /// Sends one message to a USB device and waits for its answer. The app does the sending, and refuses everything
+    /// that isn't on its list for your protocol.
+    pub async fn ask_usb(&self, device: &HidDevice, message: &[u8]) -> Result<Vec<u8>> {
+        let ask = msg::HidRequest { device: device.id.clone(), message: HexBytes(message.to_vec()) };
+        let value = self.request(ToHost::HidRequest, &ask).await?;
+        let answer: msg::HidAnswer = serde_json::from_value(value).map_err(|_| Error::other("The app sent no answer."))?;
+        Ok(answer.message.0)
+    }
+
     /// Goes to your plugin's log. Don't put keys or passwords in it.
     pub async fn log(&self, level: LogLevel, text: impl Into<String>) {
         self.notify_host(ToHost::Log, &msg::Log { level, text: text.into() }).await;
@@ -162,7 +192,10 @@ impl Host {
         let sent = self.send(&Message::Request { id, method: method.as_str().into(), params: json!(params) }).await;
         let answer = if sent { timeout(ANSWER_WITHIN, answered).await.ok().and_then(std::result::Result::ok) } else { None };
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner).pending.remove(&id);
-        answer.ok_or_else(|| Error::other("The app didn't answer."))?.map_err(|e| Error::Other(e.message))
+        answer.ok_or_else(|| Error::other("The app didn't answer."))?.map_err(|e| match e.code {
+            code::OFFLINE => Error::Offline,
+            _ => Error::Other(e.message),
+        })
     }
 
     async fn notify_host(&self, method: ToHost, params: &impl Serialize) {

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
-use cs_model::{CapabilityKind, DeviceId, LightSet, LightState, PluginId};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, PluginId, Pointer};
 use cs_plugin_protocol::manifest::Manifest;
 use cs_plugin_protocol::messages::{self as msg, HealthState, LogLevel, ToHost, ToPlugin, params};
 use cs_plugin_protocol::{PROTOCOL_VERSION, code, limits};
@@ -29,6 +29,8 @@ pub struct Allowed {
     pub capabilities: Vec<CapabilityKind>,
     pub secrets: BTreeSet<String>,
     pub notifications: bool,
+    /// Which devices is for the core to check, because it opens them.
+    pub hid: bool,
 }
 
 impl From<&Manifest> for Allowed {
@@ -38,6 +40,7 @@ impl From<&Manifest> for Allowed {
             capabilities: m.provides.capabilities.clone(),
             secrets: m.permissions.secrets.clone(),
             notifications: m.permissions.notifications,
+            hid: !m.permissions.hid.is_empty(),
         }
     }
 }
@@ -64,6 +67,14 @@ pub enum Event {
     Light {
         device: DeviceId,
         state: LightState,
+    },
+    Battery {
+        device: DeviceId,
+        state: Battery,
+    },
+    Pointer {
+        device: DeviceId,
+        state: Pointer,
     },
     Happened {
         event: String,
@@ -92,6 +103,8 @@ pub enum Ask {
     SecretGet(String),
     SecretSet(msg::SecretSet),
     Notify(msg::Notify),
+    HidList,
+    HidRequest(msg::HidRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -270,7 +283,8 @@ impl Session {
         }
     }
 
-    /// The answer to an [`Event::Asks`]. For [`Ask::SecretGet`] it is a [`msg::Secret`], for the others `{}`.
+    /// The answer to an [`Event::Asks`]. For [`Ask::SecretGet`] it is a [`msg::Secret`], for [`Ask::HidList`]
+    /// [`msg::HidDevices`], for [`Ask::HidRequest`] a [`msg::HidAnswer`], and for the others `{}`.
     pub fn answer(&mut self, id: u64, result: Result<Value, RpcError>) {
         let Some(ask) = self.asked.remove(&id) else { return };
         self.in_flight.end();
@@ -363,6 +377,8 @@ impl Session {
                 }
                 Ok(Ask::Notify(msg::Notify { title: self.text(&n.title, 80), text: self.text(&n.text, 300) }))
             }),
+            ToHost::HidList => self.may_use_hid().map(|()| Ask::HidList),
+            ToHost::HidRequest => self.may_use_hid().and_then(|()| params::<msg::HidRequest>(value)).map(Ask::HidRequest),
             // Not requests, so `find` and the filter above never let them through.
             ToHost::DeviceRemove | ToHost::DeviceHealth | ToHost::StateUpdate | ToHost::EventEmit | ToHost::Log => {
                 Err(RpcError::new(rpc::code::METHOD_NOT_FOUND, "That isn't a request."))
@@ -425,13 +441,19 @@ impl Session {
                 if !known.capabilities.contains(&update.capability) {
                     return Err(RpcError::new(code::NOT_ALLOWED, format!("That device has no {}.", update.capability)));
                 }
-                if update.capability != CapabilityKind::Light {
-                    return Err(RpcError::new(code::NOT_ALLOWED, format!("{} can't be shown yet.", update.capability)));
-                }
                 // One bad value refuses the whole update: half a state would be a guess.
-                let news: LightSet = params(Value::Object(update.state))?;
-                if merge(&mut known.light, news.get()) {
-                    self.events.push_back(Event::Light { device: known.id.clone(), state: known.light.clone() });
+                let (device, state) = (known.id.clone(), Value::Object(update.state));
+                match update.capability {
+                    CapabilityKind::Light => {
+                        let news: LightSet = params(state)?;
+                        if merge(&mut known.light, news.get()) {
+                            self.events.push_back(Event::Light { device, state: known.light.clone() });
+                        }
+                    }
+                    // These two are read whole each time, so there is nothing to keep from before.
+                    CapabilityKind::Battery => self.events.push_back(Event::Battery { device, state: params(state)? }),
+                    CapabilityKind::Pointer => self.events.push_back(Event::Pointer { device, state: params(state)? }),
+                    other => return Err(RpcError::new(code::NOT_ALLOWED, format!("{other} can't be shown yet."))),
                 }
             }
             ToHost::EventEmit => {
@@ -446,7 +468,7 @@ impl Session {
                 let log: msg::Log = params(value)?;
                 self.events.push_back(Event::Log { level: log.level, text: self.text(&log.text, 1000) });
             }
-            ToHost::DeviceAdd | ToHost::SecretGet | ToHost::SecretSet | ToHost::Notify => {
+            ToHost::DeviceAdd | ToHost::SecretGet | ToHost::SecretSet | ToHost::Notify | ToHost::HidList | ToHost::HidRequest => {
                 return Err(RpcError::new(rpc::code::INVALID_REQUEST, "That needs an id, because it gets an answer."));
             }
         }
@@ -562,6 +584,11 @@ impl Session {
         } else {
             Err(RpcError::new(code::NOT_ALLOWED, "The manifest doesn't declare that secret."))
         }
+    }
+
+    fn may_use_hid(&self) -> Result<(), RpcError> {
+        let no = || RpcError::new(code::NOT_ALLOWED, "The manifest doesn't declare any USB device.");
+        if self.allowed.hid { Ok(()) } else { Err(no()) }
     }
 
     fn keep_out_of_log(&mut self, secret: &str) {

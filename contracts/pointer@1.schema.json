@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pointer@1",
+  "description": "How a mouse is set. A field that is missing from the state is unknown. There is nothing to set yet.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "dpi": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "How far the arrow goes. From left to right, if the mouse has two values" },
+    "rateHz": { "type": "integer", "minimum": 1, "maximum": 32000, "description": "How often the mouse says where it is, in one second" }
+  }
+}

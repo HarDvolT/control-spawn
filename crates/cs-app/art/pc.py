@@ -2,9 +2,9 @@
 # pip install bpy, then:
 #   python pc.py -- w=2160 h=1560 spp=28 exp=0.5 lexp=0.2 az=35 cz=1.05 tz=1.2 dist=9.0 lens=62 passes=base,case,rad,pump,ram,gpu,board out=night
 # "base" is the PC with its lights off. Every other pass is one group of lights in white, saved as a grey JPEG.
-# The room of Devices (assets/room-*.jpg) has every thing alone in it. For each of none, globe, stem, router, fryer, box, pc:
+# The room of Devices (assets/room-*.jpg) has every thing alone in it. For each of none, globe, stem, router, fryer, box, mouse, pc:
 #   python pc.py -- w=2160 h=1560 spp=26 exp=0.5 lexp=0.2 az=0 cz=1.75 tz=1.15 dist=16.6 lens=62 sy=-0.015 only=globe passes=base,glow out=globe
-# The PC has the six passes above, and "none" is the empty room. THING and CUT lines are the numbers for src/room.rs.
+# The PC has the six passes above, "none" is the empty room, and "mouse" has only its base: it has no lights. THING and CUT lines are the numbers for src/room.rs.
 # ANCHOR lines give places in the picture, at 1440 by 1040, for the lines on Home.
 import bpy, math, sys, bmesh, os
 from mathutils import Vector
@@ -261,6 +261,37 @@ if only:
         cyl((0,-.565,1.19),.17,.06,metal,'Y',bev=.015); torus((0,0,0),.20,.007,glow).location=(0,-.585,1.19); C.objects[-1].rotation_euler=(math.pi/2,0,0); cyl((0,0,.04),.46,.08,rubber,bev=.01)
     # Anything we have no shape for: a plain rounded box with a small light.
     if only=='box': box((0,-.1,.42),(.78,.62,.78),body,.16); torus((0,0,0),.10,.006,glow).location=(0,-.415,.46); C.objects[-1].rotation_euler=(math.pi/2,0,0); box((0,-.1,.02),(.60,.46,.04),dark,.015)
+    # A wireless mouse without lights, on a small stand so that its back can be seen. Bigger than life beside the PC.
+    if only=='mouse':
+        stand=bpy.data.objects.new('stand',None); C.objects.link(stand); stand.location=(0,-.1,.82); stand.rotation_euler=(math.radians(52),0,0); stand.scale=(1.32,)*3
+        turn=bpy.data.objects.new('turn',None); C.objects.link(turn); turn.parent=stand; turn.rotation_euler=(0,0,math.radians(-24))
+        def width(t): return .335*(1-.10*math.exp(-((t-.12)/.38)**2))*(1-abs(t)**5)**.5*(1+.05*(-t))
+        def height(t): return .44*(1-abs((t+.22)/1.30)**2.6)**.62*(1-abs(t)**7)**.42
+        def hull(m,grow=0,lo=0):
+            n,k_=72,48; vs=[]; fs=[]
+            for i in range(n+1):
+                t=-math.cos(math.pi*i/n)*.9995; w,h=width(t)+grow,height(t)+grow
+                for j in range(k_+1):
+                    a=math.pi*j/k_; c_,s_=math.cos(a),math.sin(a)
+                    vs.append((math.copysign(abs(c_)**.62,c_)*w,t*.66,max(lo,s_**.80*h)))
+            for i in range(n):
+                for j in range(k_): q=i*(k_+1)+j; fs.append((q,q+k_+1,q+k_+2,q+1))
+                fs.append((i*(k_+1),i*(k_+1)+k_,(i+1)*(k_+1)+k_,(i+1)*(k_+1)))
+            me=bpy.data.meshes.new('hull'); me.from_pydata(vs,[],fs); me.validate(); o=bpy.data.objects.new('hull',me); C.objects.link(o); return finish(o,m,parent=turn)
+        skin=mat('skin',(.042,.042,.050),.34,.0,coat=.35); hull(skin)
+        slot=mat('slot',(.004,.004,.005),.7)
+        # The gaps between the keys lie just above the skin, and follow it.
+        def gap(pts,r=.0055):
+            tube(pts,r,slot).parent=turn
+        def on(x,t): 
+            w,h=width(t),height(t); c_=min(1,abs(x)/w)**(1/.62); return (x,t*.66,(1-c_*c_)**.40*h+.0005)
+        gap([on(0,t/40) for t in range(3,39)])
+        gap([on(x/40*width(.02)*.93,.02+.05*(1-(x/40)**2)) for x in range(-38,39,2)])
+        cyl((0,.40,height(.60)-.035),.085,.075,rubber,'X',bev=.012,parent=turn)
+        for t0,t1 in ((-.20,.10),(.14,.44)):
+            pts=[(-width(t)*.985+.012,t*.66,.215) for t in [t0+(t1-t0)*i/8 for i in range(9)]]; tube(pts,.024,mat('side',(.02,.02,.023),.4)).parent=turn
+        # stand: a slanted foot under the mouse
+        cyl((0,.05,.40),.05,.78,metal,bev=0); cyl((0,-.05,.025),.42,.05,dark,bev=.015)
 things=[o for o in C.objects if o.type in ('MESH','CURVE')]
 # room
 bpy.ops.mesh.primitive_plane_add(size=1); 
@@ -290,6 +321,10 @@ elif only:
     if only=='pc':
         # More light into the case, but none of it on the room, or the PC would stand in a bright patch.
         sun((-1.5,-5.5,2.2),.80,(.85,.9,1),60); cl=bpy.data.collections.new('lit'); [cl.objects.link(o) for o in things]; base[-1].light_linking.receiver_collection=cl
+    if only=='mouse':
+        # Without lights of its own it would only be a shape. Again none of it falls on the room.
+        cl=bpy.data.collections.new('lit'); [cl.objects.link(o) for o in things]
+        for d,e_ in (((-3.5,2.6,3.2),11),((3.6,2.6,1.6),9),((-1.2,-4.5,4.5),1.9)): sun(d,e_,(.85,.9,1),30); base[-1].light_linking.receiver_collection=cl
     area((0,1.2,5.2),(0,.9,0),40,900,(.8,.86,1),sy=1.6,gl=False); W_E=(.5,.6,1,1),.035
 else:
     area((-4.5,1.0,4.6),(0,0,1.6),2.2,150,(.66,.74,1),gl=False); area((4.2,-3.4,4.4),(.3,0,1.2),2.4,150,(.9,.92,1),gl=False); area((-2.5,-5.5,3.6),(0,0,1.1),3,110,(.85,.9,1),gl=False); area((0,.4,5.5),(0,0,2),2.6,90,(.8,.86,1),gl=opt.get('scene')!='room'); W_E=(.5,.6,1,1),.035

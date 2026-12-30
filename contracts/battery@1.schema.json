@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "battery@1",
+  "description": "The battery of a thing. A field that is missing from the state is unknown. There is nothing to set.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Leave it out when the device doesn't measure it. 0 means empty" },
+    "charging": { "type": "boolean" }
+  }
+}

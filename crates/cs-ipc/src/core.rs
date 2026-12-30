@@ -4,7 +4,7 @@
 //! time, so a window that missed one has lost nothing.
 
 use cs_model::control::Source;
-use cs_model::{CapabilityKind, DeviceId, LightSet, LightState, PluginId};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, PluginId, Pointer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -48,6 +48,11 @@ pub struct Device {
     /// A change by hand is on it, so "Give back" would do something.
     #[serde(default)]
     pub by_hand: bool,
+    /// The last it said, also while it is away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<Battery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Pointer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

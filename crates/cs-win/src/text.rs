@@ -38,9 +38,49 @@ pub fn environment(mut variables: Vec<(&str, Vec<u16>)>) -> Vec<u16> {
     block
 }
 
+/// Texts one after the other, each ending in a zero, and an empty one at the end.
+pub fn list(units: &[u16]) -> Vec<String> {
+    units.split(|unit| *unit == 0).take_while(|text| !text.is_empty()).map(String::from_utf16_lossy).collect()
+}
+
+/// Whether this is Windows' name for a part of this USB device, such as `\\\\?\\hid#vid_046d&pid_c54d&mi_02&col01#9&1a2b&0&0000#{...}`.
+pub fn is_usb_device(path: &str, vendor: u16, product: u16) -> bool {
+    path.to_ascii_lowercase().contains(&format!("#vid_{vendor:04x}&pid_{product:04x}&"))
+        || path.to_ascii_lowercase().contains(&format!("#vid_{vendor:04x}&pid_{product:04x}#"))
+}
+
+/// The name without what tells the parts of one channel apart: `&col01` in the second field, and the last number of the
+/// third.
+pub fn channel(path: &str) -> String {
+    let path = path.to_ascii_lowercase();
+    let mut fields = path.split('#');
+    let (Some(start), Some(device), Some(place)) = (fields.next(), fields.next(), fields.next()) else { return path };
+    let device: Vec<&str> = device.split('&').filter(|part| !part.starts_with("col")).collect();
+    let place = place.rsplit_once('&').map_or(place, |(place, _)| place);
+    format!("{start}#{}#{place}", device.join("&"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_parts_of_one_channel_have_one_name() {
+        let path = |interface: u8, part: u8, place: &str| {
+            format!(
+                r"\\?\HID#VID_046D&PID_C54D&MI_0{interface}&Col0{part}#9&1A2B3C4&0&000{place}#{{4d1e55b2-f16f-11cf-88cb-001111000030}}"
+            )
+        };
+        let ours = path(2, 1, "0");
+        assert!(is_usb_device(&ours, 0x046D, 0xC54D) && !is_usb_device(&ours, 0x046D, 0xC54));
+        assert!(is_usb_device(r"\\?\hid#vid_046d&pid_c54d#7&1&0&0000#{}", 0x046D, 0xC54D));
+        assert_eq!(channel(&ours), r"\\?\hid#vid_046d&pid_c54d&mi_02#9&1a2b3c4&0");
+        assert_eq!(channel(&ours), channel(&path(2, 2, "1")));
+        assert_ne!(channel(&ours), channel(&path(1, 1, "0")));
+        assert_eq!(channel("odd"), "odd");
+        let units: Vec<u16> = "one\0two\0\0rest".encode_utf16().collect();
+        assert_eq!((list(&units), list(&[0])), (vec!["one".to_owned(), "two".to_owned()], vec![]));
+    }
 
     #[test]
     fn only_two_may_open_the_pipe() {

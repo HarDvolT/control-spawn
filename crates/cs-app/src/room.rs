@@ -14,6 +14,7 @@ pub enum Thing {
     Stem,
     Router,
     Fryer,
+    Mouse,
     /// Anything without a shape of its own.
     Box,
 }
@@ -106,6 +107,14 @@ impl Thing {
                 reach: [430, 316, 1008, 1040],
                 base: picture!("box"),
                 lights: &[picture!("box-glow")],
+            },
+            // Its sides are read off the picture: the numbers of the script are for a box around the tilted mouse.
+            Thing::Mouse => Art {
+                body: [623, 435, 809, 677],
+                cut: [570, 348, 864, 880],
+                reach: [370, 148, 1064, 1040],
+                base: picture!("mouse"),
+                lights: &[],
             },
             //>ART
         }
@@ -232,7 +241,7 @@ mod tests {
 
     #[test]
     fn every_picture_opens_and_has_its_size() {
-        for thing in [Thing::Pc, Thing::Globe, Thing::Stem, Thing::Router, Thing::Fryer, Thing::Box] {
+        for thing in [Thing::Pc, Thing::Globe, Thing::Stem, Thing::Router, Thing::Fryer, Thing::Mouse, Thing::Box] {
             let art = thing.art();
             let size = |e: Edges| (pixels(e[2]) - pixels(e[0]), pixels(e[3]) - pixels(e[1]));
             let real = |bytes| open(bytes).map(|p| (p.width() as i32, p.height() as i32)).unwrap();

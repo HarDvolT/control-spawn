@@ -6,9 +6,11 @@
 pub mod capability;
 pub mod control;
 pub mod device;
+pub mod gear;
 pub mod light;
 pub mod rules;
 
 pub use capability::{CapabilityKind, Half, PartKind, Place};
 pub use device::{DeviceId, PluginId};
+pub use gear::{Battery, Pointer};
 pub use light::{Brightness, Kelvin, LightSet, LightState, Rgb};

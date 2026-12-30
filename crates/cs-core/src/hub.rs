@@ -9,7 +9,7 @@ use std::time::Duration;
 use cs_ipc::core::{self as wire, By, Health, PluginState, Snapshot};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
-use cs_model::{CapabilityKind, DeviceId, LightSet, LightState, PluginId};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightSet, LightState, PluginId, Pointer};
 use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::HealthState;
@@ -42,6 +42,8 @@ struct Known {
     capabilities: Vec<CapabilityKind>,
     health: Health,
     reason: Option<String>,
+    battery: Option<Battery>,
+    pointer: Option<Pointer>,
     /// What the lamp says it shows.
     shows: LightState,
     /// What it was told, or changed to by itself. Only the difference to what it should show is ever sent.
@@ -118,6 +120,12 @@ impl Hub {
         self.changed = true;
         if plugin.state == PluginState::Running {
             plugin.why = None;
+            // The reason was about the plugin. One that isn't found again stays here, so it needs another.
+            for (_, known) in self.devices.iter_mut().filter(|(device, _)| device.plugin() == id) {
+                if known.health == Health::Offline {
+                    known.reason = Some("Not found yet.".into());
+                }
+            }
             return;
         }
         let name = &plugin.name;
@@ -149,6 +157,8 @@ impl Hub {
                     capabilities: Vec::new(),
                     health: Health::Unknown,
                     reason: None,
+                    battery: None,
+                    pointer: None,
                     shows: LightState::default(),
                     told: LightState::default(),
                     sent: Sent::default(),
@@ -176,6 +186,14 @@ impl Hub {
                 if by_hand != Want::default() {
                     self.control.ask(device, by_hand, Source::Outside, Until::GiveBack);
                 }
+            }
+            Event::Battery { device, state } => {
+                let Some(known) = self.devices.get_mut(&device) else { return };
+                known.battery = Some(state);
+            }
+            Event::Pointer { device, state } => {
+                let Some(known) = self.devices.get_mut(&device) else { return };
+                known.pointer = Some(state);
             }
             // Nobody listens to these yet, and [`Event::Answered`] never gets here.
             _ => return,
@@ -241,6 +259,8 @@ impl Hub {
                 wanted: shown(&wanted(&self.control, id)),
                 by: by.map(By::from),
                 by_hand: by.is_some_and(|by| by.tier() == Tier::Hand),
+                battery: known.battery,
+                pointer: known.pointer,
             }
         });
         let plugins = self.plugins.iter().map(|(id, plugin)| wire::Plugin {

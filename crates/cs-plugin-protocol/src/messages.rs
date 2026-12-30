@@ -7,6 +7,8 @@ use cs_model::{CapabilityKind, PluginId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
+use crate::manifest::Hex4;
+
 macro_rules! methods {
     ($(#[$doc:meta])* $list:ident { $($name:ident = $text:literal $kind:ident),+ $(,)? }) => {
         $(#[$doc])*
@@ -57,6 +59,8 @@ methods! {
         SecretSet = "secret.set" request,
         Log = "log" notification,
         Notify = "notify" request,
+        HidList = "hid.list" request,
+        HidRequest = "hid.request" request,
     }
 }
 
@@ -109,7 +113,7 @@ pub struct DeviceCommand {
     pub args: Map<String, Value>,
 }
 
-/// Only the fields that changed.
+/// For a light only the fields that changed. For the others all that is known.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StateUpdate {
@@ -200,6 +204,66 @@ pub struct Notify {
     pub text: String,
 }
 
+/// What `hid.list` gets back: the USB devices of the manifest's `permissions.hid` that are plugged in now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HidDevices {
+    pub devices: Vec<HidDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HidDevice {
+    /// Good until it is unplugged. It says nothing about the device, so don't keep it.
+    pub id: String,
+    pub vendor: Hex4,
+    pub product: Hex4,
+}
+
+/// One message and its one answer. The core checks both, and passes on nothing that nobody asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HidRequest {
+    pub device: String,
+    pub message: HexBytes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HidAnswer {
+    pub message: HexBytes,
+}
+
+/// Bytes as text, such as `11ff0011`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HexBytes(pub Vec<u8>);
+
+impl HexBytes {
+    /// More than any settings message has.
+    pub const MOST: usize = 1024;
+}
+
+impl TryFrom<String> for HexBytes {
+    type Error = &'static str;
+    fn try_from(text: String) -> Result<Self, &'static str> {
+        if text.len() > 2 * Self::MOST {
+            return Err("a message has 1024 bytes at most");
+        }
+        if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("bytes are written as pairs of hex digits");
+        }
+        let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
+        Ok(Self(text.as_bytes().as_chunks().0.iter().map(|[high, low]| digit(*high) << 4 | digit(*low)).collect()))
+    }
+}
+
+impl From<HexBytes> for String {
+    fn from(bytes: HexBytes) -> Self {
+        bytes.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
 /// What `device.add` gets back: the full name, with the plugin's id in front.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,6 +352,17 @@ mod tests {
         let text =
             format!("{:?} {:?}", Secret { value: Some("abc".into()) }, SecretSet { name: "token".into(), value: "abc".into() });
         assert!(!text.contains("abc"), "{text}");
+    }
+
+    #[test]
+    fn bytes_read_back_as_they_were_written() {
+        let answer: HidAnswer = serde_json::from_str(r#"{"message":"11fF0a00"}"#).unwrap();
+        assert_eq!(answer.message.0, [0x11, 0xFF, 0x0A, 0]);
+        assert_eq!(serde_json::to_string(&answer).unwrap(), r#"{"message":"11ff0a00"}"#);
+        for bad in ["1", "0x", "+1", "é"] {
+            assert!(HexBytes::try_from(bad.to_owned()).is_err(), "{bad}");
+        }
+        assert!(HexBytes::try_from("00".repeat(1025)).is_err());
     }
 
     #[test]

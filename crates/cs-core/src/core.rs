@@ -9,15 +9,18 @@ use cs_ipc::rpc::{self, RpcError};
 use cs_model::PluginId;
 use cs_model::control::Moment;
 use cs_plugin_host::runner::{Launcher, Order, Report, Runner};
+use cs_plugin_host::session::Ask as Wants;
 use cs_plugin_host::{Allowed, Ending, Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::manifest::Manifest;
+use cs_plugin_protocol::messages::LogLevel;
 use serde_json::Map;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::hub::{Change, Hub, Went};
+use crate::usb::{self, Question, Usb};
 
 /// One change per lamp is on its way at most, so this is plenty for a scene with many lamps.
 const ORDERS: usize = 64;
@@ -53,6 +56,9 @@ impl Door {
 pub struct Core {
     hub: Hub,
     plugins: BTreeMap<PluginId, mpsc::Sender<Order>>,
+    usb: Option<Arc<dyn Usb>>,
+    /// One thread for each plugin that may use a USB device. It ends when this end is dropped.
+    usb_desks: BTreeMap<PluginId, std::sync::mpsc::Sender<Question>>,
     runners: JoinSet<()>,
     reports: mpsc::Receiver<(PluginId, Report)>,
     for_plugins: mpsc::Sender<(PluginId, Report)>,
@@ -70,6 +76,8 @@ impl Core {
         let core = Self {
             hub: Hub::default(),
             plugins: BTreeMap::new(),
+            usb: None,
+            usb_desks: BTreeMap::new(),
             runners: JoinSet::new(),
             reports,
             for_plugins,
@@ -79,6 +87,11 @@ impl Core {
             since: Instant::now(),
         };
         (core, Door { asks: for_door, snapshots: for_windows })
+    }
+
+    /// Before the plugins. Without it, they are told that there is no USB.
+    pub fn use_usb(&mut self, usb: Arc<dyn Usb>) {
+        self.usb = Some(usb);
     }
 
     /// Has to be called inside Tokio.
@@ -96,6 +109,15 @@ impl Core {
                 }
             }
         });
+        if let Some(usb) = self.usb.clone().filter(|_| !manifest.permissions.hid.is_empty()) {
+            let (ask, questions) = std::sync::mpsc::channel();
+            let (wanted, answers) = (manifest.permissions.hid.clone(), orders.clone());
+            let desk = move || usb::answer(&usb, &wanted, &questions, &answers);
+            // Without a thread, its questions are answered as if there were no USB.
+            if std::thread::Builder::new().name("usb".into()).spawn(desk).is_ok() {
+                self.usb_desks.insert(id.clone(), ask);
+            }
+        }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
         self.plugins.insert(id, orders);
     }
@@ -123,6 +145,7 @@ impl Core {
         }
         // Without orders a runner ends its plugin and then itself. It must be able to say so until the end.
         self.plugins.clear();
+        self.usb_desks.clear();
         self.reports.close();
         let _ = timeout(PLUGINS_END_WITHIN, async { while self.runners.join_next().await.is_some() {} }).await;
     }
@@ -163,9 +186,19 @@ impl Core {
             Report::NotStarted(why) => self.hub.plugin_trouble(id, format!("It couldn't be started: {why}")),
             Report::Plugin { event: Event::Over(Ending::Stopped), .. } => {}
             Report::Plugin { event: Event::Over(ending), .. } => self.hub.plugin_trouble(id, format!("Last time, {ending}.")),
-            Report::Plugin { event: Event::Asks { id: ask, .. }, run } => {
+            Report::Plugin { event: Event::Asks { id: ask, ask: wants }, run } => {
+                if matches!(wants, Wants::HidList | Wants::HidRequest(_))
+                    && let Some(desk) = self.usb_desks.get(id)
+                    && desk.send(Question { run, id: ask, ask: wants }).is_ok()
+                {
+                    return;
+                }
                 let no = Err(RpcError::new(code::NOT_ALLOWED, "This version of the core can't do that yet."));
                 self.order(id, Order::Answer { run, id: ask, result: no });
+            }
+            // The window shows it as long as the plugin has nothing better to show.
+            Report::Plugin { event: Event::Log { level: LogLevel::Warning | LogLevel::Error, text }, .. } => {
+                self.hub.plugin_trouble(id, text);
             }
             Report::Plugin { event, .. } => self.hub.heard(event, self.since.elapsed()),
         }

@@ -1,7 +1,8 @@
 //! Example bytes written by hand from the documented layouts. **None were recorded from a real mouse.**
 //! The number unique to one mouse is a made-up 11 22 33 44.
+#![allow(clippy::unwrap_used)] // Clippy lets #[test] functions unwrap, but not the helpers beside them.
 
-use controlspawn_logitech::*;
+use logitech::*;
 
 const WIRELESS: u8 = 1; // receiver slot
 const ID: u8 = 0xA; // our software id
@@ -134,10 +135,8 @@ fn current_dpi() {
 
 // 100, step 1 to 200, step 2 to 500, step 5 to 1000, step 50 to 44000. The third range starts on
 // page 0 and ends on page 1, in the middle of a value.
-const PAGES: [&[u8]; 2] = [
-    &[0x00, 0x64, 0xE0, 0x01, 0x00, 0xC8, 0xE0, 0x02, 0x01, 0xF4, 0xE0, 0x05, 0x03],
-    &[0xE8, 0xE0, 0x32, 0xAB, 0xE0, 0, 0],
-];
+const PAGES: [&[u8]; 2] =
+    [&[0x00, 0x64, 0xE0, 0x01, 0x00, 0xC8, 0xE0, 0x02, 0x01, 0xF4, 0xE0, 0x05, 0x03], &[0xE8, 0xE0, 0x32, 0xAB, 0xE0, 0, 0]];
 
 #[test]
 fn dpi_list_across_two_pages() {
