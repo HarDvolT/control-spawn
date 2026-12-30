@@ -15,6 +15,9 @@ pub mod limits {
 
     pub const REQUESTS_PER_SECOND: u32 = 20;
     pub const REQUESTS_IN_FLIGHT: usize = 16;
+    /// Notifications have no reply, so they had no limit. A log line in a tight loop would otherwise keep us busy.
+    pub const NOTIFICATIONS_PER_SECOND: u32 = 100;
+    pub const DEVICES: usize = 256;
     pub const REPLY_WITHIN: Duration = Duration::from_secs(5);
     pub const DISCOVER_WITHIN: Duration = Duration::from_secs(30);
     pub const START_WITHIN: Duration = Duration::from_secs(10);

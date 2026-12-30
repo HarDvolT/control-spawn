@@ -1,0 +1,32 @@
+//! What only Windows can do for us. One of the three crates that may use `unsafe`.
+//!
+//! So far that is [`Boxed`]: it starts a plugin inside an AppContainer and a job, with a pipe that nobody else can
+//! open. Windows then keeps it away from files, other programs and pipes, and from the network unless its manifest
+//! asks for it. The order of the steps is in `docs/rust/core-and-plugins.md`, section 3.
+//!
+//! On other systems the crate is empty.
+
+#[cfg(windows)]
+mod boxed;
+#[cfg(windows)]
+mod container;
+#[cfg(windows)]
+mod folder;
+#[cfg(windows)]
+mod job;
+// Plain text and files, so these two are tested on every system.
+#[cfg(any(windows, test))]
+mod log;
+#[cfg(windows)]
+mod owned;
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+mod process;
+#[cfg(any(windows, test))]
+mod text;
+
+#[cfg(windows)]
+pub use boxed::{Boxed, Process};
+#[cfg(windows)]
+pub use container::forget;

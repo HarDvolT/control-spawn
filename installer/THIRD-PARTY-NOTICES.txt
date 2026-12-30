@@ -14,3 +14,7 @@ LibreHardwareMonitor is licensed under MPL-2.0: https://github.com/LibreHardware
 .NET and NuGet component notices supplied in the publish folder remain applicable.
 Before public binary redistribution, review all upstream distribution terms and
 provide corresponding source/license materials required by the applicable licenses.
+
+The new window (crates/cs-app, not in the installer yet) is made with Slint, under the Slint Royalty-free Licence 2.0:
+https://slint.dev
+Its letters are Geist, under the SIL Open Font License 1.1: crates/cs-app/assets/Geist-OFL.txt

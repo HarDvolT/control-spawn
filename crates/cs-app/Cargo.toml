@@ -1,0 +1,37 @@
+[package]
+name = "cs-app"
+description = "The new window. For now it only looks: it shows what today's service knows and changes nothing."
+version.workspace = true
+edition.workspace = true
+# Slint asks for this one. Plugin authors never build this crate.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# As in the workspace, but "deny": the code Slint writes for us has to switch it off for itself.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+
+[[bin]]
+name = "controlspawn"
+path = "src/main.rs"
+
+[dependencies]
+cs-ipc.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+serde.workspace = true
+serde_json.workspace = true
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "accessibility"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"

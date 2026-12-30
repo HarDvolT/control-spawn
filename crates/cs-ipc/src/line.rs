@@ -7,7 +7,7 @@ pub const MAX_LINE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum LineError {
-    #[error("the line is longer than 64 KB")]
+    #[error("the line is too long")]
     TooLong,
     #[error("the line isn't UTF-8")]
     NotText,
@@ -17,15 +17,28 @@ pub enum LineError {
 
 /// Feed it bytes in any sizes and take whole lines out. After an error the connection has to be closed:
 /// there is no safe place to start reading again, so the decoder keeps returning that error.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LineDecoder {
+    longest: usize,
     buffer: Vec<u8>,
     /// Bytes before this one hold no line break, so a slow sender can't make us search them again and again.
     searched: usize,
     failed: Option<LineError>,
 }
 
+impl Default for LineDecoder {
+    fn default() -> Self {
+        Self::with_limit(MAX_LINE)
+    }
+}
+
 impl LineDecoder {
+    /// Only for the app's side of today's pipe: the service sends an hour of history in one line. Everywhere else, the
+    /// normal limit is there for a reason.
+    pub fn with_limit(longest: usize) -> Self {
+        Self { longest, buffer: Vec::new(), searched: 0, failed: None }
+    }
+
     pub fn push(&mut self, bytes: &[u8]) {
         if self.failed.is_none() {
             self.buffer.extend_from_slice(bytes);
@@ -39,9 +52,9 @@ impl LineDecoder {
         }
         let Some(end) = self.buffer[self.searched..].iter().position(|b| *b == b'\n').map(|i| i + self.searched) else {
             self.searched = self.buffer.len();
-            return if self.buffer.len() > MAX_LINE { self.fail(LineError::TooLong) } else { Ok(None) };
+            return if self.buffer.len() > self.longest { self.fail(LineError::TooLong) } else { Ok(None) };
         };
-        if end > MAX_LINE {
+        if end > self.longest {
             return self.fail(LineError::TooLong);
         }
         let rest = self.buffer.split_off(end + 1);

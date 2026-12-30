@@ -1,0 +1,94 @@
+//! The part of today's `state` message this window shows. The full list is in `PipeContract.cs`.
+//!
+//! Everything may be missing. A missing reading stays missing: it is never 0.
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct State {
+    pub system: System,
+    pub fans: Vec<Fan>,
+    pub fan_mode: Option<String>,
+    pub lighting: Lighting,
+    pub lamps: Option<Vec<Lamp>>,
+    pub appliances: Option<Vec<Appliance>>,
+    pub router: Option<Router>,
+    pub scenes: Option<Vec<Scene>>,
+    pub automations: Option<Automations>,
+    pub health: Health,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct System {
+    pub cpu_temp: Option<f64>,
+    pub cpu_load: Option<f64>,
+    pub gpu_temp: Option<f64>,
+    pub net_down_mbps: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Fan {
+    pub header: i32,
+    pub name: String,
+    pub rpm: Option<f64>,
+    pub is_pump: bool,
+    pub stalled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Lighting {
+    pub effect: String,
+    pub color: String,
+    pub brightness: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Lamp {
+    pub model: String,
+    pub name: Option<String>,
+    pub connected: bool,
+    pub on: bool,
+    pub brightness: i32,
+    pub color: String,
+    pub follow: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Appliance {
+    pub name: String,
+    pub connected: bool,
+    pub status: String,
+    pub remaining_minutes: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Router {
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Scene {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Automations {
+    pub scene: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Health {
+    pub mock: bool,
+    pub fan_failsafe_active: bool,
+    pub handback: Option<String>,
+}

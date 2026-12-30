@@ -1,0 +1,179 @@
+import { Look } from "tokens.slint";
+
+export component Label inherits Text {
+    color: Look.text;
+    font-size: 15px;
+    overflow: elide;
+}
+
+// Frosted glass: a piece of a small blurred copy of the scene, with the panel colour over it.
+export component Glass inherits Rectangle {
+    in property <image> frosted;
+    // Where the scene is drawn, seen from this panel.
+    in property <length> scene-x;
+    in property <length> scene-y;
+    in property <length> scene-width;
+    in property <length> scene-height;
+    border-radius: 28px;
+    clip: true;
+    Image {
+        x: root.scene-x;
+        y: root.scene-y;
+        width: root.scene-width;
+        height: root.scene-height;
+        source: root.frosted;
+        image-fit: fill;
+        image-rendering: smooth;
+    }
+    Rectangle { background: Look.panel; }
+    @children
+}
+
+export component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    callback chosen();
+    height: 44px;
+    border-radius: 12px;
+    background: root.current ? Look.fill : touch.has-hover ? #FFFFFF0F : transparent;
+    animate background { duration: Look.quick; }
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.current;
+    accessible-action-default => { root.chosen(); }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        Label {
+            text: root.text;
+            font-weight: 500;
+            vertical-alignment: center;
+            color: root.current || touch.has-hover ? #fff : Look.muted;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    if focus.has-focus: Rectangle { border-radius: 12px; border-width: 2px; border-color: #fff; }
+}
+
+export component Option inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> on;
+    callback chosen();
+    height: 64px;
+    border-radius: 16px;
+    background: root.on ? Look.text : touch.has-hover ? #FFFFFF12 : transparent;
+    animate background { duration: Look.quick; }
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.chosen(); }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 12px;
+        spacing: 12px;
+        Image {
+            width: 21px;
+            source: root.icon;
+            colorize: root.on ? Look.on-white : Look.soft;
+        }
+        Label {
+            text: root.text;
+            font-size: 16px;
+            font-weight: 500;
+            vertical-alignment: center;
+            color: root.on ? Look.on-white : Look.soft;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    if focus.has-focus: Rectangle { border-radius: 16px; border-width: 2px; border-color: #fff; }
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> main;
+    callback clicked();
+    height: 44px;
+    border-radius: 14px;
+    background: root.main ? (touch.has-hover ? #fff : Look.text) : touch.has-hover ? Look.fill-hover : Look.fill;
+    animate background { duration: Look.quick; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        Label {
+            text: root.text;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: root.main ? Look.on-white : Look.text;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: #fff; }
+}
+
+// A name and a speed beside the picture, with a line to the fan it is about. The points are in the picture's own
+// 1440 by 1040, so they move with it.
+export component Callout inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <float> scale;
+    in property <length> left; // where the picture starts
+    in property <length> top;
+    in property <float> line-y;
+    in property <float> bend-x;
+    in property <float> dot-x;
+    in property <float> dot-y;
+    visible: root.value != "";
+    accessible-role: text;
+    accessible-label: root.name + ", " + root.value;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: #FFFFFF8C;
+        stroke-width: 1px;
+        MoveTo { x: root.left / 1px + 352 * root.scale; y: root.top / 1px + root.line-y * root.scale; }
+        LineTo { x: root.left / 1px + root.bend-x * root.scale; y: root.top / 1px + root.line-y * root.scale; }
+        LineTo { x: root.left / 1px + root.dot-x * root.scale; y: root.top / 1px + root.dot-y * root.scale; }
+    }
+    Rectangle {
+        x: root.left + root.dot-x * root.scale * 1px - 4px;
+        y: root.top + root.dot-y * root.scale * 1px - 4px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: #fff;
+    }
+    VerticalLayout {
+        x: root.left + 340 * root.scale * 1px - self.width;
+        y: root.top + root.line-y * root.scale * 1px - 21px;
+        width: 200px;
+        height: self.preferred-height;
+        Label { text: root.value; font-size: 17px; font-weight: 500; horizontal-alignment: right; }
+        Label { text: root.name; font-size: 14px; color: Look.muted; horizontal-alignment: right; }
+    }
+}

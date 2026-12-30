@@ -137,11 +137,13 @@ Ids are per direction, so each side keeps its own counter. That's standard JSON-
 |---|---|---|
 | Line length | 64 KB | Same as the app pipe |
 | Requests from a plugin | 20 a second | Same budget as `ClientCommandLimiter` |
+| Notifications from a plugin | 100 a second | They get no reply, so they need a limit of their own |
+| Devices per plugin | 256 | Any device on the network can pretend to be a lamp |
 | `state.update` | Coalesced per device, sent to the app at most once a second | Matches today's state push |
 | Host request timeout | 5 s, or 30 s for `discover` | A slow lamp shouldn't hold a scene |
 | Requests in flight per plugin | 16 | Same as `PipeSession` |
 
-A plugin that breaks a limit gets an error first. If it keeps going, it's restarted and counted as a failure.
+A plugin that breaks a limit gets an error first. If it keeps going, it's restarted and counted as a failure. Keeping going means trouble in five different seconds of one minute. A plugin that stops reading is ended when 256 messages wait for it.
 
 ### 5.5 Errors
 

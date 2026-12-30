@@ -93,6 +93,12 @@ pub struct DeviceAdd {
     pub capabilities: Vec<CapabilityKind>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceRemove {
+    pub device: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCommand {
@@ -130,6 +136,82 @@ pub struct DeviceHealth {
     /// In plain words, for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// "Cooking finished". Rules can wait for it by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventEmit {
+    pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretGet {
+    pub name: String,
+}
+
+/// Null when the user hasn't typed it in yet.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secret {
+    pub value: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSet {
+    pub name: String,
+    pub value: String,
+}
+
+// Written by hand, so a secret can't end up in a log through `{:?}`.
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.value.is_some() { "Secret(hidden)" } else { "Secret(none)" })
+    }
+}
+impl fmt::Debug for SecretSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SecretSet({}, hidden)", self.name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LogLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Log {
+    pub level: LogLevel,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notify {
+    pub title: String,
+    pub text: String,
+}
+
+/// What `device.add` gets back: the full name, with the plugin's id in front.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Added {
+    pub device: String,
+}
+
+/// What `settings.changed` carries: all settings, not only the new ones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChanged {
+    pub settings: Map<String, Value>,
 }
 
 #[cfg(test)]
@@ -199,6 +281,13 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 4);
+    }
+
+    #[test]
+    fn a_secret_never_shows_in_a_log_line() {
+        let text =
+            format!("{:?} {:?}", Secret { value: Some("abc".into()) }, SecretSet { name: "token".into(), value: "abc".into() });
+        assert!(!text.contains("abc"), "{text}");
     }
 
     #[test]

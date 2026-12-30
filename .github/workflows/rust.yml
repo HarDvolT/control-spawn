@@ -20,6 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
+      - name: what the window needs to build on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -43,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.89 --profile minimal
-      - run: cargo +1.89 check --locked -p cs-model -p cs-ipc -p cs-plugin-protocol -p cs-device-protocols
+      - run: cargo +1.89 check --locked -p cs-model -p cs-ipc -p cs-plugin-protocol -p cs-device-protocols -p cs-plugin-sdk -p cs-plugin-host
   supply:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -52,3 +55,34 @@ jobs:
       - run: rustup toolchain install
       - run: cargo install cargo-deny --version 0.22.3 --locked
       - run: cargo deny --locked check advisories bans licenses sources
+  window:
+    # The only place where the new window meets today's service, which only runs on Windows.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: rustup toolchain install
+      - run: dotnet build src/ControlSpawn.Service -c Debug
+      - run: cargo build --release --locked -p cs-app
+      - name: show the pretend PC of today's service in the new window
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/controlspawn.exe out/ControlSpawn-Preview.exe
+          $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
+          try {
+            # A program without a console: only a pipe makes PowerShell wait for it and see what it says.
+            foreach ($arguments in @("--check"), @("--picture", "out/live.png"), @("--pretend", "--picture", "out/pretend.png")) {
+              & out/ControlSpawn-Preview.exe @arguments 2>&1 | Out-Host
+              if ($LASTEXITCODE -ne 0) { throw "$arguments ended with $LASTEXITCODE" }
+            }
+            foreach ($picture in "live", "pretend") { if (!(Test-Path "out/$picture.png")) { throw "no $picture picture" } }
+          } finally { Stop-Process $service; Get-Content service.log -Tail 20 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: out

@@ -1,7 +1,7 @@
 # Control Spawn 2 in Rust. The plan is in docs/rust/. The C# app beside it is still the one that ships.
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "plugins/yeelight"]
 # A plugin may be a project of its own. Ours join `members` one by one when they are ready.
 exclude = ["plugins"]
 
@@ -15,15 +15,19 @@ repository = "https://github.com/HarDvolT/control-spawn"
 publish = false
 
 [workspace.dependencies]
+cs-device-protocols = { path = "crates/cs-device-protocols" }
 cs-ipc = { path = "crates/cs-ipc" }
 cs-model = { path = "crates/cs-model" }
+cs-plugin-host = { path = "crates/cs-plugin-host" }
 cs-plugin-protocol = { path = "crates/cs-plugin-protocol" }
+cs-plugin-sdk = { path = "crates/cs-plugin-sdk" }
 jsonschema = { version = "0.68.0", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 semver = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.27"
+tokio = { version = "1.55.1", default-features = false }
 
 [workspace.lints.rust]
 # Only cs-hw-pawnio, cs-hw-adl and cs-win may opt out. scripts/check-rust-policy.py checks that.
