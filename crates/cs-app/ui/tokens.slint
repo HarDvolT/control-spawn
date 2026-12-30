@@ -24,10 +24,11 @@ export global Stage {
     in-out property <length> window-width: 1440px;
     in-out property <length> window-height: 1040px;
     in-out property <float> closer; // 0 to 1, for a page with a panel at the right
+    in-out property <bool> room; // the room keeps to the left, where its things stand
     out property <float> scale: max(root.window-width / 1440px, root.window-height / 1040px) * (1 + 0.1 * root.closer);
     out property <length> width: 1440px * root.scale;
     out property <length> height: 1040px * root.scale;
-    out property <length> x: (root.window-width - root.width) * (1 + root.closer) / 2;
+    out property <length> x: (root.window-width - root.width) * (root.room ? 0 : (1 + root.closer) / 2);
     // In a wide window the top of the PC (150 in the picture) stays below the tabs, and the floor falls off.
     out property <length> y: min(0px, max((root.window-height - root.height) / 2, 80px - 150px * root.scale));
 }

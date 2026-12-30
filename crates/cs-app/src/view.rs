@@ -1,5 +1,6 @@
 //! What the Home page says, worked out from the state. No window in here, so every sentence can be tested.
 
+use crate::devices;
 use crate::scene::Rgb;
 use crate::state::{Fan, State};
 
@@ -35,6 +36,7 @@ pub struct Row {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    Pc,
     Lamp,
     Fryer,
     Router,
@@ -76,7 +78,7 @@ pub fn home(state: &State) -> Home {
         radiator,
         case_fans,
         pump,
-        room: room(state),
+        room: devices::in_the_room(state).into_iter().map(|d| d.row).take(MOST_ROWS).collect(),
         scene: running.and_then(|name| shown.iter().position(|s| *s == name)),
         scenes: shown.into_iter().map(str::to_owned).collect(),
         fan_mode: state.fan_mode.clone().unwrap_or_else(|| NO_READING.into()),
@@ -85,19 +87,19 @@ pub fn home(state: &State) -> Home {
     }
 }
 
-fn degrees(value: Option<f64>) -> String {
+pub fn degrees(value: Option<f64>) -> String {
     value.map_or("–".into(), |t| format!("{t:.0}°"))
 }
 
 /// `1268` becomes "1,268 rpm".
-fn rpm(value: f64) -> String {
+pub fn rpm(value: f64) -> String {
     let n = value.round().max(0.0) as u64;
     if n < 1000 { format!("{n} rpm") } else { format!("{},{:03} rpm", n / 1000, n % 1000) }
 }
 
 /// The picture has three places for a speed. Several fans in one place show the slowest, because that is the one that
 /// may be in trouble.
-fn fans(fans: &[Fan]) -> (String, String, String) {
+pub fn fans(fans: &[Fan]) -> (String, String, String) {
     let slowest = |wanted: &dyn Fn(&Fan) -> bool| {
         let mut any = false;
         let mut speed: Option<f64> = None;
@@ -120,59 +122,6 @@ fn fans(fans: &[Fan]) -> (String, String, String) {
     let radiator = |f: &Fan| !f.is_pump && f.name.to_lowercase().contains("radiator");
     let case = |f: &Fan| !f.is_pump && f.name.to_lowercase().contains("case");
     (slowest(&radiator), slowest(&case), slowest(&|f| f.is_pump))
-}
-
-fn room(state: &State) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for lamp in state.lamps.iter().flatten() {
-        let named = lamp.name.clone().filter(|n| !n.is_empty());
-        rows.push(Row {
-            icon: Icon::Lamp,
-            name: named.unwrap_or_else(|| lamp.model.clone()),
-            note: match lamp.follow.as_str() {
-                "pc" | "average" | "map" => "Matches the PC".into(),
-                _ => "Own colour".into(),
-            },
-            value: match (lamp.connected, lamp.on) {
-                (false, _) => "Not responding".into(),
-                (true, false) => "Off".into(),
-                (true, true) => format!("{}%", lamp.brightness),
-            },
-            colour: if lamp.connected && lamp.on { Rgb::parse(&lamp.color).unwrap_or(Rgb::WARM) } else { Rgb::DARK },
-            trouble: !lamp.connected,
-        });
-    }
-    for appliance in state.appliances.iter().flatten() {
-        rows.push(Row {
-            icon: Icon::Fryer,
-            name: appliance.name.clone(),
-            note: String::new(),
-            value: match appliance.remaining_minutes {
-                _ if !appliance.connected => "Not responding".into(),
-                Some(left) if left > 0.0 => format!("{left:.0} min left"),
-                _ if appliance.status.eq_ignore_ascii_case("idle") => "Ready".into(),
-                _ => appliance.status.clone(),
-            },
-            colour: Rgb::DARK,
-            trouble: !appliance.connected,
-        });
-    }
-    if let Some(router) = &state.router {
-        rows.push(Row {
-            icon: Icon::Router,
-            name: "5G router".into(),
-            note: String::new(),
-            value: match state.system.net_down_mbps {
-                _ if !router.connected => "Not responding".into(),
-                Some(down) => format!("{down:.0} Mb/s"),
-                None => "Connected".into(),
-            },
-            colour: Rgb::DARK,
-            trouble: !router.connected,
-        });
-    }
-    rows.truncate(MOST_ROWS);
-    rows
 }
 
 /// The four of the mockups come first. Somebody who renamed them sees their own first four.

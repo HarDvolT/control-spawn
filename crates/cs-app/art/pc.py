@@ -2,6 +2,9 @@
 # pip install bpy, then:
 #   python pc.py -- w=2160 h=1560 spp=28 exp=0.5 lexp=0.2 az=35 cz=1.05 tz=1.2 dist=9.0 lens=62 passes=base,case,rad,pump,ram,gpu,board out=night
 # "base" is the PC with its lights off. Every other pass is one group of lights in white, saved as a grey JPEG.
+# The room of Devices (assets/room-*.jpg) has every thing alone in it. For each of none, globe, stem, router, fryer, box, pc:
+#   python pc.py -- w=2160 h=1560 spp=26 exp=0.5 lexp=0.2 az=0 cz=1.75 tz=1.15 dist=16.6 lens=62 sy=-0.015 only=globe passes=base,glow out=globe
+# The PC has the six passes above, and "none" is the empty room. THING and CUT lines are the numbers for src/room.rs.
 # ANCHOR lines give places in the picture, at 1440 by 1040, for the lines on Home.
 import bpy, math, sys, bmesh, os
 from mathutils import Vector
@@ -32,7 +35,7 @@ rubber=mat('rubber',(.01,.01,.011),.6)
 fanframe=mat('fanframe',(.62,.63,.65) if white else (.02,.02,.023),.45)
 floorm=mat('floor',(.80,.81,.82) if light else (.07,.07,.085),.5 if light else .62,0)
 gloss=mat('gloss',(.05,.05,.06),.24,0)
-GROUPS=('case','rad','pump','ram','gpu','board')
+GROUPS=('case','rad','pump','ram','gpu','board','glow')
 LED={g:mat('led_'+g,(.22,.22,.24),.35,0,emit=0) for g in GROUPS}
 def finish(o,m,bev=0,smooth=True,parent=None):
     o.data.materials.append(m)
@@ -231,6 +234,34 @@ for q in range(4): box((X0+.028,.16,.60+q*.095),(.008,.40,.07),metal,.004)
 # ---- the case fans
 for i in range(3): fan((.995,-.01,.632+i*.594),(0,math.pi/2,0),'case',i*.25,9)
 fan((X0+.085,-.10,1.735),(0,math.pi/2,0),'case',.2,9)
+# ---- the room for Devices: one thing alone in it, so the app can put any things beside each other
+only=opt.get('only')
+if only:
+    if only=='pc':
+        turn=bpy.data.objects.new('turn',None); C.objects.link(turn)
+        for o in C.objects:
+            if o.parent is None and o is not turn: o.parent=turn
+        turn.rotation_euler=(0,0,math.radians(-22)); turn.scale=(.94,.94,.94)
+    else:
+        for o in list(C.objects): bpy.data.objects.remove(o)
+    def sphere(c,r,m):
+        me=bpy.data.meshes.new('s'); bm=bmesh.new(); bmesh.ops.create_uvsphere(bm,u_segments=96,v_segments=64,radius=r); bm.to_mesh(me); bm.free(); o=bpy.data.objects.new('s',me); C.objects.link(o); o.location=c; return finish(o,m)
+    glow=LED['glow']; N,L,b=nodes(glow); b.inputs['Base Color'].default_value=(.14,.14,.15,1)
+    # A frosted globe: a little darker towards its edge, and the camera sees it dimmer than the room does.
+    if only in ('globe','stem'):
+        lw=N.new('ShaderNodeLayerWeight'); lw.inputs['Blend'].default_value=.35; mr=N.new('ShaderNodeMapRange'); mr.inputs['To Min'].default_value=1; mr.inputs['To Max'].default_value=.12; L.new(lw.outputs['Facing'],mr.inputs['Value'])
+        lp=N.new('ShaderNodeLightPath'); dim=N.new('ShaderNodeMapRange'); dim.inputs['To Min'].default_value=1; dim.inputs['To Max'].default_value=float(opt.get('see','.42')); ad=N.new('ShaderNodeMath'); ad.operation='MAXIMUM'; L.new(lp.outputs['Is Camera Ray'],ad.inputs[0]); L.new(lp.outputs['Is Glossy Ray'],ad.inputs[1]); L.new(ad.outputs[0],dim.inputs['Value'])
+        mu=N.new('ShaderNodeMath'); mu.operation='MULTIPLY'; L.new(mr.outputs['Result'],mu.inputs[0]); L.new(dim.outputs['Result'],mu.inputs[1]); L.new(mu.outputs[0],b.inputs['Emission Color'])
+    body=mat('body',(.045,.046,.053),.38,.25); part=mat('part',(.085,.086,.095),.42,.1)
+    if only=='globe': cyl((0,-.2,.05),.33,.10,dark,bev=.02); sphere((0,-.2,.64),.56,glow)
+    if only=='stem': cyl((0,0,.03),.36,.06,dark,bev=.02); cyl((0,0,.75),.022,1.45,metal,bev=0); sphere((0,0,1.70),.35,glow)
+    if only=='router': box((0,-.1,.62),(.50,.34,1.18),body,.11); box((0,-.275,.30),(.16,.01,.018),glow,.004); box((0,-.1,.02),(.62,.44,.04),dark,.015)
+    if only=='fryer':
+        box((0,0,.80),(1.22,1.15,1.44),body,.24); box((0,-.10,.52),(1.06,1.02,.80),part,.16); box((0,-.70,.62),(.26,.24,.11),metal,.05)
+        cyl((0,-.565,1.19),.17,.06,metal,'Y',bev=.015); torus((0,0,0),.20,.007,glow).location=(0,-.585,1.19); C.objects[-1].rotation_euler=(math.pi/2,0,0); cyl((0,0,.04),.46,.08,rubber,bev=.01)
+    # Anything we have no shape for: a plain rounded box with a small light.
+    if only=='box': box((0,-.1,.42),(.78,.62,.78),body,.16); torus((0,0,0),.10,.006,glow).location=(0,-.415,.46); C.objects[-1].rotation_euler=(math.pi/2,0,0); box((0,-.1,.02),(.60,.46,.04),dark,.015)
+things=[o for o in C.objects if o.type in ('MESH','CURVE')]
 # room
 bpy.ops.mesh.primitive_plane_add(size=1); 
 def cyc():
@@ -251,6 +282,15 @@ def area(loc,tgt,size,energy,col=(1,1,1),sy=None,gl=True):
 wld=bpy.data.worlds.new('w'); S.world=wld; wld.use_nodes=True; bg=next(n for n in wld.node_tree.nodes if n.type=='BACKGROUND')
 if light:
     area((-3,-5,6),(0,0,1),5,520); area((6,-3,4),(0,0,1.2),3,160); area((0,0,7),(0,0,0),6,180); W_E=(.93,.95,1,1),.75
+elif only:
+    # The same light everywhere along the floor, so a thing looks right wherever it stands.
+    def sun(d,e_,col,ang):
+        l=bpy.data.lights.new('s','SUN'); l.energy=e_; l.color=col; l.angle=math.radians(ang); o=bpy.data.objects.new('s',l); C.objects.link(o); o.rotation_euler=(-Vector(d)).to_track_quat('-Z','Y').to_euler(); base.append(o); o.visible_glossy=False
+    sun((-4.5,-1.0,3.4),.42,(.66,.74,1),50); sun((4.2,-3.4,4.4),.36,(.95,.95,1),50); sun((-1.5,-5.5,2.2),.30,(.85,.9,1),60)
+    if only=='pc':
+        # More light into the case, but none of it on the room, or the PC would stand in a bright patch.
+        sun((-1.5,-5.5,2.2),.80,(.85,.9,1),60); cl=bpy.data.collections.new('lit'); [cl.objects.link(o) for o in things]; base[-1].light_linking.receiver_collection=cl
+    area((0,1.2,5.2),(0,.9,0),40,900,(.8,.86,1),sy=1.6,gl=False); W_E=(.5,.6,1,1),.035
 else:
     area((-4.5,1.0,4.6),(0,0,1.6),2.2,150,(.66,.74,1),gl=False); area((4.2,-3.4,4.4),(.3,0,1.2),2.4,150,(.9,.92,1),gl=False); area((-2.5,-5.5,3.6),(0,0,1.1),3,110,(.85,.9,1),gl=False); area((0,.4,5.5),(0,0,2),2.6,90,(.8,.86,1),gl=opt.get('scene')!='room'); W_E=(.5,.6,1,1),.035
 # camera
@@ -268,7 +308,18 @@ co=S.camera
 bpy.context.view_layer.update()
 for n,p in dict(rad=(-.70,-.27,2.07),rear=(X0+.15,-.37,1.60),pump=(px-.15,yp-.28,pz-.12),top=(0,0,2.375),gpu=(gm,side,1.07),f0=(X1,0,1.9),left=(X0,Y0,1.2),right=(X1,Y1,1.2)).items():
     v=w2c(S,co,Vector(p)); print('ANCHOR',n,round(v.x*1440),round((1-v.y)*1040))
+if only:
+    # Cut out what belongs to this thing: its own place for the picture, much more for its light on the floor.
+    xs=[];ys=[]
+    for o in things:
+        for c_ in o.bound_box: v=w2c(S,co,o.matrix_world@Vector(c_)); xs.append(v.x*1440); ys.append((1-v.y)*1040)
+    x0,x1,y0,y1=(min(xs),max(xs),min(ys),max(ys)) if xs else (0,1440,0,1040)
+    print('THING',only,round(x0),round(y0),round(x1),round(y1))
 for ps in passes:
+    if only and only!='none':
+        m_=30 if ps=='base' else 230; a_=[max(0,int(x0-m_)//2*2),max(0,int(y0-m_)//2*2),min(1440,int(x1+m_)//2*2),min(1040,(880 if ps=='base' else 1040))]
+        S.render.use_border=S.render.use_crop_to_border=True; S.render.border_min_x,S.render.border_max_x=a_[0]/1440,a_[2]/1440; S.render.border_min_y,S.render.border_max_y=1-a_[3]/1040,1-a_[1]/1040
+        print('CUT',only,ps,*a_)
     on=ps=='base'
     for o in base: o.hide_render=not on
     bg.inputs[0].default_value=W_E[0] if on else (0,0,0,1); bg.inputs[1].default_value=W_E[1] if on else 0

@@ -1,0 +1,280 @@
+//! The Devices page: what stands in the room, and what the panel beside it says about each thing.
+
+use crate::lighting;
+use crate::room::Thing;
+use crate::scene::Rgb;
+use crate::state::{Appliance, Lamp, Router, State};
+use crate::view::{Icon, NO_READING, Row, degrees, fans};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    pub thing: Thing,
+    pub row: Row,
+    /// The colours of its lights, in the order its pictures have them.
+    pub colours: Vec<Rgb>,
+    pub panel: Panel,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Panel {
+    /// The line under the name.
+    pub says: String,
+    pub lines: Vec<(&'static str, String)>,
+    /// The one large number, with its unit.
+    pub big: Option<(String, &'static str)>,
+    /// 0 to 5, for a signal.
+    pub bars: Option<i32>,
+    /// What this page can't do, and why.
+    pub note: &'static str,
+    pub source: &'static str,
+    pub lamp: Option<LampPanel>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LampPanel {
+    /// Its place in the state's list.
+    pub index: usize,
+    pub on: bool,
+    pub brightness: f64,
+    pub colour: Rgb,
+    pub matches_pc: bool,
+}
+
+/// Everything in the room from left to right, with the PC beside the first lamp.
+pub fn all(state: &State) -> Vec<Device> {
+    let mut all = in_the_room(state);
+    all.insert(usize::from(all.first().is_some_and(|d| d.thing == Thing::Globe)), pc(state));
+    all
+}
+
+pub fn in_the_room(state: &State) -> Vec<Device> {
+    let lamps = state.lamps.iter().flatten().enumerate().map(|(i, l)| lamp(i, l));
+    let router = state.router.iter().map(|r| router(r, state));
+    lamps.chain(state.appliances.iter().flatten().map(appliance)).chain(router).collect()
+}
+
+fn pc(state: &State) -> Device {
+    let running = state.automations.as_ref().and_then(|a| a.scene.clone());
+    let (radiator, case, pump) = fans(&state.fans);
+    let speeds = [("Radiator fans", radiator), ("Case fans", case), ("Pump", pump)];
+    let mut lines = vec![("Processor", degrees(state.system.cpu_temp)), ("Graphics", degrees(state.system.gpu_temp))];
+    lines.extend(speeds.into_iter().filter(|(_, speed)| !speed.is_empty()));
+    Device {
+        thing: Thing::Pc,
+        row: Row {
+            icon: Icon::Pc,
+            name: "Your PC".into(),
+            note: String::new(),
+            value: running.clone().unwrap_or_else(|| degrees(state.system.cpu_temp)),
+            colour: Rgb::DARK,
+            trouble: false,
+        },
+        colours: lighting::colours(state).to_vec(),
+        panel: Panel {
+            says: running.map_or("Connected".into(), |scene| format!("{scene} scene")),
+            lines,
+            source: "Built in, no plugin needed",
+            ..Panel::default()
+        },
+    }
+}
+
+fn lamp(index: usize, lamp: &Lamp) -> Device {
+    let lit = lamp.connected && lamp.on;
+    let colour = lamp.kelvin.map(white).or_else(|| Rgb::parse(&lamp.color)).unwrap_or(Rgb::WARM);
+    let value = match (lamp.connected, lamp.on) {
+        (false, _) => "Not responding".into(),
+        (true, false) => "Off".into(),
+        (true, true) => format!("{}%", lamp.brightness),
+    };
+    Device {
+        // Two shapes in turn, so two lamps can be told apart.
+        thing: if index % 2 == 0 { Thing::Globe } else { Thing::Stem },
+        row: Row {
+            icon: Icon::Lamp,
+            name: lamp.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| lamp.model.clone()),
+            note: if lamp.matches_pc() { "Matches the PC".into() } else { "Own colour".into() },
+            value: value.clone(),
+            colour: if lit { colour } else { Rgb::DARK },
+            trouble: !lamp.connected,
+        },
+        // A dim lamp still looks lit: the eye sees far more than half at 10%. The middle of the ball is almost white.
+        colours: if lit {
+            let shown = 0.7 + 0.3 * f64::from(lamp.brightness) / 100.0;
+            vec![colour.dimmed(shown), colour.towards(Rgb(255, 255, 255), 0.45).dimmed(shown)]
+        } else {
+            vec![Rgb::DARK; 2]
+        },
+        panel: Panel {
+            says: if lamp.connected { "Connected".into() } else { value },
+            note: if lamp.connected { "" } else { "Check that the lamp has power. It comes back by itself." },
+            source: "Yeelight",
+            lamp: lamp.connected.then(|| LampPanel {
+                index,
+                on: lamp.on,
+                brightness: f64::from(lamp.brightness) / 100.0,
+                colour,
+                matches_pc: lamp.matches_pc(),
+            }),
+            ..Panel::default()
+        },
+    }
+}
+
+fn appliance(appliance: &Appliance) -> Device {
+    let left = appliance.remaining_minutes.filter(|left| *left > 0.0);
+    let idle = appliance.status.eq_ignore_ascii_case("idle");
+    let value = match left {
+        _ if !appliance.connected => "Not responding".into(),
+        Some(left) => format!("{left:.0} min left"),
+        _ if idle => "Ready".into(),
+        _ => appliance.status.clone(),
+    };
+    let heat = |t: Option<f64>| t.map(|t| format!("{t:.0} °C"));
+    let lines = [("Heat now", heat(appliance.temperature)), ("Set to", heat(appliance.target_temperature))];
+    let fryer = appliance.name.to_lowercase().contains("fryer");
+    Device {
+        thing: if fryer { Thing::Fryer } else { Thing::Box },
+        row: Row {
+            icon: Icon::Fryer,
+            name: appliance.name.clone(),
+            note: String::new(),
+            value: value.clone(),
+            colour: Rgb::DARK,
+            trouble: !appliance.connected,
+        },
+        colours: vec![if appliance.connected { READY } else { Rgb::DARK }],
+        panel: Panel {
+            says: appliance.warning.clone().unwrap_or(value),
+            lines: lines.into_iter().filter_map(|(name, value)| Some((name, value?))).collect(),
+            big: left.map(|left| (format!("{left:.0}"), "min left")),
+            note: "Readings only. This version never starts anything that heats.",
+            source: "Mi Home",
+            ..Panel::default()
+        },
+    }
+}
+
+fn router(router: &Router, state: &State) -> Device {
+    let down = state.system.net_down_mbps.filter(|_| router.connected);
+    let words = match router.score {
+        Some(score) if score >= 70 => "Connected, strong signal",
+        Some(score) if score >= 40 => "Connected, fair signal",
+        Some(_) => "Connected, weak signal",
+        None => "Connected",
+    };
+    let lines = [
+        ("Upload", state.system.net_up_mbps.map(|up| format!("{up:.0} Mb/s"))),
+        ("Response time", router.ping_ms.map(|ping| format!("{ping:.0} ms"))),
+        ("Network", router.network.clone().filter(|n| !n.is_empty())),
+        ("Signal", router.score.map(|score| format!("{score} of 100"))),
+    ];
+    Device {
+        thing: Thing::Router,
+        row: Row {
+            icon: Icon::Router,
+            name: "5G router".into(),
+            note: String::new(),
+            value: match down {
+                _ if !router.connected => "Not responding".into(),
+                Some(down) => format!("{down:.0} Mb/s"),
+                None => "Connected".into(),
+            },
+            colour: Rgb::DARK,
+            trouble: !router.connected,
+        },
+        colours: vec![if router.connected { READY } else { Rgb::DARK }],
+        panel: if router.connected {
+            Panel {
+                says: words.into(),
+                lines: lines.into_iter().map(|(name, value)| (name, value.unwrap_or_else(|| NO_READING.into()))).collect(),
+                big: down.map(|down| (format!("{down:.0}"), "Mb/s down")),
+                bars: router.bars,
+                note: "Readings only. Control Spawn never changes your router.",
+                source: "ZLT router",
+                lamp: None,
+            }
+        } else {
+            Panel { says: "Not responding".into(), source: "ZLT router", ..Panel::default() }
+        },
+    }
+}
+
+/// The small light of a thing that works.
+const READY: Rgb = Rgb(244, 245, 250);
+
+/// Roughly the colour of white light: 2700 is a warm bulb, 6500 is daylight.
+fn white(kelvin: i32) -> Rgb {
+    Rgb::WARM.towards(Rgb(226, 236, 255), (kelvin - 2700) as f32 / 3800.0)
+}
+
+/// What the user changed on a lamp. The rest stays.
+#[derive(Debug, Clone, Default)]
+pub struct LampChange {
+    pub on: Option<bool>,
+    pub brightness: Option<f64>,
+    pub colour: Option<Rgb>,
+    pub matches_pc: Option<bool>,
+}
+
+pub fn change(lamp: &mut Lamp, change: &LampChange) {
+    lamp.on = change.on.unwrap_or(lamp.on);
+    if let Some(brightness) = change.brightness {
+        // The lamps know 1 to 100. Off is a switch of its own.
+        lamp.brightness = ((brightness * 100.0).round() as i32).clamp(1, 100);
+    }
+    if let Some(colour) = change.colour {
+        (lamp.color, lamp.kelvin, lamp.follow) = (colour.code(), None, "own".into());
+    }
+    if let Some(matches) = change.matches_pc {
+        (lamp.kelvin, lamp.follow) = (None, if matches { "pc" } else { "own" }.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo;
+
+    #[test]
+    fn the_room_of_the_pretend_pc() {
+        let all = all(&demo::state("Gaming"));
+        let things: Vec<_> = all.iter().map(|d| d.thing).collect();
+        assert_eq!(things, [Thing::Globe, Thing::Pc, Thing::Stem, Thing::Fryer, Thing::Router]);
+        let says: Vec<_> = all.iter().map(|d| d.panel.says.as_str()).collect();
+        assert_eq!(says, ["Connected", "Gaming scene", "Connected", "Ready", "Connected, fair signal"]);
+        for device in &all {
+            assert_eq!(device.colours.len(), device.thing.lights(), "{:?}", device.thing);
+        }
+    }
+
+    #[test]
+    fn a_pc_alone_is_a_room_too() {
+        let all = all(&State::default());
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].panel.lines, [("Processor", "–".into()), ("Graphics", "–".into())]);
+    }
+
+    #[test]
+    fn silent_things_are_dark_and_say_so() {
+        let mut state = demo::state("Gaming");
+        state.lamps.as_mut().unwrap()[0].connected = false;
+        state.router = Some(Router::default());
+        state.appliances.as_mut().unwrap()[0].connected = false;
+        for device in in_the_room(&state).iter().filter(|d| d.thing != Thing::Stem) {
+            assert_eq!((device.row.value.as_str(), device.colours[0]), ("Not responding", Rgb::DARK));
+            assert!(device.panel.lamp.is_none() && device.row.trouble);
+        }
+    }
+
+    #[test]
+    fn a_lamp_does_what_it_is_told() {
+        let mut lamp = Lamp { on: true, brightness: 70, follow: "pc".into(), kelvin: Some(4000), ..Lamp::default() };
+        change(&mut lamp, &LampChange { brightness: Some(0.0), ..LampChange::default() });
+        assert_eq!((lamp.brightness, lamp.kelvin, lamp.matches_pc()), (1, Some(4000), true));
+        change(&mut lamp, &LampChange { colour: Some(Rgb(1, 2, 3)), ..LampChange::default() });
+        assert_eq!((lamp.color.as_str(), lamp.kelvin, lamp.follow.as_str()), ("#010203", None, "own"));
+        change(&mut lamp, &LampChange { on: Some(false), matches_pc: Some(true), ..LampChange::default() });
+        assert!(!lamp.on && lamp.matches_pc());
+    }
+}

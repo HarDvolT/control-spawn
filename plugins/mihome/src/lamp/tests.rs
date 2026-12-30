@@ -119,6 +119,16 @@ fn a_short_gap_is_not_shown_and_the_change_still_arrives() {
     assert_eq!((room.theirs.bright, room.statuses()), (40, vec![Status::Online]));
 }
 
+/// The answer to the first question arrives while the bulb is silent about the change.
+#[test]
+fn a_late_answer_to_an_old_question_does_not_lose_the_change() {
+    let mut room = room(&[Mood::Late(4001), Mood::Fine, Mood::Fine, Mood::Silent, Mood::Silent, Mood::Silent]);
+    room.ours.set(bright(1));
+    room.run_until(MS(60_000));
+    assert_eq!((room.theirs.bright, room.refused()), (1, vec![]));
+    assert_eq!(room.statuses(), [Status::Online]);
+}
+
 #[test]
 fn an_unplugged_lamp_goes_offline_and_gets_the_last_wish_when_it_is_back() {
     let mut room = ready(&[]);

@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use cs_app::demo;
+use cs_app::devices::{self, Device, LampChange};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
-use cs_app::scene::{Colours, LIGHTS, Light, Picture, Rgb, Scene};
+use cs_app::room::{self, Place, Thing};
+use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
 use cs_app::state::{Lighting, State};
 use cs_app::view::{self, Home, Icon, Mood};
@@ -20,7 +22,7 @@ mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{EffectRow, Link, LookRow, MainWindow, RoomRow, Stage};
+use ui::{DeviceRow, EffectRow, LineRow, Link, LookRow, MainWindow, PanelRow, RoomRow, Stage};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
@@ -89,6 +91,7 @@ fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32,
         }
     });
     listen_to_lighting(&window, &shown);
+    listen_to_devices(&window, &shown);
     if pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         shown.show(&window, demo::state(chosen.unwrap_or(demo::SCENES[0])));
@@ -148,16 +151,39 @@ fn photograph(window: &MainWindow, file: &str) -> Result<(), Failed> {
 /// What the window shows now.
 struct Shown {
     state: Mutex<State>,
-    lights: mpsc::Sender<Colours>,
+    lights: mpsc::Sender<Wish>,
 }
+
+/// A picture and the colours of its lights.
+#[derive(Clone, PartialEq)]
+struct Wish {
+    /// What stands in the room.
+    things: Vec<Thing>,
+    /// The room, or the PC alone.
+    room: bool,
+    colours: Vec<Rgb>,
+}
+
+const DEVICES: i32 = 1;
 
 impl Shown {
     fn show(&self, window: &MainWindow, state: State) {
         put(window, view::home(&state));
         put_look(window, &state.lighting);
-        // The lights' thread ends with the window.
-        let _ = self.lights.send(lighting::colours(&state));
+        self.draw(window, &state);
         *self.state() = state;
+    }
+
+    /// The picture for the page that is open, and what the Devices page says.
+    fn draw(&self, window: &MainWindow, state: &State) {
+        let devices = devices::all(state);
+        put_devices(window, &devices);
+        let things = devices.iter().map(|d| d.thing).collect();
+        let room = window.get_page() == DEVICES;
+        let colours =
+            if room { devices.into_iter().flat_map(|d| d.colours).collect() } else { lighting::colours(state).to_vec() };
+        // The lights' thread ends with the window.
+        let _ = self.lights.send(Wish { things, room, colours });
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -236,6 +262,94 @@ fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
     });
 }
 
+/// The Devices page. Lamps change only in pretend, like the lights.
+fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
+    fn change(window: &MainWindow, shown: &Shown, change: LampChange) {
+        if window.get_link() != Link::Pretend {
+            return only_looks(window, "the lamps");
+        }
+        let mut state = shown.state().clone();
+        let picked = usize::try_from(window.get_device()).ok().and_then(|i| devices::all(&state).into_iter().nth(i));
+        let lamp = picked.and_then(|d| d.panel.lamp).and_then(|l| state.lamps.as_mut()?.get_mut(l.index));
+        if let Some(lamp) = lamp {
+            devices::change(lamp, &change);
+            demo::match_lamps(&mut state);
+            shown.show(window, state);
+        }
+    }
+    window.on_turned({
+        let (weak, shown) = (window.as_weak(), shown.clone());
+        move || {
+            if let Some(window) = weak.upgrade() {
+                shown.draw(&window, &shown.state());
+            }
+        }
+    });
+    on_window(window, MainWindow::on_pick_device, shown, |window, shown, device: i32| {
+        window.set_device(device);
+        put_devices(window, &devices::all(&shown.state()));
+    });
+    on_window(window, MainWindow::on_switch_lamp, shown, |window, shown, on: bool| {
+        change(window, shown, LampChange { on: Some(on), ..LampChange::default() });
+    });
+    on_window(window, MainWindow::on_dim_lamp, shown, |window, shown, value: f32| {
+        change(window, shown, LampChange { brightness: Some(f64::from(value)), ..LampChange::default() });
+    });
+    on_window(window, MainWindow::on_colour_lamp, shown, |window, shown, c: slint::Color| {
+        change(window, shown, LampChange { colour: Some(Rgb(c.red(), c.green(), c.blue())), ..LampChange::default() });
+    });
+    on_window(window, MainWindow::on_turn_lamp, shown, |window, shown, hue: f32| {
+        change(window, shown, LampChange { colour: Some(from_wheel(hue)), ..LampChange::default() });
+    });
+    on_window(window, MainWindow::on_match_lamp, shown, |window, shown, matches: bool| {
+        change(window, shown, LampChange { matches_pc: Some(matches), ..LampChange::default() });
+    });
+}
+
+fn put_devices(window: &MainWindow, all: &[Device]) {
+    let things: Vec<Thing> = all.iter().map(|d| d.thing).collect();
+    let rows = all.iter().zip(room::places(&things)).map(|(device, place)| {
+        let Place { x, y, width, height } = place.unwrap_or_default();
+        DeviceRow {
+            name: (&device.row.name).into(),
+            value: (&device.row.value).into(),
+            trouble: device.row.trouble,
+            x: x as f32,
+            y: y as f32,
+            width: width as f32,
+            height: height as f32,
+        }
+    });
+    window.set_devices(ModelRc::new(rows.collect::<VecModel<_>>()));
+    let Some(device) = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i)) else {
+        // What was picked has gone.
+        return window.set_device(-1);
+    };
+    let panel = &device.panel;
+    let (big, unit) = panel.big.as_ref().map_or(("", ""), |(big, unit)| (big, unit));
+    let lines = panel.lines.iter().map(|(name, value)| LineRow { name: (*name).into(), value: value.into() });
+    let lamp = panel.lamp.as_ref();
+    let picked = lamp.map_or(Rgb::WARM, |l| l.colour);
+    window.set_panel(PanelRow {
+        name: (&device.row.name).into(),
+        says: (&panel.says).into(),
+        source: panel.source.into(),
+        note: panel.note.into(),
+        big: big.into(),
+        unit: unit.into(),
+        bars: panel.bars.unwrap_or(-1),
+        lines: ModelRc::new(lines.collect::<VecModel<_>>()),
+        pc: device.thing == Thing::Pc,
+        lamp: lamp.is_some(),
+        on: lamp.is_some_and(|l| l.on),
+        brightness: lamp.map_or(0.0, |l| l.brightness as f32),
+        colour: colour(picked),
+        code: picked.code().into(),
+        hue: picked.hue() as f32,
+        matches: lamp.is_some_and(|l| l.matches_pc),
+    });
+}
+
 /// The end of the wheel is its start, and the knob should stay where it is.
 fn from_wheel(hue: f32) -> Rgb {
     Rgb::from_hue(f64::from(hue).min(0.995))
@@ -296,6 +410,7 @@ fn put(window: &MainWindow, home: Home) {
         .into_iter()
         .map(|row| RoomRow {
             icon: match row.icon {
+                Icon::Pc => "pc",
                 Icon::Lamp => "lamp",
                 Icon::Fryer => "fryer",
                 Icon::Router => "router",
@@ -336,35 +451,58 @@ fn colour(c: Rgb) -> slint::Color {
 
 /// Colours the picture on a thread of its own, so the window never waits for it. Nothing is drawn while the colours
 /// stay the same.
-fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<Colours>, Failed> {
-    let (wanted, wishes) = mpsc::channel::<Colours>();
+fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<Wish>, Failed> {
+    let (wanted, wishes) = mpsc::channel::<Wish>();
     std::thread::Builder::new().name("lights".into()).spawn(move || {
-        let scene = match Scene::night() {
+        // The pictures are inside the program, and tests open them.
+        let sorry = |error| eprintln!("a picture can't be read: {error}");
+        let night = match Scene::night() {
             Ok(scene) => scene,
-            // The pictures are inside the program, and a test opens them.
-            Err(error) => return eprintln!("the picture can't be read: {error}"),
+            Err(error) => return sorry(error),
         };
-        let (mut now, mut first) = ([Rgb::DARK; LIGHTS], true);
-        if !hang(&window, scene.draw(&now), false) {
+        let (mut room, mut stands) = (None, Vec::new());
+        let (mut now, mut first) = (Wish { things: Vec::new(), room: false, colours: vec![Rgb::DARK; LIGHTS] }, true);
+        if !hang(&window, night.draw(&now.colours), false, false) {
             return;
         }
         while let Ok(mut goal) = wishes.recv() {
-            let (mut from, mut start) = (now, Instant::now());
+            let (mut from, mut start) = (now.colours.clone(), Instant::now());
             // Once even without a change: a PC with its lights off is settled too.
             while now != goal || std::mem::take(&mut first) {
                 if let Some(newer) = wishes.try_iter().last()
                     && newer != goal
                 {
-                    (from, goal, start) = (now, newer, Instant::now());
+                    (from, goal, start) = (now.colours.clone(), newer, Instant::now());
                 }
-                let part = start.elapsed().as_secs_f32() / FADE.as_secs_f32();
-                // Slow at both ends.
-                let eased = part.min(1.0).powi(2) * (3.0 - 2.0 * part.min(1.0));
-                now = std::array::from_fn(|i| from[i].towards(goal[i], eased));
-                if !hang(&window, scene.draw(&now), now == goal) {
+                if goal.room && (room.is_none() || stands != goal.things) {
+                    match room::scene(&goal.things) {
+                        Ok(scene) => (room, stands) = (Some(scene), goal.things.clone()),
+                        Err(error) => return sorry(error),
+                    }
+                }
+                now.things.clone_from(&goal.things);
+                if now.room != goal.room || (now.room && now.colours.len() != goal.colours.len()) {
+                    // Another picture shows its colours at once.
+                    now = goal.clone();
+                } else {
+                    let part = start.elapsed().as_secs_f32() / FADE.as_secs_f32();
+                    // Slow at both ends.
+                    let eased = part.min(1.0).powi(2) * (3.0 - 2.0 * part.min(1.0));
+                    now.colours = from.iter().zip(&goal.colours).map(|(from, goal)| from.towards(*goal, eased)).collect();
+                }
+                let scene = room.as_ref().filter(|_| now.room);
+                let picture = scene.unwrap_or(&night).draw(&now.colours);
+                if !hang(&window, picture, scene.is_some(), now == goal) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(8));
+            }
+            // Built ahead, so the Devices page opens at once.
+            if stands != goal.things {
+                match room::scene(&goal.things) {
+                    Ok(scene) => (room, stands) = (Some(scene), goal.things),
+                    Err(error) => return sorry(error),
+                }
             }
         }
     })?;
@@ -372,13 +510,14 @@ fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<Colours>, Failed> {
 }
 
 /// Gives the window a new picture. False when the window has gone.
-fn hang(window: &Weak<MainWindow>, picture: Picture, settled: bool) -> bool {
+fn hang(window: &Weak<MainWindow>, picture: Picture, room: bool, settled: bool) -> bool {
     let frosted = picture.frosted();
     window
         .upgrade_in_event_loop(move |window| {
             window.set_scene(to_image(&picture));
             let stage = window.global::<Stage>();
             stage.set_frosted(to_image(&frosted));
+            stage.set_room(room);
             window.set_settled(settled);
         })
         .is_ok()

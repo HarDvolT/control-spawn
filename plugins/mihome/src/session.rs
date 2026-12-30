@@ -3,6 +3,7 @@
 //! The C# app marks a device offline for 30 seconds after one late answer or one "no". Here only silence does that:
 //! - An answer with another number is skipped, and we keep listening for the right one.
 //! - A "no" is asked once more after 2 seconds, then reported. The device stays online.
+//! - A device that only answers something else, three times, stays online. A change is then asked again later.
 //! - Silence is tried three times, 2 seconds each. Then the device is offline, and we look for it again after 2, 5, 10
 //!   and then every 30 seconds.
 //! - A device that says hello but never answers a command is there. It just doesn't accept our token.
@@ -69,8 +70,10 @@ impl Method {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Outcome {
     Answer(Value),
-    /// It said no twice, or it answered with something we can't read.
+    /// It said no twice.
     Refused(String),
+    /// The device spoke, but never about this question. It is there, and it may or may not have done what we asked.
+    Missed,
     Unanswered,
 }
 
@@ -241,7 +244,7 @@ impl Session {
         }
         if let Some(Open { heard, another_device, .. }) = self.open.take() {
             if heard {
-                self.done = Some(Outcome::Refused("the device answered, but not to this question".into()));
+                self.done = Some(Outcome::Missed);
                 return;
             }
             self.done = Some(Outcome::Unanswered);
