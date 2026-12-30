@@ -1,0 +1,36 @@
+[package]
+name = "controlspawn-zlt"
+version = "0.1.0"
+description = "Read-only client for the ZLT X17M 5G router, the base of Control Spawn's router plugin"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+publish = false
+
+# Standalone for now. Delete this line when plugins/zlt joins the repository's Cargo workspace.
+[workspace]
+
+# Not in src/bin: the repository ignores every folder named "bin".
+[[bin]]
+name = "zlt-status"
+path = "src/zlt-status.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+getrandom = "0.4.4"
+# The operating system's own TLS (Schannel on Windows), the same one the C# version uses.
+native-tls = "0.2.18"
+rpassword = "8.0.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+# net.rs uses ureq's "unversioned" transport API, which may change in a minor release: stay on 3.6.
+ureq = { version = "~3.6.1", default-features = false }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+rcgen = "0.14"
+# Only for the pretend router in the tests. It works the same on Windows and Linux.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
