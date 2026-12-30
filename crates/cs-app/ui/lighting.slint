@@ -179,8 +179,8 @@ export component LightingPage inherits Rectangle {
     private property <bool> more;
     private property <bool> dark: root.look.effect == root.effects.length - 1; // Off is the last one
     private property <[string]> names: ["Case fans", "Radiator", "Pump", "Memory", "Graphics card", "Board sign"];
-    // A click beside the dots goes back to the whole PC. The tabs above stay free.
-    TouchArea { y: 76px; height: root.height - 76px; clicked => { root.more = false; root.pick(-1); } }
+    // A click beside the dots goes back to the whole PC.
+    TouchArea { clicked => { root.more = false; root.pick(-1); } }
 
     for spot[i] in [
         { x: 972, y: 509 }, { x: 687, y: 280 }, { x: 639, y: 417 }, { x: 735, y: 413 }, { x: 632, y: 554 }, { x: 565, y: 379 },

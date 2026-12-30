@@ -3,8 +3,9 @@ import { AboutSlint, Palette } from "std-widgets.slint";
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
 import { LightingPage, EffectRow, LookRow } from "lighting.slint";
+import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 
-export { Stage, EffectRow, LookRow }
+export { Stage, EffectRow, LookRow, DeviceRow, PanelRow, LineRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool }
 export enum Link { connecting, live, pretend, gone }
@@ -60,6 +61,17 @@ export component MainWindow inherits Window {
     callback change-brightness(float);
     callback change-speed(float);
     callback follow-whole();
+    in property <[DeviceRow]> devices;
+    in property <PanelRow> panel;
+    in property <int> device;
+    callback pick-device(int);
+    callback switch-lamp(bool);
+    callback dim-lamp(float);
+    callback colour-lamp(color);
+    callback turn-lamp(float);
+    callback match-lamp(bool);
+    callback turned(); // to another page
+    changed page => { root.turned(); }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
     private property <string> about-words: "A first look at the new Control Spawn, written in Rust. It only shows things and changes nothing. The letters are Geist, under the SIL Open Font License.";
     private property <bool> beside: root.page == 3 && root.known;
@@ -80,75 +92,13 @@ export component MainWindow inherits Window {
         source: root.scene;
         image-fit: fill;
         accessible-role: image;
-        accessible-label: "Your PC on a dark floor, seen through the side glass";
+        accessible-label: Stage.room ? "Your devices beside each other in a dark room" : "Your PC on a dark floor, seen through the side glass";
     }
-    // Keeps the words at the left readable over any light.
-    Rectangle {
+    // Keeps the words at the left readable over any light. The room has none there.
+    if !Stage.room: Rectangle {
         x: 0;
         width: 420px;
         background: @linear-gradient(90deg, #0C0E16B3, #0C0E1600);
-    }
-
-    // Top
-    Rectangle {
-        x: 32px;
-        y: 20px;
-        width: root.width - 64px;
-        height: 44px;
-        about-us := Rectangle {
-            x: -8px;
-            width: brand.preferred-width + 16px;
-            border-radius: 12px;
-            background: about-touch.has-hover ? #FFFFFF0F : transparent;
-            accessible-role: button;
-            accessible-label: "About Control Spawn";
-            accessible-action-default => { root.page = -1; }
-            brand := HorizontalLayout {
-            x: 8px;
-            spacing: 12px;
-            Image { width: 26px; source: @image-url("icons/logo.svg"); }
-            if !root.narrow: Label { text: "Control Spawn"; font-size: 17px; font-weight: 600; vertical-alignment: center; }
-            }
-            about-focus := FocusScope {
-                key-pressed(event) => {
-                    if (event.text == Key.Return || event.text == " ") { root.page = -1; return accept; }
-                    reject
-                }
-                if about-focus.has-focus: Rectangle { border-radius: 12px; border-width: 2px; border-color: #fff; }
-            }
-            about-touch := TouchArea { mouse-cursor: pointer; clicked => { root.page = -1; } }
-        }
-        HorizontalLayout {
-            x: (parent.width - self.width) / 2;
-            width: self.preferred-width;
-            spacing: 2px;
-            for name[i] in root.pages: Tab {
-                text: name;
-                current: root.page == i;
-                chosen => { root.page = i; root.hint = ""; }
-            }
-        }
-        // Always there, so nobody takes pretend numbers for real ones.
-        HorizontalLayout {
-            x: parent.width - self.width;
-            width: self.preferred-width;
-            spacing: 10px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: root.link == Link.live ? Look.ok : root.link == Link.pretend ? Look.warn : root.link == Link.gone ? Look.bad : Look.muted;
-                }
-            }
-            Label {
-                text: root.link == Link.live ? "Live from your PC" : root.link == Link.pretend ? "Pretend numbers" : root.link == Link.gone ? "Not connected" : "Connecting";
-                color: Look.soft;
-                font-size: 14px;
-                vertical-alignment: center;
-            }
-        }
     }
 
     if root.beside: LightingPage {
@@ -165,6 +115,22 @@ export component MainWindow inherits Window {
         brightness(v) => { root.change-brightness(v); }
         speed(v) => { root.change-speed(v); }
         follow() => { root.follow-whole(); }
+    }
+
+    if root.page == 1 && root.known && Stage.room: DevicesPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        devices: root.devices;
+        picked: root.device;
+        panel: root.panel;
+        pick(i) => { root.pick-device(i); }
+        power(on) => { root.switch-lamp(on); }
+        brightness(v) => { root.dim-lamp(v); }
+        colour(c) => { root.colour-lamp(c); }
+        hue(h) => { root.turn-lamp(h); }
+        match(on) => { root.match-lamp(on); }
+        open-page(i) => { root.page = i; }
     }
 
     if root.page == 0 && root.known: Rectangle {
@@ -334,8 +300,70 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Top. Over the pages, so nothing on them can cover it.
+    Rectangle {
+        x: 32px;
+        y: 20px;
+        width: root.width - 64px;
+        height: 44px;
+        about-us := Rectangle {
+            x: -8px;
+            width: brand.preferred-width + 16px;
+            border-radius: 12px;
+            background: about-touch.has-hover ? #FFFFFF0F : transparent;
+            accessible-role: button;
+            accessible-label: "About Control Spawn";
+            accessible-action-default => { root.page = -1; }
+            brand := HorizontalLayout {
+            x: 8px;
+            spacing: 12px;
+            Image { width: 26px; source: @image-url("icons/logo.svg"); }
+            if !root.narrow: Label { text: "Control Spawn"; font-size: 17px; font-weight: 600; vertical-alignment: center; }
+            }
+            about-focus := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") { root.page = -1; return accept; }
+                    reject
+                }
+                if about-focus.has-focus: Rectangle { border-radius: 12px; border-width: 2px; border-color: #fff; }
+            }
+            about-touch := TouchArea { mouse-cursor: pointer; clicked => { root.page = -1; } }
+        }
+        HorizontalLayout {
+            x: (parent.width - self.width) / 2;
+            width: self.preferred-width;
+            spacing: 2px;
+            for name[i] in root.pages: Tab {
+                text: name;
+                current: root.page == i;
+                chosen => { root.page = i; root.hint = ""; }
+            }
+        }
+        // Always there, so nobody takes pretend numbers for real ones.
+        HorizontalLayout {
+            x: parent.width - self.width;
+            width: self.preferred-width;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.link == Link.live ? Look.ok : root.link == Link.pretend ? Look.warn : root.link == Link.gone ? Look.bad : Look.muted;
+                }
+            }
+            Label {
+                text: root.link == Link.live ? "Live from your PC" : root.link == Link.pretend ? "Pretend numbers" : root.link == Link.gone ? "Not connected" : "Connecting";
+                color: Look.soft;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
     // What isn't there yet, and what to do when there is nothing to show
-    if (root.page != 0 && !root.beside) || !root.known: Glass {
+    if (root.page != 0 && root.page != 1 && !root.beside) || !root.known: Glass {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 480px;

@@ -1,0 +1,231 @@
+import { Look, Stage } from "tokens.slint";
+import { Label, Glass, Tab, Button, Slider, Switch } from "parts.slint";
+import { ColourPicker } from "lighting.slint";
+
+// A thing in the room. Its place is in the picture's own 1440 by 1040, and without a width it has none.
+export struct DeviceRow { name: string, value: string, trouble: bool, x: float, y: float, width: float, height: float }
+export struct LineRow { name: string, value: string }
+export struct PanelRow {
+    name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
+    pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
+}
+
+// The thing itself is the button, with its name above it.
+component Tag inherits Rectangle {
+    in property <DeviceRow> device;
+    in property <bool> on;
+    callback chosen();
+    x: Stage.x + root.device.x * Stage.scale * 1px;
+    y: Stage.y + root.device.y * Stage.scale * 1px - 86px;
+    width: root.device.width * Stage.scale * 1px;
+    height: root.device.height * Stage.scale * 1px + 86px;
+    accessible-role: radio-button;
+    accessible-label: root.device.name + ", " + root.device.value;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.chosen(); }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: max(name.preferred-width, value.preferred-width) + 28px;
+        height: 50px;
+        border-radius: 14px;
+        background: root.on ? Look.text : touch.has-hover || focus.has-focus ? #FFFFFF1F : transparent;
+        animate background { duration: Look.quick; }
+        VerticalLayout {
+            alignment: center;
+            name := Label {
+                text: root.device.name;
+                font-size: 16px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                color: root.on ? Look.on-white : Look.text;
+            }
+            value := Label {
+                text: root.device.value;
+                font-size: 14px;
+                horizontal-alignment: center;
+                color: root.on ? #4B5164 : root.device.trouble ? Look.bad : Look.muted;
+            }
+        }
+        if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: #fff; }
+    }
+    Rectangle { x: (root.width - 1px) / 2; y: 53px; width: 1px; height: 22px; background: #FFFFFF80; }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+}
+
+export component DevicesPage inherits Rectangle {
+    in property <bool> low;
+    in property <[DeviceRow]> devices;
+    in property <int> picked; // -1 is none
+    in property <PanelRow> panel;
+    callback pick(int);
+    callback power(bool);
+    callback brightness(float);
+    callback colour(color);
+    callback hue(float);
+    callback match(bool);
+    callback open-page(int);
+
+    private property <bool> desk;
+
+    // A click on the floor puts the panel away.
+    TouchArea { clicked => { root.pick(-1); } }
+
+    if !root.desk: Rectangle {
+        for device[i] in root.devices: Rectangle {
+            if device.width > 0: Tag {
+                device: device;
+                on: root.picked == i;
+                chosen => { root.pick(i); }
+            }
+        }
+    }
+
+    if root.desk: Rectangle { background: #0C0E16B3; TouchArea { y: 164px; height: root.height - 164px; } }
+    if root.desk: Glass {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 480px;
+        height: nothing.preferred-height;
+        nothing := VerticalLayout {
+            padding: 32px;
+            spacing: 12px;
+            Label { text: "Nothing on your desk yet"; font-size: 24px; font-weight: 500; }
+            Label {
+                text: "Your mouse, keyboard and headset show up here once their plugins are ready.";
+                font-size: 16px;
+                color: Look.soft;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+        }
+    }
+
+    Glass {
+        x: 32px;
+        y: root.low ? 84px : 104px;
+        width: halves.preferred-width;
+        height: 56px;
+        border-radius: 18px;
+        halves := HorizontalLayout {
+            padding: 6px;
+            spacing: 4px;
+            Tab { text: "Room"; current: !root.desk; chosen => { root.desk = false; } }
+            Tab { text: "Desk"; current: root.desk; chosen => { root.desk = true; } }
+        }
+    }
+
+    if !root.desk && root.picked >= 0: Glass {
+        x: root.width - self.width - 32px;
+        y: root.low ? 84px : 104px;
+        width: 340px;
+        height: root.height - self.y - 28px;
+        TouchArea { }
+        VerticalLayout {
+            padding: root.low ? 20px : 28px;
+            spacing: root.low ? 10px : 20px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Label { text: root.panel.name; font-size: 24px; font-weight: 500; }
+                    Label { text: root.panel.says; font-size: 14px; color: Look.muted; }
+                }
+                if root.panel.lamp: Switch { name: root.panel.name; on: root.panel.on; flipped(on) => { root.power(on); } }
+            }
+            if root.panel.bars >= 0: HorizontalLayout {
+                alignment: start;
+                spacing: 9px;
+                height: root.low ? 60px : 110px;
+                accessible-role: text;
+                accessible-label: "Signal, " + root.panel.bars + " of 5";
+                for i in 5: VerticalLayout {
+                    alignment: end;
+                    Rectangle {
+                        width: 22px;
+                        height: (root.low ? 60px : 100px) * (0.28 + 0.18 * i);
+                        border-radius: 5px;
+                        background: i < root.panel.bars ? Look.text : #FFFFFF2E;
+                    }
+                }
+            }
+            if root.panel.big != "": HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Label { text: root.panel.big; font-size: 56px; font-weight: 300; letter-spacing: -2px; }
+                VerticalLayout {
+                    alignment: end;
+                    padding-bottom: 12px;
+                    Label { text: root.panel.unit; font-size: 18px; color: Look.muted; }
+                }
+            }
+            if root.panel.lamp: VerticalLayout {
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    Label { text: "Brightness"; font-weight: 500; horizontal-stretch: 1; }
+                    Label { text: round(root.panel.brightness * 100) + "%"; color: Look.muted; }
+                }
+                Slider {
+                    name: "Brightness";
+                    says: round(root.panel.brightness * 100) + "%";
+                    value: root.panel.brightness;
+                    moved(v) => { root.brightness(v); }
+                }
+            }
+            if root.panel.lamp: HorizontalLayout {
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Label { text: "Match the PC"; font-weight: 500; }
+                    if !root.low: Label { text: "Same colour as the case lights"; font-size: 14px; color: Look.muted; }
+                }
+                Switch { name: "Match the PC"; on: root.panel.matches; flipped(on) => { root.match(on); } }
+            }
+            if root.panel.lamp: ColourPicker {
+                vertical-stretch: 0;
+                low: root.low;
+                colour: root.panel.colour;
+                code: root.panel.code;
+                hue: root.panel.hue;
+                picked(c) => { root.colour(c); }
+                turned(h) => { root.hue(h); }
+            }
+            for line in root.panel.lines: HorizontalLayout {
+                Label { text: line.name; font-size: 16px; color: Look.muted; horizontal-stretch: 1; }
+                Label { text: line.value; font-size: 16px; font-weight: 500; }
+            }
+            Rectangle { vertical-stretch: 1; min-height: 0px; }
+            if root.panel.note != "": Label { text: root.panel.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.panel.pc: Button { text: "Open Lighting"; clicked => { root.open-page(3); } }
+            Label { text: root.panel.source; font-size: 14px; color: Look.muted; }
+        }
+    }
+
+    if !root.desk: Glass {
+        x: 32px;
+        y: root.height - self.height - 28px;
+        width: bar.preferred-width;
+        height: 64px;
+        border-radius: 20px;
+        TouchArea { }
+        bar := HorizontalLayout {
+            padding: 10px;
+            padding-left: 22px;
+            padding-right: 22px;
+            spacing: 10px;
+            Label { text: root.devices.length == 1 ? "Only your PC so far" : root.devices.length + " things in your room"; font-weight: 500; vertical-alignment: center; }
+            Label { text: "Click one to see more"; color: Look.muted; vertical-alignment: center; }
+            // What had no space left in the room
+            for device[i] in root.devices: HorizontalLayout {
+                if device.width == 0: Button { text: device.name; main: root.picked == i; clicked => { root.pick(i); } }
+            }
+        }
+    }
+}

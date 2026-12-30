@@ -230,3 +230,39 @@ export component Slider inherits Rectangle {
         moved => { here(); }
     }
 }
+
+export component Switch inherits Rectangle {
+    in property <string> name;
+    in property <bool> on;
+    callback flipped(bool);
+    width: 52px;
+    height: 44px;
+    accessible-role: switch;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.flipped(!root.on); }
+    Rectangle {
+        width: 52px;
+        height: 30px;
+        border-radius: 15px;
+        background: root.on ? Look.text : touch.has-hover ? Look.fill-hover : Look.fill;
+        animate background { duration: Look.quick; }
+        Rectangle {
+            x: root.on ? 25px : 3px;
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: root.on ? Look.on-white : #fff;
+            animate x { duration: Look.quick; easing: ease-out; }
+        }
+        if focus.has-focus: Rectangle { x: -4px; y: -4px; width: 60px; height: 38px; border-radius: 19px; border-width: 2px; border-color: #fff; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.flipped(!root.on); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.flipped(!root.on); } }
+}

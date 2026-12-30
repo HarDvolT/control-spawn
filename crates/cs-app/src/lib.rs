@@ -7,7 +7,9 @@
 //! this window can't change a fan or a light, even by mistake.
 
 pub mod demo;
+pub mod devices;
 pub mod lighting;
+pub mod room;
 pub mod scene;
 pub mod service;
 pub mod state;

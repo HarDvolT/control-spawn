@@ -5,7 +5,7 @@ The short version of the [Rust plan](README.md). Updated 2026-12-30. Change this
 | | The preview window | The first Rust version (stage 1) |
 |---|---|---|
 | **What you get** | The new look with your real temperatures, fan speeds, lamps, fryer and router. It only looks: today's app keeps running and does the work | Your Yeelight lamp runs through the first plugin. Everything else stays as it is, and C# still drives the fans |
-| **State** | Home and Lighting are there. Lights change only on the pretend PC. The other pages say that they come next. GitHub's Windows machine builds it and tries it on today's service with a pretend PC | The Yeelight plugin, the part that runs plugins and the sandbox are written and tested, against a pretend lamp. Still to do: the service, the installer |
+| **State** | Home, Lighting and Devices are there. Lights and lamps change only on the pretend PC. The other pages say that they come next. GitHub's Windows machine builds it and tries it on today's service with a pretend PC | The Yeelight plugin, the part that runs plugins and the sandbox are written and tested, against a pretend lamp. Still to do: the service, the installer |
 | **What you test** | Open it beside today's app and say what looks wrong | An upgrade and a "Go back". One lamp with "LAN Control" switched on |
 | **How to go back** | Close it. It installs nothing | "Go back" in the installer |
 
