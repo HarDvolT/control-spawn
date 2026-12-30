@@ -116,6 +116,7 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `notify` | request | Ask to show a notification. Needs the `notifications` permission |
 | `hid.list` | request | Which USB devices of the manifest's `hid` permission are plugged in now |
 | `hid.request` | request | Send one settings message to one of them and get its answer. The core opens the device, and lets only listed messages through |
+| `service.request` | request | Send whole messages to the program of the manifest's `local.service` permission, and get what it says back. The core has the connection, and lets only listed messages through |
 
 That is the whole list for SDK 0.x. Anything else gets JSON-RPC error `-32601` (method not found).
 
@@ -213,6 +214,7 @@ The manifest is the one in the RFC, with these rules added:
 | `secrets: [names]` | Host checks every `secret.get` | Strong |
 | `notifications` | Host checks every `notify` | Strong |
 | `hid: [{ vendor, product, page, protocol }]` | The core opens the device, and a guard in the core lets only listed messages through. See [peripherals.md](rust/peripherals.md#5-how-a-plugin-reaches-a-device) | Reading a mouse works. Nothing can be changed yet |
+| `local.service: openrgb` | The core has the connection, and lets only listed messages through. Official plugins only. See [lighting.md](rust/lighting.md#4-the-openrgb-plugin) | Finding lights works. Nothing can be changed yet |
 | `fan.channel` | Refused (rule 7) | n/a |
 
 **Trust levels**, from the plan:

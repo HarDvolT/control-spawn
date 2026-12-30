@@ -2,7 +2,7 @@
 
 Part of the [Rust plan](README.md). Asked for by the owner on 2026-12-30: PC lighting hardware goes through plugins, OpenRGB first, our own Rust plugin later, both side by side.
 
-Nothing here is built. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
+**Built so far:** the plugin finds the lights that OpenRGB knows, and the app shows them. The core has the connection and lets only questions through ([how](../../plugins/openrgb/README.md)). It doesn't check yet which program is behind the port: the preview's core has no right to see that, and it sends nothing but questions. Colours, frames, effects and everything below about them aren't built. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
 
 ## 1. Who does what
 
@@ -27,6 +27,7 @@ Without a lighting plugin the app still works: temperatures, fans, scenes for la
 `zones@1`, the same capability that desk gear uses ([peripherals.md](peripherals.md#4-what-the-app-can-draw)). It replaces the `leds@1` that [DESIGN-plugins.md](../DESIGN-plugins.md#7-led-frames) left open, and it moves from stage 4c to stage 4.
 
 ```rust
+// `part` and `zones` exist, in contracts/zones@1.schema.json. `live` comes with the frames.
 pub struct ZonesSpec { pub part: PartKind, pub zones: Vec<Zone>, pub live: Option<Live> } // live: takes frames
 pub enum PartKind { Board, Memory, GraphicsCard, Cooler, Strip, Case, Keyboard, Mouse, Mousepad, Headset, Other }
 pub struct Live { pub max_fps: u8, pub settle_ms: u16, pub skip_same: bool, pub bus: Option<SharedBus> }
