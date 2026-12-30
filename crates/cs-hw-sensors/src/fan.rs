@@ -4,10 +4,14 @@
 //! Mode and duty: docs/rust/fans.md section 2, docs/HARDWARE.md, and LHM `Motherboard/Lpc/Nct677X.cs`
 //! (`FAN_CONTROL_MODE_REG`, `FAN_PWM_COMMAND_REG`). Index 0 is header 1, as in the C# `FanBaseline`. Header 7 is the pump.
 //!
-//! Speed: LHM `Nct677X.cs`, its NCT6701D branch and `Update13BitFan`. Each header has a 13-bit count in two registers:
-//! the count is `high << 5 | low & 0x1F` and the speed is 1,350,000 / count. Counts below 0x15 are no speed. A count of
-//! 0x1FFF is no turn. Linux `nct6775-core.c` (`fan_from_reg13`) has the same format and formula. Linux reads this chip
-//! family's speed from other registers (0x4C0 and up), and doesn't use these.
+//! The command register holds the duty only in manual mode, which is bits 6:4 of the mode clear (Linux `show_pwm`). In
+//! the other modes the chip decides, and the duty is in an output register (LHM `FAN_PWM_OUT_REG`, Linux
+//! `NCT6775_REG_PWM_READ`). The two name different output registers for headers 6 and 7, so those are then unknown.
+//!
+//! Speed: LHM `Nct677X.cs`, its count registers for this chip and `Update13BitFan`. Each header has a 13-bit count in
+//! two registers: the count is `high << 5 | low & 0x1F` and the speed is 1,350,000 / count. Counts below 0x15 are no
+//! speed. A count of 0x1FFF is no turn. Linux `nct6775-core.c` (`fan_from_reg13`) has the same format and formula. Linux
+//! reads this chip family's speed from other registers (0x4C0 and up), and doesn't use these.
 //!
 //! | high, low                               | means                                      |
 //! |-----------------------------------------|--------------------------------------------|
@@ -28,6 +32,9 @@ use crate::{FanChip, ReadFailed, Reading, Sensor, Unknown, Value, board};
 
 const MODE: [u16; 7] = [0x102, 0x202, 0x302, 0x802, 0x902, 0xA02, 0xB02];
 const DUTY: [u16; 7] = [0x109, 0x209, 0x309, 0x809, 0x909, 0xA09, 0xB09];
+/// What headers 1 to 5 get in an automatic mode.
+const OUTPUT: [u16; 5] = [0x001, 0x003, 0x011, 0x013, 0x015];
+const AUTOMATIC: u8 = 0x70;
 /// The high byte. The low byte is in the next register.
 const COUNT: [u16; 7] = [0x4B0, 0x4B2, 0x4B4, 0x4B6, 0x4B8, 0x4BA, 0x4CC];
 const NO_TURN: u16 = 0x1FFF;
@@ -68,7 +75,7 @@ pub fn read(chip: &mut (impl FanChip + ?Sized), at: Duration) -> Vec<Reading> {
     let raw = Header::ALL.map(|h| (chip.read(MODE[h.index()]), chip.read(DUTY[h.index()])));
     let silent = silence(&raw);
     let mut readings = Vec::new();
-    for (header, (mode, duty)) in Header::ALL.into_iter().zip(raw) {
+    for (header, (mode, command)) in Header::ALL.into_iter().zip(raw) {
         let mode = match (silent, mode) {
             (Some(why), _) => Err(why),
             (None, Err(ReadFailed)) => Err(Unknown::ReadFailed),
@@ -77,7 +84,11 @@ pub fn read(chip: &mut (impl FanChip + ?Sized), at: Duration) -> Vec<Reading> {
             (None, Ok(mode)) => Ok(mode),
         };
         // A duty of 0 or 255 is real, so it is only believed beside a good mode.
-        let duty = mode.and_then(|_| duty.map_err(Unknown::from));
+        let duty = mode.and_then(|mode| match OUTPUT.get(header.index()) {
+            _ if mode & AUTOMATIC == 0 => command.map_err(Unknown::from),
+            Some(&output) => chip.read(output).map_err(Unknown::from),
+            None => Err(Unknown::SourcesDisagree),
+        });
         let register = COUNT[header.index()];
         let turns = silent.map_or_else(|| speed(chip.read(register), chip.read(register + 1)), Err);
         readings.push(Reading { sensor: Sensor::FanMode(header), value: mode.map(Value::Mode), at });
@@ -160,6 +171,21 @@ mod tests {
         assert_eq!(values(&mut fake, 7)[..2], [Ok(Value::Mode(0)), Ok(Value::Duty(255))]);
         assert_eq!(values(&mut fake, 1)[..2], [Ok(Value::Mode(0)), Ok(Value::Duty(0))]);
         assert_eq!(read(&mut fake, Duration::ZERO).len(), 27);
+    }
+
+    #[test]
+    fn in_automatic_modes_duty_is_what_the_fan_gets() {
+        // The command registers still hold 255, which no fan is getting.
+        let mut fake = chip([0x40; 7], [255; 7], (14, 2));
+        fake.0.extend(OUTPUT.into_iter().zip([60, 61, 62, 63, 64]));
+        for (number, duty) in (1..=5).zip(60..) {
+            assert_eq!(values(&mut fake, number)[1], Ok(Value::Duty(duty)));
+        }
+        for number in [6, 7] {
+            assert_eq!(values(&mut fake, number)[..2], [Ok(Value::Mode(0x40)), Err(Unknown::SourcesDisagree)]);
+        }
+        fake.0.retain(|&(register, _)| register != 0x001);
+        assert_eq!(values(&mut fake, 1)[1], Err(Unknown::ReadFailed), "never the command instead");
     }
 
     #[test]

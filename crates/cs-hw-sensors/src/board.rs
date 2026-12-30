@@ -16,8 +16,9 @@ use crate::{FanChip, ReadFailed, Reading, Sensor, Unknown, Value};
 
 /// Slot and source register.
 const SLOTS: [(u16, u16); 6] = [(0x073, 0x100), (0x075, 0x200), (0x077, 0x300), (0x079, 0x800), (0x07B, 0x900), (0x07D, 0xA00)];
-/// The source numbers Linux accepts for this chip (`NCT6799_TEMP_MASK`), without 31, its virtual one.
-const KNOWN_SOURCES: u32 = 0x3FFF_2FFE;
+/// The source numbers Linux accepts for this chip (`NCT6799_TEMP_MASK`), without 10, 11 and 31: it calls those virtual
+/// (`NCT6799_VIRT_TEMP_MASK`), so they are no sensor on the board.
+const KNOWN_SOURCES: u32 = 0x3FFF_23FE;
 /// Our own limit, as LHM's upper one.
 const HOTTEST: f64 = 125.0;
 
@@ -42,6 +43,8 @@ impl Source {
             7 => "AUXTIN4",
             8 => "SMBUSMASTER 0",
             9 => "SMBUSMASTER 1",
+            // Linux's name. LHM numbers its AUXTIN5 34, which 5 bits can't hold.
+            13 => "AUXTIN5",
             16 => "PECI Agent 0",
             17 => "PECI Agent 1",
             18 => "PCH_CHIP_CPU_MAX_TEMP",
@@ -141,6 +144,15 @@ mod tests {
         for (slot, reading) in (1..).zip(slots) {
             assert_eq!(reading.sensor, Sensor::BoardTemperature { slot, source: Some(Source(2)) });
         }
+    }
+
+    #[test]
+    fn virtual_sources_are_not_sensors() {
+        for source in [10, 11, 31] {
+            assert_eq!(first(source, 34, 0).value, Err(Unknown::OutOfRange), "source {source}");
+        }
+        assert_eq!(first(13, 34, 0).value, Ok(Value::Celsius(34.0)));
+        assert_eq!(Source(13).name(), "AUXTIN5");
     }
 
     #[test]

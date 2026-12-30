@@ -107,7 +107,7 @@ pub enum Value {
     StillOrTooSlow,
     /// The chip's mode byte as it is. 0 is manual (fans.md section 3, rule 5).
     Mode(u8),
-    /// The chip's duty byte as it is. [`fan::duty_percent`] turns it into percent.
+    /// The duty byte the header gets, as [`fan`] finds it. [`fan::duty_percent`] turns it into percent.
     Duty(u8),
     Bytes(u64),
     Percent(f64),
