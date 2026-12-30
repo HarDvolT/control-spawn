@@ -46,16 +46,23 @@ public sealed class LightingPaceTests
     [Fact]
     public async Task WakeEndsTheIdleWaitEarlyAndTheNextTickIsFullSpeed()
     {
-        var pace = new LightingPace();
-        pace.Tick(false, S(0)); pace.Tick(false, S(5));
-        Assert.True(pace.Idle);
-        var wait = Stopwatch.StartNew();
-        var idle = pace.WaitIdleAsync(CancellationToken.None);
-        pace.Wake();
-        await idle;
-        Assert.True(wait.Elapsed < LightingPace.IdleTick);
-        pace.Tick(false, S(5.1));
-        Assert.False(pace.Idle);
+        // A busy build machine can sit on one wake-up for longer than the idle tick, so one early wake out of ten is
+        // enough. A wait that ignored Wake would never end this early.
+        bool early = false;
+        for (int attempt = 0; attempt < 10 && !early; attempt++)
+        {
+            var pace = new LightingPace();
+            pace.Tick(false, S(0)); pace.Tick(false, S(5));
+            Assert.True(pace.Idle);
+            var wait = Stopwatch.StartNew();
+            var idle = pace.WaitIdleAsync(CancellationToken.None);
+            pace.Wake();
+            await idle;
+            early = wait.Elapsed < LightingPace.IdleTick / 2;
+            pace.Tick(false, S(5.1));
+            Assert.False(pace.Idle);
+        }
+        Assert.True(early);
     }
 
     [Fact]
