@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use cs_ipc::core::LightsLook;
 use cs_model::PluginId;
 use serde_json::{Map, Value};
 
@@ -36,6 +37,15 @@ impl Store {
 
     pub fn save_settings(&self, plugin: &PluginId, settings: &Map<String, Value>) -> io::Result<()> {
         replace(&self.settings_file(plugin), &serde_json::to_vec_pretty(settings)?)
+    }
+
+    /// Whether the core sets the lights of the PC, and to what.
+    pub fn lights(&self) -> Option<(bool, LightsLook)> {
+        serde_json::from_slice(&fs::read(self.folder.join("lights.json")).ok()?).ok()
+    }
+
+    pub fn save_lights(&self, on: bool, look: &LightsLook) -> io::Result<()> {
+        replace(&self.folder.join("lights.json"), &serde_json::to_vec(&(on, look))?)
     }
 
     /// None when there is none.
@@ -120,6 +130,10 @@ mod tests {
         assert_eq!(store.settings(&router), settings);
         assert_eq!(store.secret(&router, "password").unwrap().as_deref(), Some("geheim2"));
         assert!(store.settings(&other).is_empty() && store.secret(&other, "password").unwrap().is_none());
+
+        assert_eq!(store.lights(), None);
+        store.save_lights(true, &LightsLook::default()).unwrap();
+        assert_eq!(store.lights(), Some((true, LightsLook::default())));
 
         // A locked file moved to another plugin stays locked.
         let file = |plugin: &str| folder.join("secrets").join(plugin).join("password");

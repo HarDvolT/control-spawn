@@ -15,4 +15,4 @@ pub use capability::{CapabilityKind, Half, PartKind, Place};
 pub use device::{DeviceId, PluginId};
 pub use gear::{Appliance, Battery, Network, Phase, Pointer};
 pub use light::{Brightness, Kelvin, LightSet, LightState, Rgb};
-pub use zones::{Zone, Zones};
+pub use zones::{MOST_LIGHTS, Zone, Zones};

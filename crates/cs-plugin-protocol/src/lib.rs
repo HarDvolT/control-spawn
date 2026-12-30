@@ -14,6 +14,8 @@ pub mod limits {
     use std::time::Duration;
 
     pub const REQUESTS_PER_SECOND: u32 = 20;
+    /// For the program of `local.service` alone, because colours go this way: 60 times a second to a few devices.
+    pub const SERVICE_REQUESTS_PER_SECOND: u32 = 600;
     pub const REQUESTS_IN_FLIGHT: usize = 16;
     /// Notifications have no reply, so they had no limit. A log line in a tight loop would otherwise keep us busy.
     pub const NOTIFICATIONS_PER_SECOND: u32 = 100;

@@ -9,7 +9,7 @@ use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
 use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones};
 use cs_plugin_protocol::manifest::Manifest;
-use cs_plugin_protocol::messages::{self as msg, HealthState, LogLevel, ToHost, ToPlugin, params};
+use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, LogLevel, ToHost, ToPlugin, params};
 use cs_plugin_protocol::{PROTOCOL_VERSION, code, limits};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -104,7 +104,7 @@ pub enum Event {
         id: u64,
         ask: Ask,
     },
-    /// The end of a call made with [`Session::light`] or [`Session::discover`].
+    /// The end of a call made with [`Session::light`], [`Session::colors`] or [`Session::discover`].
     Answered {
         call: u64,
         result: Result<(), RpcError>,
@@ -176,6 +176,7 @@ pub struct Session {
     /// By the plugin's own name for the device.
     devices: BTreeMap<String, Known>,
     requests: RateLimit,
+    services: RateLimit,
     notifications: RateLimit,
     in_flight: InFlight,
     patience: Patience,
@@ -201,6 +202,7 @@ impl Session {
             asked: BTreeMap::new(),
             devices: BTreeMap::new(),
             requests: RateLimit::default(),
+            services: RateLimit::new(limits::SERVICE_REQUESTS_PER_SECOND),
             notifications: RateLimit::new(limits::NOTIFICATIONS_PER_SECOND),
             in_flight: InFlight::default(),
             patience: Patience::default(),
@@ -277,6 +279,15 @@ impl Session {
         self.call(ToPlugin::DeviceCommand, &command, now + limits::REPLY_WITHIN)
     }
 
+    /// Three bytes for each light. The answer comes as [`Event::Answered`] with this number.
+    pub fn colors(&mut self, device: &DeviceId, colors: HexBytes, now: Moment) -> Result<u64, RpcError> {
+        let known = self.devices.get(device.local()).filter(|d| d.id == *device);
+        if !known.is_some_and(|d| d.capabilities.contains(&CapabilityKind::Zones)) {
+            return Err(RpcError::new(code::OFFLINE, "Those lights aren't there."));
+        }
+        self.call(ToPlugin::Colors, &msg::Colors { device: device.local().to_owned(), colors }, now + limits::REPLY_WITHIN)
+    }
+
     /// "Find devices". What it finds comes as [`Event::Added`].
     pub fn discover(&mut self, now: Moment) -> Result<u64, RpcError> {
         self.call(ToPlugin::Discover, &json!({}), now + limits::DISCOVER_WITHIN)
@@ -348,7 +359,9 @@ impl Session {
     fn line(&mut self, line: &str, now: Moment) {
         match Message::parse(line) {
             Ok(Message::Request { id, method, params }) => {
-                if let Err(error) = self.requests.allow(now) {
+                let busy_line = self.allowed.service && method == ToHost::ServiceRequest.as_str();
+                let budget = if busy_line { &mut self.services } else { &mut self.requests };
+                if let Err(error) = budget.allow(now) {
                     self.reply(id, Err(error));
                     self.bad(now);
                 } else if let Some(result) = self.asks(id, &method, params) {
@@ -524,7 +537,7 @@ impl Session {
         match waiting.method {
             ToPlugin::Initialize => self.hello(result),
             ToPlugin::Ping => self.liveness.answered(),
-            ToPlugin::Discover | ToPlugin::DeviceCommand => {
+            ToPlugin::Discover | ToPlugin::DeviceCommand | ToPlugin::Colors => {
                 let result = match result {
                     Ok(_) => Ok(()),
                     Err(e) => Err(RpcError::new(e.code, self.text(&e.message, 200))),

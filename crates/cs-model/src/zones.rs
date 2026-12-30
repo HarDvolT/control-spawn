@@ -34,6 +34,9 @@ pub struct Zone {
     pub name: String,
     /// 0 for a connector when nobody said yet how many lights hang on it.
     pub lights: u16,
+    /// Only for a connector, where the user has to say how many lights hang on it: the most it can have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -74,7 +77,7 @@ mod tests {
     /// What the schema can't say.
     #[test]
     fn all_lights_count_together() {
-        let zone = |lights| Zone { name: "Connector".into(), lights };
+        let zone = |lights| Zone { name: "Connector".into(), lights, most: Some(1024) };
         assert_eq!(Zones::new(PartKind::Board, vec![zone(1000), zone(24)]).unwrap().lights(), 1024);
         assert_eq!(Zones::new(PartKind::Board, vec![zone(1000), zone(25)]), Err(BadZones::TooMany));
     }
