@@ -157,9 +157,14 @@ try {
     New-StandIn
     $before = @(Get-StandIn)
 
+    # A folder that somebody made before us.
+    New-Item -ItemType Directory -Force -Path $data | Out-Null
+    Set-Content "$data\planted.txt" 'not ours'
+
     Write-Host '== install'
     Assert ((Invoke-Setup '0.0.1') -eq 0) 'setup succeeds'
     Assert-Running 'current' '0.0.1'
+    Assert (!(Test-Path "$data\planted.txt")) 'what lay in the data folder before is gone'
     $answers = '{"jsonrpc":"2.0","id":2,"method":"plugin.setUp","params":{"plugin":"com.controlspawn.zlt","answers":{"address":"192.0.2.1","password":"pretend-password"}}}'
     Assert ((Read-Core $hello, $answers '"id":2') -match '"result"') 'a password can be typed in'
     $sealed = [IO.File]::ReadAllText("$data\secrets\com.controlspawn.zlt\password")
@@ -189,6 +194,11 @@ try {
     Assert-Running 'previous' '0.0.2'
     Assert-Password
     Assert ((Invoke-Setup '0.0.2') -eq 0) 'a good setup works afterwards'
+    Assert-Running 'current' '0.0.2'
+
+    Write-Host '== an upgrade that breaks off while folders are moved'
+    $held = [IO.File]::Open("$app\previous\version.txt", 'Open', 'Read', 'None')
+    try { Assert ((Invoke-Setup '0.0.1') -ne 0) 'setup says that it failed' } finally { $held.Dispose() }
     Assert-Running 'current' '0.0.2'
 
     Write-Host '== uninstall'

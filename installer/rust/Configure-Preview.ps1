@@ -108,6 +108,10 @@ function Set-Shortcut([string]$Folder) {
     $link.Save()
 }
 
+function Assert-NotLink([string]$Folder) {
+    if ((Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$Folder is a link. Remove it first." }
+}
+
 # Anybody may make folders in ProgramData. A link among them would lead an admin's changes somewhere else.
 function Assert-NoLinks([string]$Folder) {
     if (!(Test-Path -LiteralPath $Folder)) { return }
@@ -167,39 +171,64 @@ function Register-Core {
     Invoke-Sc @('failureflag', $serviceName, '1')
 }
 
+# A data folder from before we were installed isn't ours, and could hold anything. A user may have made it, so it is
+# locked before anybody looks inside: otherwise a link could be swapped in between the look and the deleting.
+function Remove-StrangeData {
+    if (!(Test-Path -LiteralPath $dataRoot)) { return }
+    Assert-NotLink $dataRoot
+    Protect-Folder $dataRoot
+    # Once more: it can't be swapped any longer, but it could have been before the lock.
+    Assert-NotLink $dataRoot
+    if (@(Get-ChildItem -LiteralPath $dataRoot -Force).Count) {
+        # What is inside may still belong to that user. /L: a link itself, never what it points at.
+        foreach ($change in @('/setowner', '*S-1-5-32-544'), @('/reset')) {
+            & "$env:SystemRoot\System32\icacls.exe" "$dataRoot\*" @change /T /L /Q | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "$dataRoot could not be locked ($LASTEXITCODE)." }
+        }
+    }
+    Remove-Folder $dataRoot
+}
+
 function Install-Core {
     if (!(Test-Path -LiteralPath (Join-Path $incoming $coreExe))) { throw 'The new version is not there.' }
     $from = Get-ServiceFolder
-    $fresh = $null -eq $from
-    Stop-Core
-    # "previous" is the version that ran until now. After "Go back" that already is what lies there.
-    if ($from -eq $previous) {
-        Remove-Folder $current
-    } elseif (Test-Path -LiteralPath $current) {
-        Remove-Folder $previous
-        Move-Folder $current $previous
-    }
-    Move-Folder $incoming $current
-    # A data folder from before we were installed isn't ours, and could hold anything.
-    if ($fresh) { Remove-Folder $dataRoot }
-    Register-Core
-    Assert-NoLinks $dataRoot
-    $sid = Get-CoreSid
-    Protect-Folder $dataRoot
-    Protect-Folder $data $sid
-    Protect-Folder (Join-Path $data 'secrets') $sid
-    Set-Shortcut $current
-    if (Start-Core $current) { return }
-    if (Test-Path -LiteralPath (Join-Path $previous $coreExe)) {
+    # Where the version that ran until now lies. It moves on the way.
+    $old = $from
+    try {
         Stop-Core
-        if (Start-Core $previous) {
-            Set-Shortcut $previous
-            throw 'The new version did not answer. The one from before runs again.'
+        # "previous" is the version that ran until now. After "Go back" that already is what lies there.
+        if ($from -eq $previous) {
+            Remove-Folder $current
+        } elseif (Test-Path -LiteralPath $current) {
+            Remove-Folder $previous
+            Move-Folder $current $previous
+            if ($from) { $old = $previous }
         }
+        Move-Folder $incoming $current
+        if ($null -eq $from) { Remove-StrangeData }
+        Register-Core
+        Assert-NoLinks $dataRoot
+        $sid = Get-CoreSid
+        Protect-Folder $dataRoot
+        Protect-Folder $data $sid
+        Protect-Folder (Join-Path $data 'secrets') $sid
+        Set-Shortcut $current
+        if (!(Start-Core $current)) { throw "The new version did not answer. See $(Join-Path $data 'core.log')." }
+    } catch {
+        $why = $_
+        $runs = $false
+        # Whatever went wrong, the user keeps what worked before.
+        if ($old) {
+            try {
+                Stop-Core
+                $runs = Start-Core $old
+                Set-Shortcut $old
+            } catch { Write-Warning "The version from before: $_" }
+        }
+        if ($runs) { throw "$why The version from before runs again." }
+        throw $why
     }
-    throw "The core did not answer. See $(Join-Path $data 'core.log')."
 }
-
 function Restore-Previous {
     $from = Get-ServiceFolder
     if ($null -eq $from) { throw 'The preview is not installed.' }
