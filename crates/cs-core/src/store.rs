@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 
 use cs_ipc::core::LightsLook;
 use cs_model::PluginId;
+pub use cs_plugin_protocol::limits::LONGEST_SECRET;
 use serde_json::{Map, Value};
-
-/// More than any key or session has.
-pub const LONGEST_SECRET: usize = 4096;
 
 /// Locks a text for this account. On Windows that is Windows' own key.
 pub trait Vault: Send + Sync {

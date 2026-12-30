@@ -20,6 +20,8 @@ pub mod limits {
     /// Notifications have no reply, so they had no limit. A log line in a tight loop would otherwise keep us busy.
     pub const NOTIFICATIONS_PER_SECOND: u32 = 100;
     pub const DEVICES: usize = 256;
+    /// In bytes. More than any key or session has.
+    pub const LONGEST_SECRET: usize = 4096;
     pub const REPLY_WITHIN: Duration = Duration::from_secs(5);
     pub const DISCOVER_WITHIN: Duration = Duration::from_secs(30);
     pub const START_WITHIN: Duration = Duration::from_secs(10);

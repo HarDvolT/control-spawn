@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
-use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones};
+use cs_model::{
+    Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones, turns_text,
+};
 use cs_plugin_protocol::manifest::Manifest;
 use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, LogLevel, ToHost, ToPlugin, params};
 use cs_plugin_protocol::{PROTOCOL_VERSION, code, limits};
@@ -21,6 +23,8 @@ use crate::limits::{InFlight, Liveness, Patience, Pulse, RateLimit};
 const MOST_UNSENT: usize = 256;
 /// A shorter secret would black out ordinary words in the log.
 const SHORTEST_SECRET: usize = 4;
+/// A plugin that sets a new secret all the time must not fill our memory, or make every log line slow.
+const SECRETS_HIDDEN: usize = 32;
 
 /// What the manifest declared and the user agreed to.
 #[derive(Debug, Clone)]
@@ -181,8 +185,8 @@ pub struct Session {
     in_flight: InFlight,
     patience: Patience,
     liveness: Liveness,
-    /// Seen in this run, so they can be blacked out of the log.
-    secrets: BTreeSet<String>,
+    /// The newest ones seen in this run, so they can be blacked out of the log.
+    secrets: VecDeque<String>,
     /// Changed before it was ready for them.
     late_settings: Option<Map<String, Value>>,
     out: VecDeque<Vec<u8>>,
@@ -207,7 +211,7 @@ impl Session {
             in_flight: InFlight::default(),
             patience: Patience::default(),
             liveness: Liveness::default(),
-            secrets: BTreeSet::new(),
+            secrets: VecDeque::new(),
             late_settings: None,
             out: VecDeque::new(),
             events: VecDeque::new(),
@@ -406,6 +410,10 @@ impl Session {
             }),
             ToHost::SecretSet => params::<msg::SecretSet>(value).and_then(|set| {
                 self.may_use_secret(&set.name)?;
+                if set.value.len() > limits::LONGEST_SECRET {
+                    return Err(RpcError::new(rpc::code::INVALID_PARAMS, "That secret is too long."));
+                }
+                // Also when it is refused further on: the plugin may well write in the log what it couldn't save.
                 self.keep_out_of_log(&set.value);
                 Ok(Ask::SecretSet(set))
             }),
@@ -647,7 +655,11 @@ impl Session {
 
     fn keep_out_of_log(&mut self, secret: &str) {
         if secret.chars().count() >= SHORTEST_SECRET {
-            self.secrets.insert(secret.to_owned());
+            self.secrets.retain(|known| known != secret);
+            self.secrets.push_back(secret.to_owned());
+            if self.secrets.len() > SECRETS_HIDDEN {
+                self.secrets.pop_front();
+            }
         }
     }
 
@@ -672,8 +684,7 @@ fn not_yours() -> RpcError {
 
 /// One line, without control characters or the marks that turn text around.
 fn clean(text: &str, longest: usize) -> String {
-    let turns = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    let one_line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !turns(*c)).collect();
+    let one_line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !turns_text(*c)).collect();
     one_line.trim().chars().take(longest).collect()
 }
 

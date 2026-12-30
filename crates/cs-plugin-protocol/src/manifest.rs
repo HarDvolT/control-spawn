@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use cs_model::{CapabilityKind, PluginId, device::is_reserved_on_windows};
+use cs_model::{CapabilityKind, PluginId, device::is_reserved_on_windows, turns_text};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -192,8 +192,8 @@ impl Manifest {
             return Err(BadManifest::WrongFolder { folder: folder.to_owned(), id: self.id.clone() });
         }
         for (what, text) in [("the name", &self.name), ("the publisher", &self.publisher)] {
-            // No control characters: these are shown right beside "Allow".
-            if text.trim().is_empty() || text.chars().count() > 80 || text.chars().any(char::is_control) {
+            // These are shown right beside "Allow".
+            if !shown(text, 80) {
                 return Err(BadManifest::BadText(what));
             }
         }
@@ -218,9 +218,6 @@ impl Manifest {
             return Err(BadManifest::BadField("so many things".into()));
         }
         for (i, field) in self.setup.iter().enumerate() {
-            let shown = |text: &String, most| {
-                !text.trim().is_empty() && text.chars().count() <= most && !text.chars().any(char::is_control)
-            };
             let fine = named(&field.name)
                 && shown(&field.label, 80)
                 && field.hint.as_ref().is_none_or(|hint| shown(hint, 200))
@@ -249,6 +246,11 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// One line that reads as what it is: no control characters, and no marks that turn the text around.
+fn shown(text: &str, most: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= most && !text.chars().any(|c| c.is_control() || turns_text(c))
 }
 
 /// `backend/yeelight.exe`, and nothing cleverer. Written for Windows' rules on any system.
@@ -393,6 +395,7 @@ mod tests {
         assert!(matches!(read(&with("/platforms", json!(["linux-x64"])), Trust::Local), Err(BadManifest::WrongPlatform)));
         assert!(matches!(read(&with("/provides/capabilities", json!([])), Trust::Local), Err(BadManifest::NoCapabilities)));
         assert!(matches!(read(&with("/name", json!("Lamp\nReviewed")), Trust::Local), Err(BadManifest::BadText("the name"))));
+        assert!(matches!(read(&with("/name", json!("Lamp\u{202e}dewei")), Trust::Local), Err(BadManifest::BadText("the name"))));
         assert!(matches!(read(&with("/permissions/secrets", json!(["Token!"])), Trust::Local), Err(BadManifest::BadSecretName)));
     }
 }
