@@ -1,6 +1,6 @@
 This is a PREVIEW of Control Spawn 2. It is not signed, so Windows can't tell you who made it.
 
-It installs a window, a background service called "Control Spawn Core (preview)" and four plugins, in folders of its own. It does not replace today's Control Spawn, and it has nothing to do with your fans.
+It installs a window, a background service called "Control Spawn Core (preview)" and five plugins, in folders of its own. It does not replace today's Control Spawn, and it has nothing to do with your fans.
 
 Know before you go on:
 

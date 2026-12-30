@@ -34,4 +34,5 @@ cs-plugin-sdk.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 logitech = { path = "../../plugins/logitech" }
+openrgb = { path = "../../plugins/openrgb" }
 yeelight = { path = "../../plugins/yeelight" }

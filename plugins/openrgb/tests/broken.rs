@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use controlspawn_openrgb::*;
+use openrgb::*;
 
 fn after(parts: &[Vec<u8>]) -> Result<Received, Error> {
     Client::connect().0.receive(&parts.concat())

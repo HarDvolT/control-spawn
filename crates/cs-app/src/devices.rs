@@ -180,7 +180,7 @@ fn the_router(state: &State) -> Option<Device> {
 pub fn on_the_desk(state: &State) -> Vec<Device> {
     let desk = Place::Devices(Half::Desk);
     let plugged = state.core.iter().flat_map(|core| &core.devices);
-    plugged.filter(|d| Place::of(&d.capabilities, None, true) == desk).map(gear).collect()
+    plugged.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == desk).map(gear).collect()
 }
 
 fn pc(state: &State) -> Device {
@@ -303,6 +303,7 @@ fn gear(device: &wire::Device) -> Device {
     let lines = [
         ("Speed", device.pointer.and_then(|p| p.dpi()).map(|dpi| format!("{dpi} DPI"))),
         ("Updates", device.pointer.and_then(|p| p.rate_hz()).map(|hz| format!("{hz} per second"))),
+        ("Lights", device.zones.as_ref().map(|z| z.lights().to_string())),
     ];
     Device {
         thing: if mouse { Thing::Mouse } else { Thing::Box },
@@ -330,7 +331,11 @@ fn gear(device: &wire::Device) -> Device {
             lines: lines.into_iter().filter_map(|(name, value)| Some((name, value?))).collect(),
             // The last reading stays while it sleeps. It is still about right.
             big: percent.map(|percent| (percent.to_string(), "% battery")),
-            note: "Readings only. This version never changes your mouse.",
+            note: if mouse {
+                "Readings only. This version never changes your mouse."
+            } else {
+                "This version only finds it. It can't change its lights yet."
+            },
             source: "Through a plugin",
             ..Panel::default()
         },
@@ -501,6 +506,18 @@ mod tests {
         (mouse.battery, mouse.pointer) = (None, None);
         let desk = on_the_desk(&state);
         assert_eq!((desk[0].panel.big.as_ref(), desk[0].panel.lines.len()), (None, 0), "nothing is made up");
+    }
+
+    #[test]
+    fn a_keyboard_with_lights_is_on_the_desk_and_a_memory_stick_is_not() {
+        let zones = |part: &str| json!({ "part": part, "zones": [{ "name": "Keys", "lights": 104 }] });
+        let device = |id: &str, part: &str| json!({ "id": format!("com.controlspawn.openrgb:{id}"), "name": part, "capabilities": ["zones@1"], "health": "online", "zones": zones(part) });
+        let core = json!({ "devices": [device("1", "keyboard"), device("2", "memory")], "plugins": [] });
+        let state = State { core: Some(serde_json::from_value(core).unwrap()), ..State::default() };
+        let desk = on_the_desk(&state);
+        assert_eq!((desk.len(), desk[0].row.name.as_str(), desk[0].thing), (1, "keyboard", Thing::Box));
+        assert_eq!(desk[0].panel.lines, [("Lights", "104".to_owned())]);
+        assert_eq!(all(&state).len(), 1, "only the PC is in the room");
     }
 
     #[test]
