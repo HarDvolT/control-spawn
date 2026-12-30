@@ -54,8 +54,8 @@ How to read the tables:
 
 | Feature | Where it is today | Target | Stage | Mockups |
 |---|---|---|---|---|
-| OpenRGB client (TCP 6742, protocol 0 to 3, zone resize) | L/OpenRgbClient.cs:8 | cs-lighting | 4 | no |
-| Start bundled OpenRGB, path limited to Program Files or service folder | S/OpenRgbProcess.cs:5, S/OpenRgbLocation.cs:10 | installer: OpenRGB's own service. Then drop the start code | 4 | no |
+| OpenRGB client (TCP 6742, protocol 0 to 3, zone resize) | L/OpenRgbClient.cs:8 | plugins/openrgb | 4 | yes (Plugins) |
+| Start bundled OpenRGB, path limited to Program Files or service folder | S/OpenRgbProcess.cs:5, S/OpenRgbLocation.cs:10 | installer: OpenRGB's own service, optional. Then drop the start code | 4 | yes (Setup) |
 | 60 fps loop, idle pacing, per device frame rate (GPU 6, RAM 30, board 60) | S/ServiceRuntime.cs:295, S/DeviceFramePacer.cs:12, S/LightingPace.cs | cs-core, cs-lighting | 4 | no |
 | Static | L/SpatialEffects.cs:269 | cs-lighting | 4 | yes (Solid) |
 | Breathing | L/SpatialEffects.cs:272 | cs-lighting | 4 | yes |
@@ -87,7 +87,7 @@ How to read the tables:
 | Paint single LEDs: brush, fill, gradient, eyedropper, eraser, range, layers | V/Lighting/LedEditor.cs:14, L/LedLayers.cs:8 | cs-app, cs-lighting | 3, 4 | yes (Paint single lights; no layers, range or eyedropper) |
 | Saved LED layouts | A/Services/LedPresetStore.cs:6 | cs-app, cs-core | 3, 4 | yes ("Save as scene") |
 | Set up ARGB headers: LED count, light max, identify, calculator | V/Lighting/CaseLightingSetup.cs:11, S/CommandProcessor.cs:239 | cs-app, cs-core | 3, 4 | yes (Setup lights; no calculator) |
-| ASRock zone renames | V/Lighting/DeviceStudio.cs:207 | cs-lighting | 4 | no |
+| ASRock zone renames | V/Lighting/DeviceStudio.cs:207 | plugins/openrgb, only for that exact card | 4 | no |
 | Sensor lighting: 22 sources + each fan, 5 styles, ranges, auto learn, smoothing, alert | L/SensorLighting.cs:9, V/Lighting/SensorBindingPanel.cs:26 | cs-app, cs-lighting | 3, 4 | yes (fewer sources and styles) |
 | Event flashes: fan failsafe, poor signal, ping spike, notification, scene change | L/EventEffects.cs:6, A/Controls/EventOptionsPanel.cs:10 | cs-core | 4 | yes (rules) |
 | Save current lighting into a scene | S/CommandProcessor.cs:217 | cs-core | 4 | yes |

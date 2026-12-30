@@ -13,13 +13,15 @@ The Cargo workspace sits at the repo root, beside `ControlSpawn.sln`, until the 
 | `cs-plugin-protocol` | lib | JSON-RPC types generated from `contracts/` | 0 |
 | `cs-win` | lib, **unsafe** | Pipe creation and client checks, DPAPI, jobs, AppContainer, mutexes, ending the process on a panic, shared bus page, disk and board calls | 0 |
 | `cs-plugin-host` | lib | Plugin start order, limits, restarts. Shared by core and `cs plugin test` | 0 |
-| `cs-device-protocols` | lib, no I/O | Packets and replies of miIO, Yeelight, the ZLT router and Logitech HID++: build, parse, encrypt. The plugins do the network part | 1, 2, 4c |
+| `cs-device-protocols` | lib, no I/O | Packets and replies of miIO, Yeelight, the ZLT router, OpenRGB, Logitech HID++ and the ASUS light chip: build, parse, encrypt. The plugins do the network part | 1, 2, 4, 4c, 4d |
 | `cs-plugin-sdk` | lib, public | What plugin authors use. No Slint types | 1 |
-| `cs-core` | bin `controlspawn-core` | Devices, scenes, rules, who's in control, plugins. App pipe from stage 4. Guards for USB messages from 4c | 1 |
+| `cs-core` | bin `controlspawn-core` | Devices, scenes, rules, who's in control, plugins. App pipe, light frames and the link to OpenRGB from stage 4. Guards for USB messages from 4c | 1 |
 | `cs` | bin | `cs plugin new`, `cs plugin test`, `cs migrate`, diagnostics | 1 |
 | `plugins/yeelight`, `plugins/mihome`, `plugins/zlt` | bins | First plugins | 1, 2, 2 |
 | `plugins/logitech` | bin | Logitech mice, HID++ 2.0 | 4c |
-| `cs-lighting` | lib | Effects, then the OpenRGB client | 3 (preview), 4 |
+| `cs-lighting` | lib, no I/O | Effects, layers, timing of frames. No hardware | 3 (preview), 4 |
+| `plugins/openrgb` | bin | Passes colours to OpenRGB | 4 |
+| `plugins/asus-board` | bin | Our own driver for the lights of tested ASUS boards | 4d |
 | `cs-scene3d` | lib | Draws the 3D PC, a photo with marks, and the room. Reads and checks `scene.json` and case files | 0 (spike), 3 |
 | `cs-app` | bin `controlspawn` | Window, tray, widgets, notifications, screen and sound capture | 3 |
 | `cs-hw-pawnio` | lib, **unsafe** | PawnIO driver calls and module loading | 0 (spike), 5 |
@@ -163,7 +165,7 @@ We keep [Inno Setup](https://github.com/jrsoftware/issrc) and `installer/Control
 | 1 | The `ControlSpawnCore` service, the `previous` folder and "Go back". Permissions per folder instead of a reset ([why](core-and-plugins.md#upgrades)) |
 | 2 | `cs migrate` for lamp, fryer and router secrets |
 | 3 | The Rust app, with the WPF app beside it for one release |
-| 4 | OpenRGB as its own service, which Go back stops and disables. Settings migration, signed updater |
+| 4 | OpenRGB as its own service, only if the user picks it. Go back stops and disables it. Settings migration, signed updater |
 | 6 | The Rust guardian and FanGuard, with the C# ones kept for one more release. The read-only C# readings helper for PCs other than the verified one |
 | 7 | C# and .NET removed, if the [readings gate](other-pcs.md#2-the-hole-in-the-first-plan-readings) is met. If not, only the helper stays. Signed |
 
@@ -200,9 +202,10 @@ Pinned toolchain, locked deps, `--remap-path-prefix`, `/Brepro`, fixed runner im
 | Memory temperatures over SMBus | Medium | No Windows crate found. |
 | AMD GPU sensors (ADL) | Medium | |
 | Intel temperatures, other fan chips, read only | Large | Needs volunteers with the hardware. |
-| USB guards and HID++ | Medium | Security boundary: review and fuzz it. |
+| USB guards, HID++ and the light frames pipe | Medium | Security boundary: review and fuzz it. |
 | AppContainer launch and job limits | Medium | Security boundary: review and test it. |
-| OpenRGB client | Medium | Clean room because of GPL. |
+| OpenRGB client, in its plugin | Medium | Clean room because of GPL. |
+| Lights of ASUS boards | Small | Facts from OpenRGB, no code. Stage 4d. |
 | miIO, Yeelight, ZLT protocols (`cs-device-protocols`) | Medium | [yeelight](https://crates.io/crates/yeelight) 0.4.1 is from 2023. |
 | Signed updater, size-capped log writer | Small | |
 | SMART temperature, DPAPI, single instance, pipe client check, JSON-RPC envelope | Small | Each a few dozen to a few hundred lines in `cs-win` or `cs-ipc`. |

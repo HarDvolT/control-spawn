@@ -84,7 +84,7 @@ Things in today's design that a second board would break:
 
 ## 4. Lights on other PCs
 
-OpenRGB does the work. Its code has about 200 drivers, for boards, RAM, cards, strips and desk gear. We don't promise a brand: the app lists what OpenRGB finds.
+The OpenRGB plugin does the work. It is offered in setup and can be left out. Our own plugins take over single models later, only after somebody with that model has tested them ([lighting.md](lighting.md)). OpenRGB's code has about 200 drivers, for boards, RAM, cards, strips and desk gear. We don't promise a brand: the app lists what OpenRGB finds.
 
 - Setup blinks one light group at a time and asks "Which part just lit up?" (Setup lights mockup). The answer gives the group its name and its place in the picture. No answer: it stays "Light 3".
 - LED counts for a header come from the user, with a helper that lights one LED at a time.

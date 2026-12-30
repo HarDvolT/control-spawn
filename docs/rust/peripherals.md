@@ -28,12 +28,13 @@ The Devices page has two halves, each with its own picture. **Desk** holds mouse
 
 | Capability a device has | Half |
 |---|---|
-| `pointer@1`, `buttons@1`, `headset@1`, `zones@1`, `onboard@1` | Desk |
+| `pointer@1`, `buttons@1`, `headset@1`, `onboard@1` | Desk |
+| `zones@1` | Depends on the part. Keyboard, mouse, mousepad and headset: Desk. Board, RAM, graphics card, cooler, strip and case: not here, but in Lighting |
 | `light@1`, `switch@1`, `appliance@1`, `network@1` | Room |
 | Only `battery@1` or `sensor@1` | Bluetooth and USB devices go to Desk, the rest to Room |
 
 - One Desk capability is enough to put a device on the Desk. The user can move any device to the other half, and that choice is kept.
-- OpenRGB names a type for each device. Keyboard, mouse, mousepad and headset go to the Desk. Board, RAM, graphics card, cooler and strips stay in Lighting.
+- OpenRGB names a type for each device, and the OpenRGB plugin passes it on as the kind of part.
 - Any device can be pinned to Home. Devices from both halves work in scenes and rules.
 - In the mockup, the Desk is the Gear screen.
 
@@ -44,7 +45,7 @@ The Devices page has two halves, each with its own picture. **Desk** holds mouse
 pub enum Capability { /* light, appliance, network, sensor, switch as today */
     Zones(ZonesSpec), Pointer(PointerSpec), Buttons(ButtonsSpec), Battery(Battery), Headset(HeadsetSpec), Onboard(OnboardSpec) }
 
-pub struct ZonesSpec { pub zones: Vec<Zone>, pub live: bool }        // live: can follow the PC's effect
+pub struct ZonesSpec { pub part: PartKind, pub zones: Vec<Zone>, pub live: Option<Live> } // live: can follow the PC's effect, see lighting.md
 pub struct Zone { pub name: String, pub kind: ZoneKind }
 pub enum ZoneKind { Single, Strip(u16), Keys(Vec<KeyCap>) }          // KeyCap: position and size, for drawing
 pub struct PointerSpec {
@@ -87,7 +88,7 @@ pub struct OnboardSpec { pub profiles: u8, pub active: Option<u8> }  // "Save on
 1. Core finds devices that match. It opens only vendor-defined pages. Pages 0x0001, 0x0007, 0x000C, 0x000D and 0xF1D0 (security keys) are refused in code, whatever the manifest says. Browsers use the [same kind of block list](https://github.com/WICG/webhid/blob/main/blocklist.txt).
 2. The user sees "Logitech wants to change settings on your mouse" and says yes, once per device.
 3. The plugin sends `hid.request` over its own pipe: device, message, expected answer. Core runs it through a **guard**, sends it, and returns only the matching answer.
-4. Limits: messages up to 1 KB, 100 a second for each device, one waiting at a time, 1 s timeout. This has its own budget beside the 20 requests a second.
+4. Limits: messages up to 1 KB, 100 a second for each device, one waiting at a time, 1 s timeout. This has its own budget beside the 20 requests a second. Lights that follow an effect have a [bigger one](lighting.md#5-our-own-plugin-for-asus-boards).
 5. Messages that nobody asked for are dropped, except the few the guard knows, such as "battery changed".
 
 ```rust
@@ -102,6 +103,7 @@ pub trait Guard: Send {
 |---|---|---|
 | `hidpp20` | Device facts, battery, DPI, report rate, lights, sidetone, EQ. It asks the mouse which number stands for which feature, so a plugin can't lie about it. Onboard memory (0x8100): official plugins only | Everything else. By name: firmware update (0x00C0 to 0x00C3, 0x00D0), device reset (0x1802), hidden features (0x1E00), button spy (0x8110), pairing |
 | `via` | Key map, lights, layout | Jump to bootloader (0x0B), memory reset (0x0A), **which keys are down** (value 0x03), reading saved macros (0x0E). Numbers from [QMK's via.h](https://hacktivis.me/git/qmk_firmware/file/quantum/via.h.html) |
+| `asus-board` | Version, layout, direct colours ([lighting.md](lighting.md#5-our-own-plugin-for-asus-boards)). Official plugins only | Everything else, above all saving into the chip |
 | `pattern` | Only exact message shapes listed in the reviewed manifest | Everything else. Official plugins only |
 
 A plugin for a protocol without a guard can't be a community or local plugin.
@@ -158,7 +160,7 @@ A "Copy device details" button does step 2 for everyone. It leaves out serial nu
 
 | # | What | Why here | Source and licence |
 |---|---|---|---|
-| 1 | Lights of gear OpenRGB already knows | No new code. It has drivers for Razer, SteelSeries, Corsair, HyperX, Logitech, Roccat and more, and for Windows' own light standard (LampArray) | Separate program, as today |
+| 1 | Lights of gear OpenRGB already knows | No new code. It has drivers for Razer, SteelSeries, Corsair, HyperX, Logitech, Roccat and more, and for Windows' own light standard (LampArray) | Separate program, reached through the OpenRGB plugin |
 | 2 | Logitech HID++ 2.0 | The owner has one. One protocol, many models, and the device says what it can do | Below |
 | 3 | QMK and VIA keyboards | Open protocol, many brands. The default channel is [page 0xFF60, 32 bytes](https://docs.qmk.fm/features/rawhid) | QMK code is GPL. We use only the numbers |
 | 4 | Battery of Bluetooth gear | Windows can read the [standard battery service](https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/gatt-client). It works for any brand that follows it. Classic Bluetooth headsets may not | Own code, in the app: Microsoft says the call must come from a window's thread, because Windows may ask the user |
@@ -187,6 +189,8 @@ The old ones, 0x2201 and 0x8060, are for older mice.
 ## 11. Where it goes in the plan
 
 Stage **4c**, after the Plugins page (stage 4) and beside stages 5 and 6. It never touches fans and never delays them. Spike S2 runs before it.
+
+`zones@1` and the OpenRGB plugin already exist by then, from stage 4.
 
 New pieces: `plugins/logitech`, a `hidpp20` module in `cs-device-protocols`, the HID part in `cs-win` (built on Windows' own calls, or `hidapi` if review finds it simpler), and the guards in `cs-core`.
 

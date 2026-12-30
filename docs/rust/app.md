@@ -220,6 +220,8 @@ pub enum PluginControl { Text(Msg), Reading(ReadingSpec), Switch(Bind), Slider(S
 - **Desk gear:** a control shows only if the device has it. "Save on the mouse" writes the device's memory. Scenes and rules never do.
 - **Cooling:** the pump has no control. The curve stops at the safe minimum.
 - **Lighting:** the picture and the PC change together. A light we can't reach looks different from one that is off.
+  - Effects are the same whichever plugin drives a light. A part's details say "Driven by: OpenRGB", with a choice only when two plugins can do it.
+  - With no lighting plugin, the page says so and has one button to add it.
 - **Rules:** written as a sentence, with "go back when it ends". Each says why it last ran or didn't. A rule started by a temperature or a device says that it can't change the fans.
 - **Plugins:** new permissions always need a yes.
 - **Settings:** changes save at once. The fan test has Stop.
@@ -238,6 +240,7 @@ pub enum PluginControl { Text(Msg), Reading(ReadingSpec), Switch(Bind), Slider(S
 6. Every page at 960×640 and with text at 200%.
 7. The switch between Desk and Room, moving a device, the empty Devices page, and a real mouse with fewer functions.
 8. The yes/no screen for a USB permission, the report button, and a plugin that was blocked.
+9. "Driven by" in the details of a light, and the Lighting page with no lighting plugin.
 
 **Mockup texts that must change**
 1. "Add a device" says we never ask for the Xiaomi password. True only if spike C5 passes ([core-and-plugins.md](core-and-plugins.md#6-tests-and-risks)).
@@ -264,7 +267,7 @@ Home and the tray show the four scenes the user chooses. The Rules page shows al
 | Page change | 150 ms |
 | Frames drawn when hidden or in a game | 0 |
 | Processor in the tray | under 0.1% of one core |
-| App download size, without OpenRGB and PawnIO | 40 MB |
+| App download size, without OpenRGB (optional) and PawnIO | 40 MB |
 
 ## Risks
 - **Slint's GPU link may break on updates.** Our wgpu code stays in one crate.

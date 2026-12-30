@@ -81,7 +81,7 @@ This comes with the stage 1 installer, which adds the `ControlSpawnCore` service
 **Go back has four traps.** C2 runs again with each stage's installer, and C2 or C3 tests each one:
 1. The installer refuses a service path it doesn't know (`Assert-OwnedService`, `installer/Configure-ControlSpawn.ps1:84-96`). From stage 1 it must accept `previous` and the new program names.
 2. `ControlSpawnCore` must point at the old program too. If the old version has no core, the service is removed.
-3. From stage 4, OpenRGB is a service. Go back stops and disables it first, or it holds the port when C# starts its own copy.
+3. From stage 4, OpenRGB is a service, if the user chose it. Go back stops and disables it first, or it holds the port when C# starts its own copy.
 4. A secret typed after stage 2 must also reach the old store. So until stage 4, the C# service saves it in its own store and then sends it to core. Later ones must be typed again after Go back, and setup says so.
 
 An installer from before stage 1 knows none of this. To return to one, uninstall first.
@@ -90,7 +90,7 @@ An installer from before stage 1 knows none of this. To return to one, uninstall
 
 We ship OpenRGB 1.1 today (`build/dependencies.json`), and our client speaks up to protocol 3 (`src/ControlSpawn.Lighting/OpenRgbClient.cs:32`). Today SYSTEM starts it, because RAM lighting needs admin. Low-rights core can't.
 
-Decision for stage 4: use the background service that [OpenRGB 1.0 and later](https://codeberg.org/OpenRGB/OpenRGB/releases) can install itself. Its notes say it listens on localhost only since 1.0rc3 hotfix 1. Not tested by us (spike C4). If C4 fails, setup adds a scheduled task that starts the bundled copy as SYSTEM. The guardian never starts it. Until stage 4, the C# service starts OpenRGB as today.
+Decision for stage 4: use the background service that [OpenRGB 1.0 and later](https://codeberg.org/OpenRGB/OpenRGB/releases) can install itself. Its notes say it listens on localhost only since 1.0rc3 hotfix 1. Not tested by us (spike C4). If C4 fails, setup adds a scheduled task that starts the bundled copy as SYSTEM. The guardian never starts it. It is optional: it comes and goes with the OpenRGB plugin, which is the only thing that talks to it ([lighting.md](lighting.md#4-the-openrgb-plugin)). Until stage 4, the C# service starts OpenRGB as today.
 
 ### What lives in the app
 
@@ -279,6 +279,10 @@ All ten rules in DESIGN-plugins.md section 2 stay word for word. Where each one 
 
 A plugin never opens a USB device. It declares `hid` with the exact vendor and product numbers. Core opens the vendor-defined part of the device, checks each message against an allow list for that protocol, and passes it through the plugin's own pipe. So no plugin can read keys or send a firmware update over a protocol we know. This replaces `usb.hid` in DESIGN-plugins.md section 9, and gives its spike S2 a wider question. Full design: [peripherals.md](peripherals.md#5-how-a-plugin-reaches-a-device).
 
+### Lights of the PC
+
+Lighting plugins get finished colours over a second, one-way pipe, never as JSON. Core makes the effects and the timing. A sandboxed plugin can't reach a program on the same PC, so core connects to OpenRGB and passes the bytes through, for the official OpenRGB plugin only. One plugin drives a device at a time. Full design: [lighting.md](lighting.md).
+
 ### Trust
 
 | Level | Where the files are | Check | When |
@@ -342,11 +346,11 @@ fn main() -> ExitCode { run(Yeelight::default()) }
 - `cs plugin new <id> --light` writes a project that already passes its tests.
 - `cs plugin test <folder>` checks a plugin in any language: replies, limits, unknown methods, bad JSON, clean stop. `--sandbox` uses the real host code.
 - **Versions.** The SDK stays at 0.x until Yeelight, Mi Home and ZLT work. A changed capability becomes `light@2`. After 1.0, the host serves old versions for 12 months (proposal).
-- **Order.** `light@1`, `appliance@1` and `network@1` come first. `switch@1` and display-only `sensor@1` follow. Desk gear comes in stage 4c: `pointer@1`, `buttons@1`, `battery@1`, `zones@1`, `headset@1`, `onboard@1`.
+- **Order.** `light@1`, `appliance@1` and `network@1` come first. `switch@1` and display-only `sensor@1` follow. `zones@1` comes in stage 4 with the OpenRGB plugin. Desk gear comes in stage 4c: `pointer@1`, `buttons@1`, `battery@1`, `headset@1`, `onboard@1`.
 
 **Controls.** A plugin ships no screens. The app draws `light` as power, brightness and colour. A white-only lamp has no colour wheel. The other capabilities work the same way.
 
-**Desk or Room.** Core derives the half of the Devices page from a device's capability types, and keeps the user's own choice in `devices.json`. A plugin can't pick it.
+**Desk or Room.** Core derives the half of the Devices page from a device's capability types, and for `zones@1` from the kind of part. PC parts go to Lighting. Core keeps the user's own choice in `devices.json`. A plugin can't pick it.
 
 **Home page.** Core keeps the user's ordered pins in `home.json`. Home has room for about five. The rest are on Devices. Nothing pins itself.
 
@@ -366,7 +370,7 @@ fn main() -> ExitCode { run(Yeelight::default()) }
 | 2a | Mi Home, fryer | C# still checks the confirmation. Core accepts a heating call only from the bridge | Same setting. Old tokens stay in place |
 | 2b | ZLT router | C# service | Same setting |
 | 3 | App | No change | Start the WPF app |
-| 4 | App pipe, scenes, rules, lighting, history, backup, updater | Rust core. C# shrinks to a guardian that speaks the guardian pipe | Setup's "Go back" restores the old service, app and settings |
+| 4 | App pipe, scenes, rules, light effects, the OpenRGB plugin, history, backup, updater | Rust core. C# shrinks to a guardian that speaks the guardian pipe | Setup's "Go back" restores the old service, app and settings |
 | 5 | Nothing. Rust sensors run beside C# to compare, on the owner's PC (5a) and on volunteers' PCs (5b) | C# guardian | Stop the comparison |
 | 6 | Guardian and FanGuard. Guided fan test at first start | Rust guardian | Point `ControlSpawn` at the C# guardian |
 | 7 | C# removed, except the read-only readings helper if its [gate](other-pcs.md#2-the-hole-in-the-first-plan-readings) isn't met | Rust | Uninstall, then the last 1.x installer |
@@ -387,7 +391,8 @@ fn main() -> ExitCode { run(Yeelight::default()) }
 | **C2 upgrade** (stage 1, cloud, then the owner's PC) | Ten upgrades and forced rollbacks. Same service key, no lost setting. Folder permissions match the list after both. Traps 1 and 2 of Go back pass, and trap 3 from stage 4 |
 | **C3 secrets** (stage 2, cloud, then the owner's PC) | Every token and password reads back. A normal user and a plugin can't read them, also right after an upgrade. A new token typed after stage 2 still works after Go back |
 | **C5 Xiaomi sign-in** (before stage 4, needs the owner's account) | Signing in on Xiaomi's own page in the browser gives the device keys. If not, the plugin asks for the password in our app, as today, and never stores it |
-| **C4 OpenRGB service** (before stage 4, owner's PC) | RAM, GPU and board light up with core at low rights, and no flicker in 1 h |
+| **S3 light frames** (before stage 4, cloud, then the owner's PC) | A sandboxed plugin takes 60 frames a second and passes them to OpenRGB through core, also while a game uses the whole processor ([numbers](lighting.md#8-tests)) |
+| **C4 OpenRGB service** (before stage 4, owner's PC) | RAM, GPU and board light up through the OpenRGB plugin with core at low rights, and no flicker in 1 h |
 | **S2 USB devices** (before stage 4c, owner's PC) | Core opens the mouse's vendor part from its service account, or the app does it instead. A boxed plugin can't reach any key press |
 | **S4 memory** (stage 0, cloud) | Idle Rust plugin under 10 MB (target, not measured) |
 

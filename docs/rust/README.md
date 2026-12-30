@@ -1,6 +1,6 @@
 # Control Spawn 2: the Rust plan
 
-Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
+Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
 
 **Fan safety comes first.** Fan control is verified on one board only, the ASUS ROG STRIX B850-F GAMING WIFI, and only in C#. In Rust it counts as unverified until the live tests pass on that PC.
 
@@ -8,6 +8,7 @@ Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the ser
 |---|---|
 | [fans.md](fans.md) | Sensors, fan logic, BIOS handback, live tests L0 to L8 |
 | [core-and-plugins.md](core-and-plugins.md) | Services, pipes, who's in control, rules, plugin sandbox, SDK, handover from C# |
+| [lighting.md](lighting.md) | The PC's lights as plugins: OpenRGB first, then our own, one driver for each device |
 | [peripherals.md](peripherals.md) | Mice, keyboards, headsets: what the app draws, USB access, safety, brands in order |
 | [other-pcs.md](other-pcs.md) | What works on any PC, readings, verified boards, the picture of the user's PC, plugins from others |
 | [app.md](app.md) | UI toolkit, 3D scene, design system, UX rules, budgets |
@@ -37,6 +38,7 @@ Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the ser
 18. Plugins never open a USB device. Core does, and checks every message. No plugin sees keys. No firmware updates, ever.
 19. Buttons and keys are changed on the device. No key hooks in 2.0.
 20. Proposed: the reviewed list of plugins from others opens with 2.0, if its checklist is done.
+21. **The PC's lights go through plugins.** Effects, colours and scenes stay in the app. OpenRGB is the first lighting plugin and is optional. Later our own Rust plugin drives the devices it knows, starting with the owner's board, and OpenRGB keeps the rest. One plugin drives a device at a time. Agreed with the owner on 2026-12-30.
 
 ## Processes
 
@@ -46,14 +48,14 @@ Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the ser
 | `controlspawn-fanguard` | Child of the guardian, SYSTEM | Hands the fans to the BIOS when the guardian dies or freezes |
 | `controlspawn-gpusensors` | Child of the guardian, SYSTEM | Reads AMD GPU sensors through ADL, and NVIDIA's through NVML, so a driver fault can't stop the fans |
 | `controlspawn-readings` | Child of the guardian, SYSTEM, only on PCs Rust can't read fully yet | Today's C# reader, with no fan write in it ([why](other-pcs.md#2-the-hole-in-the-first-plan-readings)) |
-| `controlspawn-core` | Low-rights service `ControlSpawnCore` | Devices, scenes, rules, who's in control, lighting, history, plugins, app pipe |
+| `controlspawn-core` | Low-rights service `ControlSpawnCore` | Devices, scenes, rules, who's in control, light effects, history, plugins, app pipe |
 | `controlspawn` | The signed-in user, no admin | Window, tray, widgets, notifications, screen and sound capture |
 | One per plugin | AppContainer, 256 MB, 10% CPU, 4 processes at most | One brand or protocol |
-| OpenRGB | Its own background service (spike C4) | RGB hardware, unchanged program |
+| OpenRGB, optional | Its own background service (spike C4) | RGB hardware, unchanged program. Reached only through the OpenRGB plugin |
 
 ## Stages
 
-Stage 0 ends with a C# release. Each stage from 1 on is a release too, except 5, which only runs on test builds. The next one starts when the exit gate is met. 4b, 4c and 5b may run beside the stages after them. "Go back" is the installer's return to the `previous` folder.
+Stage 0 ends with a C# release. Each stage from 1 on is a release too, except 5, which only runs on test builds. The next one starts when the exit gate is met. 4b, 4c, 4d and 5b may run beside the stages after them. "Go back" is the installer's return to the `previous` folder.
 
 | Stage | What ships | Exit gate | Rollback |
 |---|---|---|---|
@@ -61,9 +63,10 @@ Stage 0 ends with a C# release. Each stage from 1 on is a release too, except 5,
 | **1. Plugin host, Yeelight** | `ControlSpawnCore` service, plugin host, Yeelight plugin. Installer with `previous` folder and Go back | Upgrade test C2, also once on real Windows 11. A real lamp works. Killing core or the plugin doesn't touch the fans | Setting `yeelight: builtin`, or Go back |
 | **2. Mi Home, fryer, router** | Two more plugins, secrets moved. New secrets go to both stores until stage 4 | C3 (secrets), with Go back. The fryer starts only after the confirmation. Lamps, fryer and router work for a week | The same setting per plugin. Old secrets stay in place |
 | **3. The new app** | Rust app over today's pipe. Search that runs commands, ten-second undo. First start shows the readings and sets up the lights. The WPF app stays for one release | Budgets in app.md. Narrator and keyboard. Stage 3 rows in parity.md | Start the WPF app |
-| **4. Core** | Scenes, sentence rules with "go back when it ends", Who's in control with Give back, lighting, history (90 days or 50 MB), backup file, Plugins page, Xiaomi sign-in, signed updater. C# shrinks to a guardian | C4 and C5. No light flicker in 1 h. Settings survive upgrade and Go back. Fan rule tests pass | Go back, with settings exported in today's format |
+| **4. Core** | Scenes, sentence rules with "go back when it ends", Who's in control with Give back, light effects, the OpenRGB plugin, history (90 days or 50 MB), backup file, Plugins page, Xiaomi sign-in, signed updater. C# shrinks to a guardian | S3, C4 and C5. No light flicker in 1 h. Settings survive upgrade and Go back. Fan rule tests pass | Go back, with settings exported in today's format |
 | **4b. Your own plugins** | Plugins loaded from a folder | S1 passed on the owner's PC, sandbox tests | Switch local plugins off |
 | **4c. Desk gear** | Logitech plugin, the Desk half, USB access through core. Lights of other gear through OpenRGB | S2, then H1 to H6 on the owner's mouse. No plugin sees a key | Switch the plugin off. "Put back" restores the mouse |
+| **4d. Our own board lights** | A Rust plugin for the owner's ASUS board and its light connectors. OpenRGB keeps RAM and the graphics card | S2, then [R1 to R4](lighting.md#8-tests) | "Driven by: OpenRGB" for that device |
 | **5. Sensors, read only** | Nothing for users. On test builds, Rust sensors run beside C# to compare. They drive nothing. 5a: the owner's PC. 5b: volunteers with Intel, NVIDIA and other boards | 5a: L1 and L2. 5b: three PCs for each [hardware family](other-pcs.md#2-the-hole-in-the-first-plan-readings), or that family stays on the C# reader | Stop the comparison |
 | **6. Fans** | Rust guardian and FanGuard, guided fan test at first start on the verified board. Other PCs: readings only, no fan control, no reading lost | Before release, on a test build only the owner has: L3 to L8, one week of normal use included | One script points `ControlSpawn` back at the C# guardian, then a PC restart. Tested before L3 |
 | **7. Release 2.0** | C# removed, or only the read-only readings helper left. The picture of the PC in all three ways. The plugin list, if ready | Every parity row done or dropped by the owner. No [owner-specific default](other-pcs.md#6-home-shows-only-what-exists) left. A start with no hardware shows zero devices. Signed build, if a certificate was granted | Uninstall, then the last 1.x installer |
@@ -78,7 +81,7 @@ The cloud can't test:
 - PawnIO
 - Fans
 - AMD GPU sensors
-- RAM, GPU and case lights through OpenRGB
+- RAM, GPU and case lights, through OpenRGB or our own plugin
 - Real lamps, the fryer and the router on the home network
 - Sleep and wake on real hardware
 - Frame rate on the owner's GPU
@@ -92,6 +95,8 @@ The cloud can't test:
 - The Home look can be drawn in Slint 1.19 on Linux, on the CPU.
 - The owner's mouse is the Logitech PRO X Superlight 2. Its settings protocol is known, and an open libratbag change was tested on that model by others.
 - OpenRGB switched off two keyboard detectors because they broke Redragon keyboards. So we send nothing to the owner's keyboard before we know the exact model.
+- A sandboxed program can't reach another program on the same PC by default. So core makes the connection for the OpenRGB plugin.
+- RAM lights need administrator rights, which no plugin gets. They stay with OpenRGB.
 - The licences we checked allow the plan. This is not legal advice.
 
 ## What is unproven
@@ -103,7 +108,9 @@ The cloud can't test:
 - Opening a USB device from a low-rights service (S2).
 - What the owner's Redragon keyboard and headset can do.
 - BIOS fan values after Fast Startup and sleep (L2).
-- OpenRGB as its own service (C4). Signing in to Xiaomi in the browser (C5).
+- OpenRGB as its own service (C4). Smooth light frames through a sandboxed plugin while a game runs (S3).
+- Our own plugin driving the board's lights while OpenRGB drives the rest (R1 to R4).
+- Signing in to Xiaomi in the browser (C5).
 - Free code signing for a project that uses Slint's royalty-free licence.
 
 ## Open questions for the owner
@@ -114,7 +121,7 @@ The cloud can't test:
 4. Do you play on FACEIT or anything else with strict anti-cheat? It may block PawnIO.
 5. Is the home network set to Private in Windows? On Public, sandboxed plugins can't find lamps.
 6. Can "LAN Control" be switched on for one bulb? Stage 1 can't be tested on a real lamp without it.
-7. Is it fine to install OpenRGB as its own background service?
+7. Is it fine to install OpenRGB as its own background service, for people who choose the OpenRGB plugin?
 8. Who keeps the plugin and update signing keys, and where?
 9. If Slint fails its test, web screens (Tauri) or a plainer look in Rust?
 10. The mockups have 6 widget kinds, today's app has 11. Which of the rest do you use?
