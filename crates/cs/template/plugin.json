@@ -1,0 +1,11 @@
+{
+  "id": "@ID@",
+  "name": "@NAME@",
+  "version": "0.1.0",
+  "publisher": "Change me",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["light@1"] },
+  "permissions": {},
+  "backend": { "run": "target/release/plugin.exe" }
+}

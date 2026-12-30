@@ -10,6 +10,7 @@ Status: plan, 2026-12-30. The ground work is written: the shared types and messa
 | [fans.md](fans.md) | Sensors, fan logic, BIOS handback, live tests L0 to L8 |
 | [core-and-plugins.md](core-and-plugins.md) | Services, pipes, who's in control, rules, plugin sandbox, SDK, handover from C# |
 | [lighting.md](lighting.md) | The PC's lights as plugins: OpenRGB first, then our own, one driver for each device |
+| [first-plugin.md](first-plugin.md) | Write your first plugin, and test it |
 | [peripherals.md](peripherals.md) | Mice, keyboards, headsets: what the app draws, USB access, safety, brands in order |
 | [other-pcs.md](other-pcs.md) | What works on any PC, readings, verified boards, the picture of the user's PC, plugins from others |
 | [app.md](app.md) | UI toolkit, 3D scene, design system, UX rules, budgets |
