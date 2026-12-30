@@ -66,7 +66,7 @@ So core opens the connection and passes the bytes through:
 
 If that turns out too slow, setup allows this one plugin with Windows' switch. S3 tests both.
 
-**Optional.** Setup offers OpenRGB as a choice, already ticked if it finds lights that need it. Adding or removing it later asks for Windows' permission once, because it installs or removes a service. Removing the plugin removes the service too, but never an OpenRGB that the user installed.
+**Optional.** The installer offers OpenRGB as a choice, already ticked. Finding lights is OpenRGB's job, so we can't know beforehand if a PC needs it. If it finds none, setup says so and offers to remove it. Adding or removing it later asks for Windows' permission once, because it installs or removes a service. Removing the plugin removes the service too, but never an OpenRGB that the user installed.
 
 ## 5. Our own plugin for ASUS boards
 

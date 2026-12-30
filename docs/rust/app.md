@@ -227,7 +227,7 @@ pub enum PluginControl { Text(Msg), Reading(ReadingSpec), Switch(Bind), Slider(S
 - **Settings:** changes save at once. The fan test has Stop.
 - **Setup:** Welcome, Your PC, Lights, Plugins. It can stop and resume. Your PC shows the readings. The guided fan test joins in stage 6, and then the BIOS keeps the fans of a fresh install until it passes ([why](fans.md#3-crate-design)). The light step blinks one connector at a time and asks what lit up.
 
-**Screens drawn as mockups:** Home (normal, no plugins, many plugins, small window, five kinds of trouble), Devices, Cooling, Lighting, Paint single lights, Lights that show a temperature, Scenes and rules, Edit a scene, New rule, Plugins, Add a plugin, Your PC today, Internet, Air fryer, Add a device, Arrange room, Search and alerts, Desktop with tray menu, Desktop widgets, Settings, Setup, Fan test, Setup lights.
+**Screens drawn as mockups:** Home (normal, no gadgets yet, many plugins, small window, five kinds of trouble), Devices, Cooling, Lighting, Paint single lights, Lights that show a temperature, Scenes and rules, Edit a scene, New rule, Plugins, Add a plugin, Your PC today, Internet, Air fryer, Add a device, Arrange room, Search and alerts, Desktop with tray menu, Desktop widgets, Settings, Setup, Fan test, Setup lights.
 
 **Being drawn now:** MyPc and MyPcPhoto (the picture of the PC), HomeOther (Home on somebody else's PC), Gear (the Desk half).
 
@@ -240,7 +240,7 @@ pub enum PluginControl { Text(Msg), Reading(ReadingSpec), Switch(Bind), Slider(S
 6. Every page at 960×640 and with text at 200%.
 7. The switch between Desk and Room, moving a device, the empty Devices page, and a real mouse with fewer functions.
 8. The yes/no screen for a USB permission, the report button, and a plugin that was blocked.
-9. "Driven by" in the details of a light, and the Lighting page with no lighting plugin.
+9. The choice between two plugins under "Driven by" on the Lighting page (the mockup shows one), and that page with no lighting plugin.
 
 **Mockup texts that must change**
 1. "Add a device" says we never ask for the Xiaomi password. True only if spike C5 passes ([core-and-plugins.md](core-and-plugins.md#6-tests-and-risks)).
