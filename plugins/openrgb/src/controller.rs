@@ -88,7 +88,6 @@ pub struct ModeSettings {
     pub colors: Vec<Rgb>,
 }
 
-const TAKES_COLORS: u32 = 1 << 5 | 1 << 6; // for each light, or for the mode
 const SAVES_ITSELF: u32 = 1 << 9;
 
 impl Mode {
@@ -129,15 +128,16 @@ impl Controller {
         (end <= self.colors.len()).then_some(start..end)
     }
 
-    /// The mode OpenRGB picks when we ask for direct colours: "Direct", else "Custom", else "Static". `Ok(None)` if the
-    /// device has none of them. OpenRGB doesn't tell us its pick, so a doubtful one that saves is refused too.
+    /// The mode OpenRGB picks when we ask for direct colours: "Direct", else "Custom", else "Static", and only one that
+    /// is set to colours of our own right now. What its flags say it could do doesn't count. `Ok(None)` if there is none.
+    /// OpenRGB doesn't tell us its pick, so one it should pass over is refused too if it saves.
     pub(crate) fn direct_mode(&self) -> Result<Option<usize>, Error> {
         for name in ["Direct", "Custom", "Static"] {
             for (index, mode) in self.modes.iter().enumerate().filter(|(_, mode)| mode.name == name) {
                 if mode.saves_itself() {
                     return Err(Error::SavesToDevice);
                 }
-                if mode.flags & TAKES_COLORS != 0 {
+                if matches!(mode.settings.color_mode, 1 | 2) {
                     return Ok(Some(index));
                 }
             }

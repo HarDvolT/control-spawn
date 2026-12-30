@@ -34,7 +34,9 @@ So a device that has nothing but such modes can't be driven. The C# version does
 
 **To check on the owner's PC: the Corsair RAM.** In OpenRGB's source its direct mode doesn't save, but only newer light chips get that mode. On an older one OpenRGB picks a mode that saves, and this code would leave the RAM alone. OpenRGB's window shows it: is "Direct" in the RAM's list of modes? For the board's and the graphics card's lights, the source has no mode that saves by itself.
 
-Two limits: we rely on OpenRGB's mark being right, and versions before 0.7 may not send it.
+When asked for direct colours, OpenRGB picks the mode itself: "Direct", else "Custom", else "Static", and only one that is set to our own colours at that moment. This code works out the same pick and refuses if that mode saves.
+
+Three limits: we rely on OpenRGB's mark being right, versions before 0.7 may not send it, and we only know the modes as they were when the list was last read. If another program changes one after that, OpenRGB's pick can differ from ours.
 
 ## Versions
 
@@ -81,7 +83,7 @@ The document doesn't say this, and OpenRGB 1.1 does it:
 
 - Our own C# code.
 - OpenRGB's public [protocol document](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/release_1.1/Documentation/OpenRGBSDK.md) and [description of devices](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/release_1.1/Documentation/RGBControllerAPI.md).
-- OpenRGB's source (GPL), for facts only: its version number, the order of its device kinds, which modes of the owner's RAM save, and the settings of its pretend devices. No code copied or linked. The `openrgb` crates weren't opened.
+- OpenRGB's source (GPL), for facts only: its version number, the order of its device kinds, how it picks the mode for direct colours, which modes of the owner's RAM save, and the settings of its pretend devices. No code copied or linked. The `openrgb` crates weren't opened.
 
 ## Run the tests
 

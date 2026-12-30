@@ -63,15 +63,21 @@ impl Bytes {
 
 /// A board (protocol 3) with these modes (name, flags) and zones (least, most, lights now). Every light is off.
 pub fn board(modes: &[(&str, u32)], active: u32, zones: &[(u32, u32, u32)]) -> Vec<u8> {
+    let modes: Vec<_> = modes.iter().map(|&(name, flags)| (name, flags, 1)).collect();
+    board_in(&modes, active, zones)
+}
+
+/// The same, with the colour choice each mode is set to now (name, flags, colour mode).
+pub fn board_in(modes: &[(&str, u32, u32)], active: u32, zones: &[(u32, u32, u32)]) -> Vec<u8> {
     let mut b = Bytes::default();
     b.u32s(&[0]);
     ["Pretend board", "Nobody", "", "", "serial", "USB"].iter().for_each(|text| b.text(text));
     b.u16(modes.len() as u16);
     b.u32s(&[active]);
-    for (name, flags) in modes {
+    for (name, flags, color_mode) in modes {
         b.text(name);
         // value, flags, speed 10 to 1, brightness 0 to 100, 1 to 2 colours, speed, brightness, direction, colour mode
-        b.u32s(&[77, *flags, 10, 1, 0, 100, 1, 2, 5, 80, 0, 1]);
+        b.u32s(&[77, *flags, 10, 1, 0, 100, 1, 2, 5, 80, 0, *color_mode]);
         b.u16(1);
         b.u32s(&[0]);
     }

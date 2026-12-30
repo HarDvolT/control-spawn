@@ -171,6 +171,38 @@ fn nothing_is_sent_that_a_device_would_save() {
     assert_eq!(client.set_colors(0, &light), Err(Error::SavesToDevice));
 }
 
+/// OpenRGB goes by what a mode is set to now, not by what it could do.
+#[test]
+fn direct_colours_follow_the_colour_choice_a_mode_is_set_to() {
+    let light = [rgb(1, 2, 3)];
+    let with = |modes: &[(&str, u32, u32)]| connected(&[board_in(modes, 0, &[(1, 1, 1)])]);
+
+    // "Custom" could take colours but is set to random ones. OpenRGB passes it over for "Static", which saves.
+    let static_saves = ("Static", 1 << 6 | SAVES, 2);
+    let mut client = with(&[("Custom", 1 << 5, 3), static_saves]);
+    assert_eq!(client.set_direct_mode(0), Err(Error::SavesToDevice));
+    assert_eq!(client.devices()[0].active_mode, Some(0)); // nothing was sent, so nothing changed
+
+    // Set to a colour for each light, "Custom" is the pick. We can change that choice ourselves, and it counts.
+    let mut client = with(&[("Custom", 1 << 5, 1), static_saves]);
+    assert!(client.set_direct_mode(0).is_ok());
+    let random = ModeSettings { color_mode: 3, ..client.devices()[0].modes[0].settings.clone() };
+    let _ = client.set_mode(0, 0, random).unwrap();
+    assert_eq!(client.set_direct_mode(0), Err(Error::SavesToDevice));
+
+    // The flags don't matter, and a "Static" that doesn't save is fine.
+    for modes in [[("Custom", 1 << 5, 3), ("Static", 0, 2)], [("Custom", 1 << 5, 0), ("Static", 1 << 6, 1)]] {
+        let mut client = with(&modes);
+        assert!(client.set_direct_mode(0).is_ok());
+        assert_eq!(client.devices()[0].active_mode, Some(1));
+        assert!(client.set_colors(0, &light).is_ok());
+    }
+
+    // Passed over by OpenRGB, but it saves: too doubtful.
+    let mut client = with(&[("Custom", 1 << 5 | SAVES, 3), ("Static", 1 << 6, 2)]);
+    assert_eq!(client.set_direct_mode(0), Err(Error::SavesToDevice));
+}
+
 #[test]
 fn a_mode_keeps_to_what_the_device_offers() {
     let mut client = connected(&[board(&[DIRECT, ("Breathing", 1 << 6)], 0, &[(1, 1, 1)])]);
