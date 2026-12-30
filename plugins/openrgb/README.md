@@ -1,0 +1,92 @@
+# OpenRGB plugin: the messages
+
+OpenRGB is a separate program that knows how to drive the lights of many PC parts. This code speaks its network language: it builds the messages and reads the answers, all as plain bytes. It is the Rust version of `OpenRgbProtocol.cs` and `OpenRgbClient.cs`.
+
+It opens no connection. The app connects to OpenRGB, sends the bytes and hands the answers back. It isn't connected to the app yet, and there is no plugin program around it yet.
+
+## Tested or not
+
+| What | State |
+|---|---|
+| Automatic tests with a pretend server and made-up devices | Pass, with 20,000 damaged conversations among them |
+| **A real OpenRGB 1.1**, built from its source, on Linux, with its own pretend devices | By hand on 2026-12-30: list, direct colours, one zone, set a mode, resize a connector, and read back the result. Also while OpenRGB kept searching for devices |
+| A real OpenRGB 0.9, the same way | List, direct colours, one zone and set a mode work. **Resizing doesn't:** 0.9 itself crashed when its pretend strip went to 30 lights. A separate small script with the same message crashed it too, and 1.1 takes that message fine. From its source, the fault is in 0.9's code for that pretend strip |
+| OpenRGB 1.0 | Not run. Its protocol document is the same as that of 1.1 |
+| OpenRGB 0.8 and older | Not run. Only the pretend server |
+| **Real lights**, OpenRGB on Windows, the owner's PC | **Not tested at all** |
+| Through the app and the plugin sandbox | Not possible yet, those parts aren't written |
+
+## What it can do
+
+- Say hello and agree on a version.
+- List devices with their zones, lights, modes and colours.
+- Set the colours of a device or of one zone.
+- Switch a device to direct colours, or to one of its own effects.
+- Tell OpenRGB how many lights hang on a connector.
+
+Nothing else can be built here: no profiles, no settings, no bus access.
+
+## It never saves to a device
+
+The "save" message doesn't exist in this code. That alone isn't enough, because some devices have modes that save **by themselves** each time they change. OpenRGB marks those. This code refuses to choose such a mode, and refuses to send colours while a device is in one (`SavesToDevice`).
+
+So a device that has nothing but such modes can't be driven. The C# version does drive it, which can wear out its memory.
+
+**To check on the owner's PC: the Corsair RAM.** In OpenRGB's source its direct mode doesn't save, but only newer light chips get that mode. On an older one OpenRGB picks a mode that saves, and this code would leave the RAM alone. OpenRGB's window shows it: is "Direct" in the RAM's list of modes? For the board's and the graphics card's lights, the source has no mode that saves by itself.
+
+When asked for direct colours, OpenRGB picks the mode itself: "Direct", else "Custom", else "Static", and only one that is set to our own colours at that moment. This code works out the same pick and refuses if that mode saves.
+
+Three limits: we rely on OpenRGB's mark being right, versions before 0.7 may not send it, and we only know the modes as they were when the list was last read. If another program changes one after that, OpenRGB's pick can differ from ours.
+
+## Versions
+
+| OpenRGB | Speaks up to | We use |
+|---|---|---|
+| 1.0 and 1.1 | 6 | 3 |
+| 0.9 | 4 | 3 |
+| Older | 0 to 3 | the same as it does |
+| Newer than today | more | 3, as long as it still steps down |
+
+We ask for 3, as the C# version does. A server steps down to what the client asks for. Messages we don't know are skipped. If an answer has another shape than expected, the connection ends with an error, never with a guess.
+
+Version 6 gives each device a fixed number, so a device can't be mixed up when the list changes. That is a good reason to move up later.
+
+## How the app uses it
+
+1. `Client::connect` gives the first bytes. Everything that comes back goes into `receive`, which says what to send and what happened.
+2. If nothing comes within `reply_timeout`, call `no_answer`. `NoGreeting` means: new connection, then `connect_oldest`.
+3. After `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`.
+4. After `Event::ListChanged`: `refresh`, at most once a second. Don't reconnect, that makes the lights flash.
+5. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses. Don't try again and again: each try sets the device up again.
+6. An error from `receive` or `no_answer`, or `NoAnswer` from `refresh`, ends the connection. Wait 5 s, as today, and start over.
+
+Names and serial numbers come from the server as they are. The saved light ids of today's app can be made from them, but that code belongs to the app.
+
+## What the real OpenRGB taught us
+
+The document doesn't say this, and OpenRGB 1.1 does it:
+
+- Answers about different devices can overtake each other, and overtake the device count.
+- A question about a device it is still setting up can stay without an answer for good. So `no_answer` asks for the list once more before it gives up.
+
+## Different from the C# version
+
+- Late and lost answers no longer end the connection.
+- It waits 2 s for an answer, not 5.
+- Limits: 256 devices (was 4,096), 4 MB for a message (was 16), 16 MB for the whole list (was none).
+- Unknown messages are skipped. C# gave up on them.
+- The colours for a zone must be as many as its lights.
+- A mode can only get settings the device offers.
+- Nothing that a device would save.
+
+## Sources
+
+- Our own C# code.
+- OpenRGB's public [protocol document](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/release_1.1/Documentation/OpenRGBSDK.md) and [description of devices](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/release_1.1/Documentation/RGBControllerAPI.md).
+- OpenRGB's source (GPL), for facts only: its version number, the order of its device kinds, how it picks the mode for direct colours, which modes of the owner's RAM save, and the settings of its pretend devices. No code copied or linked. The `openrgb` crates weren't opened.
+
+## Run the tests
+
+```
+cargo test --locked
+```
