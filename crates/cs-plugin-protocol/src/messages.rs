@@ -1,0 +1,211 @@
+//! The methods and their parameters.
+
+use std::fmt;
+
+use cs_ipc::rpc::{self, RpcError};
+use cs_model::{CapabilityKind, PluginId};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+
+macro_rules! methods {
+    ($(#[$doc:meta])* $list:ident { $($name:ident = $text:literal $kind:ident),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $list { $($name),+ }
+        impl $list {
+            pub const ALL: &[$list] = &[$($list::$name),+];
+            pub fn as_str(self) -> &'static str {
+                match self { $($list::$name => $text),+ }
+            }
+            /// True when the sender waits for a reply.
+            pub fn is_request(self) -> bool {
+                match self { $($list::$name => methods!(@$kind)),+ }
+            }
+            pub fn find(text: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|m| m.as_str() == text)
+            }
+        }
+        impl fmt::Display for $list {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) }
+        }
+    };
+    (@request) => { true };
+    (@notification) => { false };
+}
+
+methods! {
+    /// Host to plugin.
+    ToPlugin {
+        Initialize = "initialize" request,
+        Shutdown = "shutdown" request,
+        Ping = "ping" request,
+        Discover = "discover" request,
+        DeviceCommand = "device.command" request,
+        SettingsChanged = "settings.changed" notification,
+    }
+}
+
+methods! {
+    /// Plugin to host.
+    ToHost {
+        DeviceAdd = "device.add" request,
+        DeviceRemove = "device.remove" notification,
+        DeviceHealth = "device.health" notification,
+        StateUpdate = "state.update" notification,
+        EventEmit = "event.emit" notification,
+        SecretGet = "secret.get" request,
+        SecretSet = "secret.set" request,
+        Log = "log" notification,
+        Notify = "notify" request,
+    }
+}
+
+/// Reads a method's parameters. The message goes back to the plugin, so it may name the wrong field.
+pub fn params<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|e| RpcError::new(rpc::code::INVALID_PARAMS, e.to_string()))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Initialize {
+    pub protocol: u32,
+    pub plugin_id: PluginId,
+    pub data_dir: String,
+    #[serde(default)]
+    pub settings: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Initialized {
+    pub sdk: String,
+    pub capabilities: Vec<CapabilityKind>,
+}
+
+/// `id` is the plugin's own name for the device. The host puts the plugin's id in front.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAdd {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub capabilities: Vec<CapabilityKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCommand {
+    pub device: String,
+    pub capability: CapabilityKind,
+    pub action: String,
+    #[serde(default)]
+    pub args: Map<String, Value>,
+}
+
+/// Only the fields that changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateUpdate {
+    pub device: String,
+    pub capability: CapabilityKind,
+    pub state: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HealthState {
+    Online,
+    Slow,
+    Offline,
+    NeedsSetup,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceHealth {
+    pub device: String,
+    pub state: HealthState,
+    /// In plain words, for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cs_ipc::rpc::Message;
+
+    fn names() -> impl Iterator<Item = &'static str> {
+        ToPlugin::ALL.iter().map(|m| m.as_str()).chain(ToHost::ALL.iter().map(|m| m.as_str()))
+    }
+
+    // Git on Windows may check the file out with Windows line ends.
+    fn design() -> String {
+        include_str!("../../../docs/DESIGN-plugins.md").replace('\r', "")
+    }
+
+    /// Fan rule 1: "A test asserts that the method list contains no fan or safety call."
+    #[test]
+    fn no_method_touches_fans_scenes_or_safety() {
+        for name in names() {
+            for word in ["fan", "curve", "duty", "pump", "scene", "sensor", "safety", "limit", "rule", "usb"] {
+                assert!(!name.to_lowercase().contains(word), "{name} is about {word}");
+            }
+        }
+        assert_eq!(ToHost::find("fan.set"), None);
+    }
+
+    #[test]
+    fn the_method_list_is_the_one_in_the_design() {
+        let design = design();
+        let (_, protocol) = design.split_once("### 5.1 Host to plugin").unwrap();
+        let (protocol, _) = protocol.split_once("### 5.3").unwrap();
+        let mut documented = Vec::new();
+        for row in protocol.lines().filter_map(|l| l.strip_prefix("| `")) {
+            let (name, rest) = row.split_once("` | ").unwrap();
+            documented.push((name, rest.starts_with("request")));
+        }
+        let ours: Vec<_> = ToPlugin::ALL
+            .iter()
+            .map(|m| (m.as_str(), m.is_request()))
+            .chain(ToHost::ALL.iter().map(|m| (m.as_str(), m.is_request())))
+            .collect();
+        assert_eq!(documented, ours);
+    }
+
+    #[test]
+    fn reads_every_example_in_the_design() {
+        let design = design();
+        let (_, example) = design.split_once("### 5.3 Example").unwrap();
+        let (_, example) = example.split_once("```json\n").unwrap();
+        let (example, _) = example.split_once("```").unwrap();
+        let mut seen = 0;
+        for line in example.lines() {
+            let value = match Message::parse(line).unwrap() {
+                Message::Request { method, params: p, .. } | Message::Notification { method, params: p } => match method.as_str()
+                {
+                    "initialize" => serde_json::to_value(params::<Initialize>(p.clone()).unwrap()).map(|v| (v, p)),
+                    "device.add" => serde_json::to_value(params::<DeviceAdd>(p.clone()).unwrap()).map(|v| (v, p)),
+                    "device.command" => serde_json::to_value(params::<DeviceCommand>(p.clone()).unwrap()).map(|v| (v, p)),
+                    "state.update" => serde_json::to_value(params::<StateUpdate>(p.clone()).unwrap()).map(|v| (v, p)),
+                    other => panic!("no type for {other}"),
+                },
+                Message::Reply { .. } => continue,
+            };
+            let (ours, theirs) = value.unwrap();
+            assert_eq!(ours, theirs, "nothing may get lost on the way");
+            seen += 1;
+        }
+        assert_eq!(seen, 4);
+    }
+
+    #[test]
+    fn unknown_capabilities_are_refused_by_name() {
+        let add = serde_json::json!({ "id": "1", "name": "Hub", "capabilities": ["fan.channel"] });
+        let error = params::<DeviceAdd>(add).unwrap_err();
+        assert_eq!(error.code, rpc::code::INVALID_PARAMS);
+        assert!(error.message.contains("fan.channel"), "{error}");
+    }
+}

@@ -1,6 +1,6 @@
 # Control Spawn 2: the Rust plan
 
-Status: plan, 2026-12-30. Nothing here is built. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
+Status: plan, 2026-12-30. The first ground work is written: `cs-model`, `cs-ipc`, `cs-plugin-protocol` and the decisions of `cs-plugin-host`, with tests. None of it runs on a PC yet, and nothing in it touches fans. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
 
 **Fan safety comes first.** Fan control is verified on one board only, the ASUS ROG STRIX B850-F GAMING WIFI, and only in C#. In Rust it counts as unverified until the live tests pass on that PC.
 
@@ -79,7 +79,7 @@ Code signing: apply to SignPath Foundation first, then buy a certificate if that
 
 ## How the work is done
 
-All code, Windows builds and automatic tests run on GitHub's runners: `windows-2025` and Linux. The owner's PC is used only for live hardware tests, with the owner present for anything that drives fans. `CLAUDE.md` and `CONTRIBUTING.md` still name `ui/v2-pages` as the target branch. Stage 0 corrects them to `main`.
+All code, Windows builds and automatic tests run on GitHub's runners: `windows-2025` and Linux. The owner's PC is used only for live hardware tests, with the owner present for anything that drives fans.
 
 The cloud can't test:
 - PawnIO

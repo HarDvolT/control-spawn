@@ -14,18 +14,20 @@ C# .NET 10 solution `ControlSpawn.sln`:
 - `src/ControlSpawn.FanGuard`: `ControlSpawn.FanGuard.exe`, the fan watchdog the service starts as a child process (never a Windows service). A build copies it beside the service exe.
 - `src/ControlSpawn.App`: `ControlSpawn.exe`, WPF app, "Graphite HUD" dark theme (`Themes/ControlSpawn.xaml`, accent `#FF4D1A`, Segoe UI Variable), desktop widgets, tray.
 - `tests/*`: xUnit tests (about 508), plus `tests/ControlSpawn.App.Tests/Preview`, an offscreen renderer for app pages.
+- `crates/`, `contracts/`: the first parts of the Rust version. Nothing ships from here yet. Plan and rules: `docs/rust/README.md`.
 - `docs/`: design (`DESIGN-LANGUAGE.md`, `design-v2/`), hardware notes (`HARDWARE.md`), briefs and status reports.
 - `installer/`, `build/publish.ps1`: Inno Setup installer and self-contained publish.
 
 ## Working rules
 
 - Build and test in **Debug**: `dotnet build ControlSpawn.sln -c Debug` (0 warnings expected) and `dotnet test ControlSpawn.sln -c Debug`. The owner's live app runs from `bin\Release`, so Release files may be locked.
+- Rust: `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all` and `python scripts/check-rust-policy.py`.
 - Look at UI changes with the preview tool, then open the PNG it writes:
   `dotnet run --project tests/ControlSpawn.App.Tests/Preview -c Debug -- <outdir> --v2 --page=Lighting`
 - Run the service without hardware: `src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe --mock --console`; the app connects to it.
 - Live hardware runs only on the owner's PC through `scripts/try-live.ps1` (admin). Don't try to drive real fans or RGB elsewhere.
 - Match the surrounding code: dense C#, short comments that explain *why*, controls built in code with the theme's styles.
-- Work on a branch cut from `ui/v2-pages`. Commit with clear messages ending in `Co-Authored-By: Claude <noreply@anthropic.com>`, push the branch, and open a pull request into `ui/v2-pages`. Never push to `main` or `ui/v2-pages` directly.
+- Work on a branch cut from `main`. Commit with clear messages ending in `Co-Authored-By: Claude <noreply@anthropic.com>`, push the branch, and open a pull request into `main`. Never push to `main` directly.
 
 ## The owner's hardware
 

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "plugin.json",
+  "description": "What a Control Spawn plugin is, and what it may do.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "version", "publisher", "sdk", "platforms", "provides", "backend"],
+  "properties": {
+    "id": { "type": "string", "maxLength": 64, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": { "type": "string" },
+    "publisher": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "sdk": { "type": "string" },
+    "platforms": { "type": "array", "items": { "type": "string" }, "contains": { "const": "windows-x64" } },
+    "provides": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capabilities"],
+      "properties": {
+        "capabilities": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": ["light@1", "switch@1", "appliance@1", "network@1", "sensor@1", "pointer@1", "buttons@1", "battery@1", "zones@1", "headset@1", "onboard@1"]
+          }
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "network.lan": { "type": "boolean" },
+        "network.internet": { "type": "boolean" },
+        "notifications": { "type": "boolean" },
+        "secrets": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" } },
+        "hid": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["vendor", "product", "page", "protocol"],
+            "properties": {
+              "vendor": { "type": "string", "pattern": "^[0-9A-Fa-f]{4}$" },
+              "product": { "type": "string", "pattern": "^[0-9A-Fa-f]{4}$" },
+              "page": { "type": "string", "pattern": "^[Ff][Ff][0-9A-Fa-f]{2}$" },
+              "protocol": { "enum": ["hidpp20", "via", "pattern"] }
+            }
+          }
+        }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run"],
+      "properties": { "run": { "type": "string", "maxLength": 120, "pattern": "\\.[Ee][Xx][Ee]$" } }
+    }
+  }
+}
