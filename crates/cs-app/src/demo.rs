@@ -20,22 +20,79 @@ pub fn state(scene: &str) -> State {
         brightness,
         color: color.into(),
         follow: follow.into(),
+        kelvin: None,
     };
     State {
-        system: System { cpu_temp: Some(48.0), cpu_load: Some(22.0), gpu_temp: Some(52.0), net_down_mbps: Some(60.0) },
+        system: System {
+            cpu_temp: Some(48.0),
+            cpu_load: Some(22.0),
+            gpu_temp: Some(52.0),
+            gpu_load: Some(31.0),
+            net_down_mbps: Some(60.0),
+            net_up_mbps: Some(14.0),
+        },
         fans: vec![fan(2, "Radiator", rpm, false), fan(6, "Case fans", rpm / 2.0, false), fan(7, "Pump", 2801.0, true)],
         fan_mode: Some(mode.into()),
-        lighting: Lighting { effect: "Static".into(), color: color.into(), brightness },
+        lighting: lighting(scene, color, brightness),
         lamps: Some(vec![lamp("Room lamp", color, 70, "pc"), lamp("Desk lamp", "#FFD9A0", 60, "own")]),
         appliances: Some(vec![Appliance {
             name: "Air fryer".into(),
             connected: true,
             status: "Idle".into(),
-            remaining_minutes: None,
+            ..Appliance::default()
         }]),
-        router: Some(Router { connected: true }),
+        router: Some(Router {
+            connected: true,
+            network: Some("5G · n78".into()),
+            score: Some(46),
+            bars: Some(3),
+            ping_ms: Some(21.0),
+        }),
         scenes: Some(SCENES.iter().map(|name| Scene { name: (*name).into() }).collect()),
         automations: Some(Automations { scene: Some(scene.into()) }),
         health: Health { mock: true, fan_failsafe_active: false, handback: Some("Armed".into()) },
+    }
+}
+
+/// Lamps that match the PC take its new colour, as the service would tell them to.
+pub fn match_lamps(state: &mut State) {
+    let color = crate::lighting::colours(state)[0].code();
+    for lamp in state.lamps.iter_mut().flatten().filter(|l| l.matches_pc()) {
+        lamp.color = color.clone();
+    }
+}
+
+/// Lights like the owner's: the board's logo, a header with the pump and the radiator, one with the case fans, the
+/// memory and the card. In "Movie" the parts have looks of their own.
+fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
+    let zone = |first_led, led_count, header: bool| Zone {
+        first_led,
+        led_count,
+        min_leds: if header { 0 } else { led_count },
+        max_leds: if header { 120 } else { led_count },
+    };
+    let device = |id: &str, kind: &str, zones| LightDevice { id: id.into(), kind: kind.into(), zones: Some(zones) };
+    let own = [
+        ("board/zone/2", "#5B3DF5"),
+        ("board/leds/2+12", "#FF4FA3"),
+        ("board/leds/14+36", "#3D6BFF"),
+        ("board/zone/0", "#FF4FA3"),
+        ("ram", "#3FC8FF"),
+        ("gpu", "#FF8A3D"),
+    ];
+    let looks = own.map(|(part, color)| {
+        (part.to_owned(), Look { effect: "Static".into(), color: color.into(), brightness: 1.0, speed: 0.8 })
+    });
+    Lighting {
+        effect: "Static".into(),
+        color: color.into(),
+        brightness,
+        speed: 0.8,
+        devices: vec![
+            device("board", "Motherboard", vec![zone(0, 2, false), zone(2, 48, true), zone(50, 36, true)]),
+            device("ram", "RAM", vec![zone(0, 10, false)]),
+            device("gpu", "GPU", vec![zone(0, 4, false)]),
+        ],
+        part_looks: (scene == "Movie").then(|| looks.into_iter().collect()),
     }
 }

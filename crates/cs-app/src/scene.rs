@@ -4,6 +4,8 @@
 
 use std::io;
 
+use image::{GrayImage, RgbImage};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -16,6 +18,35 @@ impl Rgb {
         let hex = text.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
         let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
         Some(Self(r, g, b))
+    }
+
+    /// A clear colour from the wheel, 0 to 1.
+    pub fn from_hue(hue: f64) -> Self {
+        let wheel = |shift: f64| {
+            let k = (shift + hue.rem_euclid(1.0) * 6.0) % 6.0;
+            (255.0 * (1.0 - 0.9 * k.min(4.0 - k).clamp(0.0, 1.0))).round() as u8
+        };
+        Self(wheel(5.0), wheel(3.0), wheel(1.0))
+    }
+
+    /// Its place on the wheel. Greys have none and get 0.
+    pub fn hue(self) -> f64 {
+        let [r, g, b] = self.channels().map(f64::from);
+        let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+        if most == least {
+            return 0.0;
+        }
+        let sixth = match most {
+            m if m == r => (g - b) / (most - least),
+            m if m == g => (b - r) / (most - least) + 2.0,
+            _ => (r - g) / (most - least) + 4.0,
+        };
+        (sixth / 6.0).rem_euclid(1.0)
+    }
+
+    /// `#RRGGBB`, as the service writes it.
+    pub fn code(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.0, self.1, self.2)
     }
 
     pub fn dimmed(self, brightness: f64) -> Self {
@@ -34,11 +65,60 @@ impl Rgb {
     }
 }
 
+/// The lights of the picture, in the order of its layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Light {
+    CaseFans,
+    Radiator,
+    Pump,
+    Memory,
+    Card,
+    Board,
+}
+
+pub const LIGHTS: usize = 6;
+/// One colour for each [`Light`].
+pub type Colours = [Rgb; LIGHTS];
+
+/// The pictures have 1440 by 1040 points and three pixels for every two of them.
+pub const SIZE: [i32; 2] = [1440, 1040];
+pub const SCALE: (i32, i32) = (3, 2);
+
 pub struct Scene {
     pub width: u32,
     pub height: u32,
     base: Vec<u8>,
-    layers: [Vec<u8>; 3],
+    layers: Vec<Layer>,
+}
+
+/// Where one light falls. It covers only a part of the picture.
+pub struct Layer {
+    /// Its place in the list of colours.
+    light: usize,
+    x: i32,
+    y: i32,
+    width: usize,
+    grey: Vec<u8>,
+}
+
+impl Layer {
+    pub fn new(light: usize, x: i32, y: i32, picture: &GrayImage) -> Self {
+        Self { light, x, y, width: picture.width() as usize, grey: picture.as_raw().clone() }
+    }
+
+    /// Its values in one row of a picture `wide` pixels wide, and where they start.
+    fn row(&self, y: usize, wide: usize) -> Option<(usize, &[u8])> {
+        let y = usize::try_from(y as i32 - self.y).ok()?;
+        let row = self.grey.get(y * self.width..(y + 1) * self.width)?;
+        let (skip, start) = (usize::try_from(-self.x).unwrap_or(0), usize::try_from(self.x).unwrap_or(0));
+        let row = row.get(skip..)?;
+        Some((start, &row[..row.len().min(wide.checked_sub(start)?)]))
+    }
+}
+
+/// Opens a picture that is part of the program.
+pub fn open(bytes: &[u8]) -> io::Result<image::DynamicImage> {
+    image::load_from_memory(bytes).map_err(io::Error::other)
 }
 
 /// RGBA, ready for the window.
@@ -52,51 +132,75 @@ pub struct Picture {
 const DITHER: [[u32; 4]; 4] = [[8, 136, 40, 168], [200, 72, 232, 104], [56, 184, 24, 152], [248, 120, 216, 88]];
 
 impl Scene {
+    /// The PC alone, for Home and Lighting. Its lights are [`Light`]s.
     pub fn night() -> io::Result<Self> {
-        let open = |bytes: &[u8]| image::load_from_memory(bytes).map_err(io::Error::other);
         let base = open(include_bytes!("../assets/night-base.jpg"))?.into_rgb8();
-        let (width, height) = base.dimensions();
-        let layer = |bytes: &[u8]| {
-            let layer = open(bytes)?.into_luma8();
-            if layer.dimensions() == (width, height) {
-                Ok(layer.into_raw())
+        let pictures: [&[u8]; LIGHTS] = [
+            include_bytes!("../assets/night-case.jpg"),
+            include_bytes!("../assets/night-rad.jpg"),
+            include_bytes!("../assets/night-pump.jpg"),
+            include_bytes!("../assets/night-ram.jpg"),
+            include_bytes!("../assets/night-gpu.jpg"),
+            include_bytes!("../assets/night-board.jpg"),
+        ];
+        let layer = |(light, bytes)| {
+            let picture = open(bytes)?.into_luma8();
+            if picture.dimensions() == base.dimensions() {
+                Ok(Layer::new(light, 0, 0, &picture))
             } else {
                 Err(io::Error::other("a layer has another size"))
             }
         };
-        let layers = [
-            layer(include_bytes!("../assets/night-front.jpg"))?,
-            layer(include_bytes!("../assets/night-top.jpg"))?,
-            layer(include_bytes!("../assets/night-board.jpg"))?,
-        ];
-        Ok(Self { width, height, base: base.into_raw(), layers })
+        let layers = pictures.into_iter().enumerate().map(layer).collect::<io::Result<_>>()?;
+        Ok(Self::new(base, layers))
     }
 
-    /// The colours of the front fans, the top fans and the parts on the board.
-    pub fn draw(&self, colours: [Rgb; 3]) -> Picture {
+    pub fn new(base: RgbImage, layers: Vec<Layer>) -> Self {
+        Self { width: base.width(), height: base.height(), base: base.into_raw(), layers }
+    }
+
+    /// A light without a colour stays off.
+    pub fn draw(&self, colours: &[Rgb]) -> Picture {
         // How much darkness each light leaves, for every brightness of the layer: 256 is all of it.
-        let left = colours.map(|c| {
-            c.channels().map(|c| std::array::from_fn::<u32, 256, _>(|l| 256 - (l as u32 * u32::from(c) * 256 + 32_512) / 65_025))
-        });
+        let lit: Vec<(&Layer, [[u32; 3]; 256])> = self
+            .layers
+            .iter()
+            .filter_map(|layer| Some((layer, *colours.get(layer.light).filter(|c| **c != Rgb::DARK)?)))
+            .map(|(layer, colour)| {
+                let left = |l: u32, c: u8| 256 - (l * u32::from(c) * 256 + 32_512) / 65_025;
+                (layer, std::array::from_fn(|l| colour.channels().map(|c| left(l as u32, c))))
+            })
+            .collect();
         let width = self.width as usize;
         let mut pixels = vec![255_u8; width * self.height as usize * 4];
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        let rows = (self.height as usize).div_ceil(threads);
+        let rows = (self.height as usize).div_ceil(threads).max(1);
         std::thread::scope(|scope| {
             for (part, out) in pixels.chunks_mut(rows * width * 4).enumerate() {
-                let left = &left;
+                let lit = &lit;
                 scope.spawn(move || {
-                    for (i, out) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                        let i = part * rows * width + i;
-                        let lights = [self.layers[0][i], self.layers[1][i], self.layers[2][i]].map(usize::from);
-                        let step = DITHER[(i / width) % 4][(i % width) % 4];
-                        for channel in 0..3 {
-                            // 16 more bits, so three roundings don't add up.
-                            let mut dark = (255 - u32::from(self.base[i * 3 + channel])) << 8;
-                            for light in 0..3 {
-                                dark = (dark * left[light][channel][lights[light]]) >> 8;
+                    let mut dark = vec![[0_u32; 3]; width];
+                    for (row, out) in out.chunks_mut(width * 4).enumerate() {
+                        let y = part * rows + row;
+                        let base = &self.base[y * width * 3..(y + 1) * width * 3];
+                        for (dark, base) in dark.iter_mut().zip(base.as_chunks::<3>().0) {
+                            // 8 more bits, so the roundings don't add up.
+                            *dark = base.map(|b| (255 - u32::from(b)) << 8);
+                        }
+                        for (layer, left) in lit {
+                            let Some((start, grey)) = layer.row(y, width) else { continue };
+                            for (dark, grey) in dark[start..].iter_mut().zip(grey) {
+                                let left = &left[usize::from(*grey)];
+                                for (dark, left) in dark.iter_mut().zip(left) {
+                                    *dark = (*dark * left) >> 8;
+                                }
                             }
-                            out[channel] = (((255 << 8) + step).saturating_sub(dark) >> 8).min(255) as u8;
+                        }
+                        for (x, (out, dark)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&dark).enumerate() {
+                            let step = DITHER[y % 4][x % 4];
+                            for (out, dark) in out.iter_mut().zip(dark) {
+                                *out = (((255 << 8) + step).saturating_sub(*dark) >> 8).min(255) as u8;
+                            }
                         }
                     }
                 });
@@ -169,15 +273,18 @@ fn blur(from: &[f32], width: usize, height: usize, sideways: bool) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    /// Four pixels. The second light starts one to the left of the picture.
     fn small() -> Scene {
-        let layers = [vec![0, 255, 128, 0], vec![0, 0, 128, 0], vec![0; 4]];
-        Scene { width: 4, height: 1, base: vec![0, 0, 0, 0, 0, 0, 100, 100, 100, 255, 255, 255], layers }
+        let layer = |light, x, grey: &[u8]| Layer { light, x, y: 0, width: grey.len(), grey: grey.to_vec() };
+        let base = vec![0, 0, 0, 0, 0, 0, 100, 100, 100, 255, 255, 255];
+        let layers = vec![layer(0, 0, &[0, 255, 128, 0, 9]), layer(1, -1, &[255, 0, 0, 128]), layer(2, 5, &[255])];
+        Scene { width: 4, height: 1, base, layers }
     }
 
     #[test]
     fn mixes_as_the_mockups_do() {
         let (a, b) = (Rgb(255, 90, 31), Rgb(255, 138, 43));
-        let picture = small().draw([a, b, Rgb::DARK]);
+        let picture = small().draw(&[a, b, a]);
         let screen = |base: f64, lights: &[(f64, u8)]| {
             255.0 * (1.0 - lights.iter().fold(1.0 - base / 255.0, |d, (l, c)| d * (1.0 - l / 255.0 * f64::from(*c) / 255.0)))
         };
@@ -198,7 +305,7 @@ mod tests {
     #[test]
     fn lights_off_leaves_the_photo() {
         let scene = Scene::night().unwrap();
-        let dark = scene.draw([Rgb::DARK; 3]);
+        let dark = scene.draw(&[]);
         let worst = dark
             .pixels
             .as_chunks::<4>()
@@ -209,6 +316,16 @@ mod tests {
         assert!(worst.max().flatten() <= Some(1));
         let glass = dark.frosted();
         assert_eq!(glass.pixels.len() as u32, glass.width * glass.height * 4);
+    }
+
+    #[test]
+    fn the_wheel_goes_round() {
+        assert_eq!([0.0, 1.0 / 3.0, 2.0 / 3.0].map(Rgb::from_hue), [Rgb(255, 25, 25), Rgb(25, 255, 25), Rgb(25, 25, 255)]);
+        for step in 0..50 {
+            let hue = f64::from(step) / 50.0;
+            assert!((Rgb::from_hue(hue).hue() - hue).abs() < 0.01, "{hue}");
+        }
+        assert_eq!((Rgb(9, 9, 9).hue(), Rgb(255, 90, 31).code().as_str()), (0.0, "#FF5A1F"));
     }
 
     #[test]

@@ -1,7 +1,10 @@
 import "../assets/Geist.ttf";
 import { AboutSlint, Palette } from "std-widgets.slint";
-import { Look } from "tokens.slint";
+import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
+import { LightingPage, EffectRow, LookRow } from "lighting.slint";
+
+export { Stage, EffectRow, LookRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool }
 export enum Link { connecting, live, pretend, gone }
@@ -18,7 +21,6 @@ export component MainWindow inherits Window {
     default-font-size: 15px;
 
     in property <image> scene;
-    in property <image> frosted;
     in property <Link> link: connecting;
     in property <string> cpu: "–";
     in property <string> cpu-words;
@@ -42,25 +44,39 @@ export component MainWindow inherits Window {
     callback look-again();
 
     // The whole app is dark, also on a PC set to light.
-    init => { Palette.color-scheme = ColorScheme.dark; }
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+        Stage.window-width = root.width;
+        Stage.window-height = root.height;
+        Stage.closer = root.closer;
+    }
+    in property <[EffectRow]> effects;
+    in property <LookRow> look;
+    in-out property <int> part: -1;
+    callback pick-part(int);
+    callback change-effect(int);
+    callback change-colour(color);
+    callback change-hue(float);
+    callback change-brightness(float);
+    callback change-speed(float);
+    callback follow-whole();
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
     private property <string> about-words: "A first look at the new Control Spawn, written in Rust. It only shows things and changes nothing. The letters are Geist, under the SIL Open Font License.";
-    // The picture fills the window, whatever its shape.
-    private property <float> scale: max(root.width / 1440px, root.height / 1040px);
-    private property <length> scene-width: 1440px * root.scale;
-    private property <length> scene-height: 1040px * root.scale;
-    private property <length> scene-x: (root.width - root.scene-width) / 2;
-    // In a wide window the top of the PC (104 in the picture) stays below the tabs, and the floor falls off.
-    private property <length> scene-y: min(0px, max((root.height - root.scene-height) / 2, 80px - 104px * root.scale));
+    private property <bool> beside: root.page == 3 && root.known;
+    changed width => { Stage.window-width = root.width; }
+    changed height => { Stage.window-height = root.height; }
+    private property <float> closer: root.beside ? 1 : 0;
+    animate closer { duration: 500ms; easing: ease-in-out; }
+    changed closer => { Stage.closer = root.closer; }
     private property <bool> low: root.height < 860px;
     private property <bool> narrow: root.width < 1240px;
     private property <bool> known: root.link == Link.live || root.link == Link.pretend;
 
     Image {
-        x: root.scene-x;
-        y: root.scene-y;
-        width: root.scene-width;
-        height: root.scene-height;
+        x: Stage.x;
+        y: Stage.y;
+        width: Stage.width;
+        height: Stage.height;
         source: root.scene;
         image-fit: fill;
         accessible-role: image;
@@ -135,25 +151,38 @@ export component MainWindow inherits Window {
         }
     }
 
+    if root.beside: LightingPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        effects: root.effects;
+        look: root.look;
+        part: root.part;
+        pick(i) => { root.pick-part(i); }
+        effect(i) => { root.change-effect(i); }
+        colour(c) => { root.change-colour(c); }
+        hue(h) => { root.change-hue(h); }
+        brightness(v) => { root.change-brightness(v); }
+        speed(v) => { root.change-speed(v); }
+        follow() => { root.follow-whole(); }
+    }
+
     if root.page == 0 && root.known: Rectangle {
         if !root.low && !root.narrow: Rectangle {
             Callout {
                 width: 100%; height: 100%;
                 name: "Radiator"; value: root.radiator;
-                scale: root.scale; left: root.scene-x; top: root.scene-y;
-                line-y: 200; bend-x: 470; dot-x: 528; dot-y: 240;
+                line-y: 232; bend-x: 476; dot-x: 534; dot-y: 282;
             }
             Callout {
                 width: 100%; height: 100%;
                 name: "Case fans"; value: root.case-fans;
-                scale: root.scale; left: root.scene-x; top: root.scene-y;
-                line-y: 320; bend-x: 440; dot-x: 472; dot-y: 340;
+                line-y: 352; bend-x: 432; dot-x: 464; dot-y: 382;
             }
             Callout {
                 width: 100%; height: 100%;
                 name: "Pump"; value: root.pump;
-                scale: root.scale; left: root.scene-x; top: root.scene-y;
-                line-y: 452; bend-x: 590; dot-x: 640; dot-y: 402;
+                line-y: 498; bend-x: 566; dot-x: 606; dot-y: 452;
             }
         }
 
@@ -202,11 +231,6 @@ export component MainWindow inherits Window {
             y: root.low ? 84px : 112px;
             width: root.narrow ? 244px : 300px;
             height: rows.preferred-height;
-            frosted: root.frosted;
-            scene-x: root.scene-x - self.x;
-            scene-y: root.scene-y - self.y;
-            scene-width: root.scene-width;
-            scene-height: root.scene-height;
             rows := VerticalLayout {
                 padding: root.narrow ? 18px : 24px;
                 spacing: root.low ? 14px : 22px;
@@ -260,11 +284,6 @@ export component MainWindow inherits Window {
             y: root.height - self.height - 28px;
             width: root.width - 64px;
             height: 96px;
-            frosted: root.frosted;
-            scene-x: root.scene-x - self.x;
-            scene-y: root.scene-y - self.y;
-            scene-width: root.scene-width;
-            scene-height: root.scene-height;
             HorizontalLayout {
                 padding: 16px;
                 spacing: root.narrow ? 14px : 24px;
@@ -316,16 +335,11 @@ export component MainWindow inherits Window {
     }
 
     // What isn't there yet, and what to do when there is nothing to show
-    if root.page != 0 || !root.known: Glass {
+    if (root.page != 0 && !root.beside) || !root.known: Glass {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 480px;
         height: words.preferred-height;
-        frosted: root.frosted;
-        scene-x: root.scene-x - self.x;
-        scene-y: root.scene-y - self.y;
-        scene-width: root.scene-width;
-        scene-height: root.scene-height;
         words := VerticalLayout {
             padding: 32px;
             spacing: 12px;

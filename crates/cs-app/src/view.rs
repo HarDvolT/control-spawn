@@ -1,7 +1,7 @@
 //! What the Home page says, worked out from the state. No window in here, so every sentence can be tested.
 
 use crate::scene::Rgb;
-use crate::state::{Fan, Lighting, State};
+use crate::state::{Fan, State};
 
 pub const NO_READING: &str = "No reading";
 
@@ -20,7 +20,6 @@ pub struct Home {
     pub scene: Option<usize>,
     pub fan_mode: String,
     pub safety: Safety,
-    pub colours: [Rgb; 3],
     pub pretend: bool,
 }
 
@@ -82,7 +81,6 @@ pub fn home(state: &State) -> Home {
         scenes: shown.into_iter().map(str::to_owned).collect(),
         fan_mode: state.fan_mode.clone().unwrap_or_else(|| NO_READING.into()),
         safety: safety(state),
-        colours: colours(&state.lighting),
         pretend: state.health.mock,
     }
 }
@@ -197,22 +195,6 @@ fn safety(state: &State) -> Safety {
         Some("NotRunning") => say("Fan guard starting", "BIOS has the fans", Mood::Bad),
         _ => say("Fan safety", "This version doesn't say", Mood::Unknown),
     }
-}
-
-/// Front fans, top fans, and the parts on the board. Effects with several colours get three that suit them; the
-/// picture stands still for now.
-fn colours(lighting: &Lighting) -> [Rgb; 3] {
-    let own = Rgb::parse(&lighting.color).unwrap_or(Rgb::WARM);
-    let three = match lighting.effect.as_str() {
-        "Off" => [Rgb::DARK; 3],
-        "RainbowWave" | "ColorCycle" => [Rgb(255, 60, 60), Rgb(60, 220, 120), Rgb(70, 110, 255)],
-        "Aurora" => [Rgb(40, 220, 150), Rgb(60, 130, 255), Rgb(150, 80, 255)],
-        "Fire" | "Candle" => [Rgb(255, 90, 20), Rgb(255, 140, 40), Rgb(255, 60, 16)],
-        "OceanRipple" => [Rgb(20, 130, 255), Rgb(30, 210, 230), Rgb(40, 90, 230)],
-        "Plasma" => [Rgb(255, 60, 170), Rgb(120, 70, 255), Rgb(60, 130, 255)],
-        _ => [own; 3],
-    };
-    three.map(|c| c.dimmed(lighting.brightness))
 }
 
 #[cfg(test)]

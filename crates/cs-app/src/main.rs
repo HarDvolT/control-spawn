@@ -1,14 +1,17 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, and `--check` says in words if today's service answers.
+//! saves what the window shows and stops, `--scene`, `--page` and `--size` choose what that is, and `--check` says in
+//! words if today's service answers.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use cs_app::demo;
-use cs_app::scene::{Picture, Rgb, Scene};
+use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
+use cs_app::scene::{Colours, LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
+use cs_app::state::{Lighting, State};
 use cs_app::view::{self, Home, Icon, Mood};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 
@@ -17,10 +20,12 @@ mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{Link, MainWindow, RoomRow};
+use ui::{EffectRow, Link, LookRow, MainWindow, RoomRow, Stage};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
+/// The service takes speeds from 0 to 2.
+const FASTEST: f64 = 2.0;
 
 type Failed = Box<dyn std::error::Error>;
 
@@ -31,7 +36,13 @@ fn main() -> ExitCode {
     let done = if has("--check") {
         check()
     } else {
-        open(has("--pretend"), after("--picture"), after("--size"), after("--page").and_then(|p| p.parse().ok()).unwrap_or(0))
+        open(
+            has("--pretend"),
+            after("--picture"),
+            after("--size"),
+            after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
+            after("--scene"),
+        )
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -60,40 +71,35 @@ fn check() -> Result<(), Failed> {
     Ok(())
 }
 
-fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32) -> Result<(), Failed> {
+fn open(pretend: bool, picture: Option<String>, size: Option<String>, page: i32, scene: Option<String>) -> Result<(), Failed> {
     let window = MainWindow::new()?;
     window.set_page(page);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
-    let lights = lights(window.as_weak())?;
-    let show = {
-        let lights = lights.clone();
-        move |window: &MainWindow, home: Home| {
-            // The lights' thread ends with the window.
-            let _ = lights.send(home.colours);
-            put(window, home);
+    let shown = Arc::new(Shown { state: Mutex::default(), lights: lights(window.as_weak())? });
+    let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
+    window.set_effects(ModelRc::new(VecModel::from(effects)));
+    on_window(&window, MainWindow::on_choose_scene, &shown, |window, shown, chosen: i32| {
+        if window.get_link() != Link::Pretend {
+            return only_looks(window, "scenes");
         }
-    };
-
-    window.on_choose_scene({
-        let window = window.as_weak();
-        move |_| {
-            if let Some(window) = window.upgrade() {
-                window.set_hint("This preview only looks. Change scenes in today's app.".into());
-            }
+        if let Some(scene) = usize::try_from(chosen).ok().and_then(|i| demo::SCENES.get(i)) {
+            shown.show(window, demo::state(scene));
         }
     });
+    listen_to_lighting(&window, &shown);
     if pretend {
-        start_pretending(&window, show.clone());
+        let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
+        shown.show(&window, demo::state(chosen.unwrap_or(demo::SCENES[0])));
     } else {
-        follow(window.as_weak(), show.clone())?;
+        follow(window.as_weak(), shown.clone())?;
     }
     window.on_pretend({
-        let (window, show) = (window.as_weak(), show.clone());
+        let (window, shown) = (window.as_weak(), shown.clone());
         move || {
             if let Some(window) = window.upgrade() {
-                start_pretending(&window, show.clone());
+                shown.show(&window, demo::state(demo::SCENES[0]));
             }
         }
     });
@@ -139,19 +145,142 @@ fn photograph(window: &MainWindow, file: &str) -> Result<(), Failed> {
     Ok(())
 }
 
+/// What the window shows now.
+struct Shown {
+    state: Mutex<State>,
+    lights: mpsc::Sender<Colours>,
+}
+
+impl Shown {
+    fn show(&self, window: &MainWindow, state: State) {
+        put(window, view::home(&state));
+        put_look(window, &state.lighting);
+        // The lights' thread ends with the window.
+        let _ = self.lights.send(lighting::colours(&state));
+        *self.state() = state;
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // Whoever panicked left a whole state behind: it is only ever replaced or changed in one step.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn only_looks(window: &MainWindow, what: &str) {
+    window.set_hint(format!("This preview only looks. Change {what} in today's app.").into());
+}
+
+/// Connects a callback that needs the window and what it shows.
+fn on_window<A>(
+    window: &MainWindow,
+    connect: impl Fn(&MainWindow, Box<dyn Fn(A)>),
+    shown: &Arc<Shown>,
+    act: impl Fn(&MainWindow, &Shown, A) + 'static,
+) {
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    connect(
+        window,
+        Box::new(move |argument| {
+            if let Some(window) = weak.upgrade() {
+                act(&window, &shown, argument);
+            }
+        }),
+    );
+}
+
+/// The Lighting page. Today's service takes changes from today's app only, so just the pretend PC changes.
+fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
+    fn edit(window: &MainWindow, shown: &Shown, act: impl FnOnce(&mut Lighting, Option<Light>)) {
+        if window.get_link() != Link::Pretend {
+            return only_looks(window, "the lights");
+        }
+        let mut state = shown.state().clone();
+        act(&mut state.lighting, part(window));
+        demo::match_lamps(&mut state);
+        shown.show(window, state);
+    }
+    fn change(window: &MainWindow, shown: &Shown, change: Change) {
+        edit(window, shown, |lighting, part| lighting::change(lighting, part, &change));
+    }
+    on_window(window, MainWindow::on_pick_part, shown, |window, shown, part: i32| {
+        window.set_part(part);
+        put_look(window, &shown.state().lighting);
+    });
+    on_window(window, MainWindow::on_change_effect, shown, |window, shown, chosen: i32| {
+        let effect = usize::try_from(chosen).ok().and_then(|i| EFFECTS.get(i)).map(|e| e.id.to_owned());
+        change(window, shown, Change { effect, ..Change::default() });
+    });
+    on_window(window, MainWindow::on_change_colour, shown, |window, shown, c: slint::Color| {
+        let color = Some(Rgb(c.red(), c.green(), c.blue()).code());
+        change(window, shown, Change { color, ..Change::default() });
+    });
+    on_window(window, MainWindow::on_change_hue, shown, |window, shown, hue: f32| {
+        let color = Some(from_wheel(hue).code());
+        change(window, shown, Change { color, ..Change::default() });
+    });
+    on_window(window, MainWindow::on_change_brightness, shown, |window, shown, value: f32| {
+        change(window, shown, Change { brightness: Some(f64::from(value)), ..Change::default() });
+    });
+    on_window(window, MainWindow::on_change_speed, shown, |window, shown, value: f32| {
+        change(window, shown, Change { speed: Some(f64::from(value) * FASTEST), ..Change::default() });
+    });
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_follow_whole(move || {
+        if let Some(window) = weak.upgrade() {
+            edit(&window, &shown, |lighting, part| {
+                if let Some(part) = part {
+                    lighting::follow(lighting, part);
+                }
+            });
+        }
+    });
+}
+
+/// The end of the wheel is its start, and the knob should stay where it is.
+fn from_wheel(hue: f32) -> Rgb {
+    Rgb::from_hue(f64::from(hue).min(0.995))
+}
+
+/// The picked part, or none for the whole PC.
+fn part(window: &MainWindow) -> Option<Light> {
+    usize::try_from(window.get_part()).ok().and_then(|i| PARTS.get(i)).copied()
+}
+
+fn put_look(window: &MainWindow, lighting: &Lighting) {
+    let own = part(window).and_then(|part| lighting::own(lighting, part));
+    let look = own.cloned().unwrap_or_else(|| lighting::whole(lighting));
+    let effect = lighting::effect(&look.effect);
+    let picked = Rgb::parse(&look.color).unwrap_or(Rgb::WARM);
+    window.set_look(LookRow {
+        effect: effect.map_or(-1, |i| i as i32),
+        colour: colour(picked),
+        code: picked.code().into(),
+        hue: picked.hue() as f32,
+        picks_colour: effect.is_none_or(|i| EFFECTS[i].picks_colour),
+        brightness: look.brightness as f32,
+        speed: (look.speed / FASTEST) as f32,
+        own: own.is_some(),
+    });
+}
+
+fn effect_row(effect: &Effect) -> EffectRow {
+    let [c0, c1, c2, c3, c4] = effect.colours.map(colour);
+    EffectRow { name: effect.name.into(), c0, c1, c2, c3, c4 }
+}
+
 /// Listens to the service on a thread of its own. Once somebody chose the pretend numbers, real news is left out.
-fn follow(window: Weak<MainWindow>, show: impl Fn(&MainWindow, Home) + Clone + Send + 'static) -> Result<(), Failed> {
+fn follow(window: Weak<MainWindow>, shown: Arc<Shown>) -> Result<(), Failed> {
     std::thread::Builder::new().name("service".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         runtime.block_on(service::follow(move |news| {
-            let show = show.clone();
+            let shown = shown.clone();
             window
                 .upgrade_in_event_loop(move |window| {
                     if window.get_link() == Link::Pretend {
                         return;
                     }
                     match news {
-                        News::State(state) => show(&window, view::home(&state)),
+                        News::State(state) => shown.show(&window, *state),
                         News::Gone => window.set_link(Link::Gone),
                     }
                 })
@@ -159,20 +288,6 @@ fn follow(window: Weak<MainWindow>, show: impl Fn(&MainWindow, Home) + Clone + S
         }));
     })?;
     Ok(())
-}
-
-fn start_pretending(window: &MainWindow, show: impl Fn(&MainWindow, Home) + 'static) {
-    show(window, view::home(&demo::state(demo::SCENES[0])));
-    window.on_choose_scene({
-        let window = window.as_weak();
-        move |chosen| {
-            if let (Some(window), Some(scene)) =
-                (window.upgrade(), usize::try_from(chosen).ok().and_then(|i| demo::SCENES.get(i)))
-            {
-                show(&window, view::home(&demo::state(scene)));
-            }
-        }
-    });
 }
 
 fn put(window: &MainWindow, home: Home) {
@@ -221,16 +336,16 @@ fn colour(c: Rgb) -> slint::Color {
 
 /// Colours the picture on a thread of its own, so the window never waits for it. Nothing is drawn while the colours
 /// stay the same.
-fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<[Rgb; 3]>, Failed> {
-    let (wanted, wishes) = mpsc::channel::<[Rgb; 3]>();
+fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<Colours>, Failed> {
+    let (wanted, wishes) = mpsc::channel::<Colours>();
     std::thread::Builder::new().name("lights".into()).spawn(move || {
         let scene = match Scene::night() {
             Ok(scene) => scene,
             // The pictures are inside the program, and a test opens them.
             Err(error) => return eprintln!("the picture can't be read: {error}"),
         };
-        let (mut now, mut first) = ([Rgb::DARK; 3], true);
-        if !hang(&window, scene.draw(now), false) {
+        let (mut now, mut first) = ([Rgb::DARK; LIGHTS], true);
+        if !hang(&window, scene.draw(&now), false) {
             return;
         }
         while let Ok(mut goal) = wishes.recv() {
@@ -246,7 +361,7 @@ fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<[Rgb; 3]>, Failed> {
                 // Slow at both ends.
                 let eased = part.min(1.0).powi(2) * (3.0 - 2.0 * part.min(1.0));
                 now = std::array::from_fn(|i| from[i].towards(goal[i], eased));
-                if !hang(&window, scene.draw(now), now == goal) {
+                if !hang(&window, scene.draw(&now), now == goal) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(8));
@@ -262,7 +377,8 @@ fn hang(window: &Weak<MainWindow>, picture: Picture, settled: bool) -> bool {
     window
         .upgrade_in_event_loop(move |window| {
             window.set_scene(to_image(&picture));
-            window.set_frosted(to_image(&frosted));
+            let stage = window.global::<Stage>();
+            stage.set_frosted(to_image(&frosted));
             window.set_settled(settled);
         })
         .is_ok()

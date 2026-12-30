@@ -1,0 +1,251 @@
+//! The PC's lights: which part shows what, and what a change does. The effects themselves run in the service. The
+//! picture stands still for now and shows an effect with several colours by spreading them over the parts.
+
+use crate::scene::{Colours, LIGHTS, Light, Rgb};
+use crate::state::{LightDevice, Lighting, Look, State};
+
+pub const PARTS: [Light; LIGHTS] = [Light::CaseFans, Light::Radiator, Light::Pump, Light::Memory, Light::Card, Light::Board];
+
+pub struct Effect {
+    /// Its name in the service.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// It shows the colour the user picked. The others bring their own.
+    pub picks_colour: bool,
+    pub colours: [Rgb; 5],
+}
+
+const OWN: [Rgb; 5] = [Rgb::WARM; 5];
+const NORTHERN: [Rgb; 5] = [Rgb(14, 110, 96), Rgb(41, 252, 168), Rgb(40, 170, 204), Rgb(166, 101, 246), Rgb(41, 252, 168)];
+const SPECTRUM: [Rgb; 5] = [Rgb(255, 49, 90), Rgb(255, 186, 50), Rgb(83, 224, 142), Rgb(88, 138, 255), Rgb(189, 100, 245)];
+const FLAMES: [Rgb; 5] = [Rgb(202, 41, 7), Rgb(255, 100, 14), Rgb(255, 154, 19), Rgb(255, 200, 90), Rgb(255, 80, 10)];
+const SEA: [Rgb; 5] = [Rgb(9, 80, 160), Rgb(9, 109, 173), Rgb(48, 221, 208), Rgb(130, 238, 230), Rgb(9, 109, 173)];
+const CANDLE: [Rgb; 5] = [Rgb(200, 90, 20), Rgb(255, 150, 60), Rgb(255, 185, 77), Rgb(255, 226, 163), Rgb(255, 150, 60)];
+const HEAT: [Rgb; 5] = [Rgb(54, 160, 255), Rgb(54, 207, 255), Rgb(46, 220, 134), Rgb(255, 160, 43), Rgb(255, 45, 45)];
+const NONE: [Rgb; 5] = [Rgb::DARK; 5];
+
+/// The first six stand on the page, the rest are under "More effects".
+pub const EFFECTS: [Effect; 19] = {
+    const fn effect(id: &'static str, name: &'static str, picks_colour: bool, colours: [Rgb; 5]) -> Effect {
+        Effect { id, name, picks_colour, colours }
+    }
+    [
+        effect("Static", "Solid", true, OWN),
+        effect("Breathing", "Breathing", true, OWN),
+        effect("Aurora", "Aurora", false, NORTHERN),
+        effect("RainbowWave", "Rainbow", false, SPECTRUM),
+        effect("Comet", "Comet", false, NORTHERN),
+        effect("Smart", "Temperature", false, HEAT),
+        effect("ColorCycle", "Colour cycle", false, SPECTRUM),
+        effect("Plasma", "Plasma", false, SPECTRUM),
+        effect("Scanner", "Scanner", false, NORTHERN),
+        effect("Fire", "Fire", false, FLAMES),
+        effect("OceanRipple", "Ocean", false, SEA),
+        effect("Rain", "Rain", false, NORTHERN),
+        effect("Candle", "Candle", false, CANDLE),
+        effect("StarryNight", "Starry night", true, OWN),
+        effect("Heartbeat", "Heartbeat", true, OWN),
+        effect("LoadMeters", "Load meters", false, HEAT),
+        effect("Music", "Music", false, SPECTRUM),
+        effect("Adaptive", "Screen", false, SPECTRUM),
+        effect("Off", "Off", false, NONE),
+    ]
+};
+
+pub fn effect(id: &str) -> Option<usize> {
+    EFFECTS.iter().position(|e| e.id == id)
+}
+
+/// The look of the whole PC, which every part without its own follows.
+pub fn whole(lighting: &Lighting) -> Look {
+    Look {
+        effect: lighting.effect.clone(),
+        color: lighting.color.clone(),
+        brightness: lighting.brightness,
+        speed: lighting.speed,
+    }
+}
+
+/// The look a part has of its own, if it has one.
+pub fn own(lighting: &Lighting, part: Light) -> Option<&Look> {
+    let looks = lighting.part_looks.as_ref()?;
+    // The narrowest name wins, as in the service.
+    names(lighting, part).iter().rev().find_map(|name| looks.get(name))
+}
+
+pub fn colours(state: &State) -> Colours {
+    let lighting = &state.lighting;
+    let whole = whole(lighting);
+    PARTS.map(|part| {
+        let look = own(lighting, part).unwrap_or(&whole);
+        let shown = match effect(&look.effect).map(|i| &EFFECTS[i]) {
+            Some(Effect { id: "Smart", colours, .. }) => {
+                let heat = ((state.system.cpu_temp.unwrap_or(45.0) - 30.0) / 60.0 * 4.0).clamp(0.0, 3.999);
+                colours[heat as usize].towards(colours[heat as usize + 1], heat.fract() as f32)
+            }
+            Some(effect) if !effect.picks_colour => effect.colours[part as usize % effect.colours.len()],
+            _ => Rgb::parse(&look.color).unwrap_or(Rgb::WARM),
+        };
+        shown.dimmed(look.brightness)
+    })
+}
+
+/// What the user changed. The rest stays.
+#[derive(Debug, Clone, Default)]
+pub struct Change {
+    pub effect: Option<String>,
+    pub color: Option<String>,
+    pub brightness: Option<f64>,
+    pub speed: Option<f64>,
+}
+
+impl Change {
+    fn on(&self, mut look: Look) -> Look {
+        look.effect = self.effect.clone().unwrap_or(look.effect);
+        look.color = self.color.clone().unwrap_or(look.color);
+        look.brightness = self.brightness.unwrap_or(look.brightness);
+        look.speed = self.speed.unwrap_or(look.speed);
+        look
+    }
+}
+
+/// Changes one part, or with `None` the whole PC. After a change of the whole PC no part has a look of its own.
+pub fn change(lighting: &mut Lighting, part: Option<Light>, change: &Change) {
+    let Some(part) = part else {
+        let look = change.on(whole(lighting));
+        (lighting.effect, lighting.color, lighting.brightness, lighting.speed) =
+            (look.effect, look.color, look.brightness, look.speed);
+        lighting.part_looks = None;
+        return;
+    };
+    let look = change.on(own(lighting, part).cloned().unwrap_or_else(|| whole(lighting)));
+    // Two sticks of memory are two devices, and both change.
+    let narrowest: Vec<String> = lighting
+        .devices
+        .iter()
+        .flat_map(places)
+        .filter(|(light, _)| *light == part)
+        .filter_map(|(_, mut names)| names.pop())
+        .collect();
+    lighting.part_looks.get_or_insert_default().extend(narrowest.into_iter().map(|name| (name, look.clone())));
+}
+
+/// Lets a part follow the whole PC again.
+pub fn follow(lighting: &mut Lighting, part: Light) {
+    let names = names(lighting, part);
+    if let Some(looks) = &mut lighting.part_looks {
+        looks.retain(|name, _| !names.contains(name));
+    }
+}
+
+/// Every name under which a part's lights may have a look of their own, from wide to narrow.
+fn names(lighting: &Lighting, part: Light) -> Vec<String> {
+    lighting.devices.iter().flat_map(places).filter(|(light, _)| *light == part).flat_map(|(_, names)| names).collect()
+}
+
+/// The first used header of the board carries the pump's ring of 12 LEDs and then the radiator fans, the second the
+/// case fans: the same reading as `SpatialEffects.PartName` and `Pieces` in the service.
+fn places(device: &LightDevice) -> Vec<(Light, Vec<String>)> {
+    let id = &device.id;
+    let kind = device.kind.to_lowercase();
+    if kind.contains("ram") || kind.contains("memory") {
+        return vec![(Light::Memory, vec![id.clone()])];
+    }
+    if kind.contains("gpu") || kind.contains("graphics") {
+        return vec![(Light::Card, vec![id.clone()])];
+    }
+    if !kind.contains("motherboard") {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut headers = 0;
+    for (index, zone) in device.zones.iter().flatten().enumerate() {
+        let wide = vec![id.clone(), format!("{id}/zone/{index}")];
+        if zone.max_leds <= zone.min_leds {
+            found.push((Light::Board, wide));
+            continue;
+        }
+        if zone.led_count == 0 {
+            continue;
+        }
+        let piece =
+            |first: u32, count: u32| wide.iter().cloned().chain([format!("{id}/leds/{first}+{count}")]).collect::<Vec<_>>();
+        match headers {
+            0 => {
+                found.push((Light::Pump, piece(zone.first_led, 12)));
+                if zone.led_count > 12 {
+                    found.push((Light::Radiator, piece(zone.first_led + 12, zone.led_count - 12)));
+                }
+            }
+            1 => found.push((Light::CaseFans, wide)),
+            _ => {}
+        }
+        headers += 1;
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo;
+
+    fn blue(state: &State) -> [u8; LIGHTS] {
+        colours(state).map(|c| c.2)
+    }
+
+    #[test]
+    fn every_part_can_have_its_own_colour() {
+        let mut state = demo::state("Gaming");
+        let paint = |color: &str| Change { effect: Some("Static".into()), color: Some(color.into()), ..Change::default() };
+        change(&mut state.lighting, None, &paint("#0000FF"));
+        assert_eq!(colours(&state), [Rgb(0, 0, 255); LIGHTS]);
+        for (i, part) in PARTS.into_iter().enumerate() {
+            change(&mut state.lighting, Some(part), &paint(&format!("#00000{}", i + 1)));
+        }
+        assert_eq!(blue(&state), [1, 2, 3, 4, 5, 6]);
+        follow(&mut state.lighting, Light::Pump);
+        assert_eq!(blue(&state), [1, 2, 255, 4, 5, 6]);
+        change(&mut state.lighting, None, &paint("#000009"));
+        assert_eq!(blue(&state), [9; LIGHTS], "the whole PC means every part");
+    }
+
+    /// Names as the service writes them, for a board with its sign, a header with the pump and three radiator fans,
+    /// one with the case fans, and an empty one.
+    #[test]
+    fn finds_the_parts_as_the_service_names_them() {
+        let lighting = demo::state("Gaming").lighting;
+        let narrow = PARTS.map(|part| names(&lighting, part).pop().unwrap_or_default());
+        assert_eq!(narrow, ["board/zone/2", "board/leds/14+36", "board/leds/2+12", "ram", "gpu", "board/zone/0"]);
+        assert_eq!(names(&lighting, Light::Pump), ["board", "board/zone/1", "board/leds/2+12"]);
+    }
+
+    #[test]
+    fn a_change_keeps_what_it_does_not_name() {
+        let mut lighting = demo::state("Gaming").lighting;
+        change(&mut lighting, Some(Light::Card), &Change { brightness: Some(0.5), ..Change::default() });
+        let card = own(&lighting, Light::Card).unwrap();
+        assert_eq!((card.effect.as_str(), card.color.as_str(), card.brightness), ("Static", "#FF5A1F", 0.5));
+        assert_eq!(own(&lighting, Light::Memory), None);
+    }
+
+    #[test]
+    fn a_hotter_pc_looks_hotter() {
+        let mut state = demo::state("Gaming");
+        change(&mut state.lighting, None, &Change { effect: Some("Smart".into()), ..Change::default() });
+        state.system.cpu_temp = Some(30.0);
+        let cool = colours(&state)[0];
+        state.system.cpu_temp = Some(95.0);
+        let hot = colours(&state)[0];
+        assert!(cool.2 > cool.0 && hot.0 > hot.2, "{cool:?} {hot:?}");
+    }
+
+    #[test]
+    fn an_effect_we_do_not_know_shows_the_picked_colour() {
+        let mut state = demo::state("Gaming");
+        change(&mut state.lighting, None, &Change { effect: Some("New one".into()), ..Change::default() });
+        assert_eq!(colours(&state), [Rgb(255, 90, 31); LIGHTS]);
+        change(&mut state.lighting, None, &Change { effect: Some("Off".into()), ..Change::default() });
+        assert_eq!(colours(&state), [Rgb::DARK; LIGHTS]);
+    }
+}
