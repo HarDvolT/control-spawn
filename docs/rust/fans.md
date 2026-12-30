@@ -178,6 +178,12 @@ impl Chip<Armed> {
 enum State { Probing, ReadOnly(Reason), WaitingForGuard, Driving(Chip<Armed>), HandingBack, Backoff(Duration) }
 ```
 
+**`cs-fan-logic` is written, and nothing uses it yet.** It also holds the fan test and the stall warnings. It is stricter than the text here and than C# in these places:
+- It arms only with a CPU and a GPU core temperature, also when no curve follows the GPU. "Maximum" needs CPU, GPU core and board.
+- A tick whose time stands still, goes back or jumps more than 5 s is at full speed.
+- Heat or a failed reading ends a fan test, and so does a missing rpm. The test runs only on a header that is already set up, so the first-start test (below) still needs its own rule for unconfirmed headers.
+- A temperature of 0 °C or below, or above 150 °C, is a failed reading.
+
 **Pump below 100%:** no public type or function pairs header 7 with a speed. **Unverified board:** `apply` exists only on `Chip<Armed>`, and arming needs a `VerifiedBoard`. Types can't stop wrong code inside the hardware crates, so those stay small and reviewed. A second board would have its pump elsewhere. Then the pump comes from the board profile, and these types change first ([other-pcs.md](other-pcs.md#3-fan-control-on-another-board)).
 
 **Which headers.** We drive a header only if the user confirmed what is on it, and the pump header at 100%. Everything else stays with the BIOS, and `apply` refuses a speed for it. A header becomes confirmed when the user turns it on after the fan test showed which fan it is, or when C# already had settings for it. If the user isn't sure whether it is a pump, we leave it alone. Groups such as "Case fans" are the user's own names, not fixed ones.
