@@ -137,13 +137,7 @@ impl State {
             return Err(ReplyError::NotWled);
         }
         let (segments, complete) = segments(state);
-        Ok(Self {
-            on: flag(state, "on"),
-            brightness: brightness(state),
-            main: byte(state, "mainseg"),
-            segments,
-            complete,
-        })
+        Ok(Self { on: flag(state, "on"), brightness: brightness(state), main: byte(state, "mainseg"), segments, complete })
     }
 
     pub fn on(&self) -> Option<bool> {
