@@ -1,7 +1,7 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
 use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
-use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Zone as LightZone, Zones};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Switch, Zone as LightZone, Zones};
 use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
 use crate::state::*;
@@ -81,6 +81,26 @@ pub fn state(scene: &str) -> State {
         health: Health { mock: true, fan_failsafe_active: false, handback: Some("Armed".into()) },
         core: Some(plugins()),
         rules: Some(rules(PRETEND_RULES)),
+    }
+}
+
+/// Another scene of the same pretend PC. A plug that was turned off stays off: no scene turns one on.
+pub fn choose(before: &State, scene: &str) -> State {
+    let mut after = state(scene);
+    let devices = before.core.iter().flat_map(|core| &core.devices);
+    for plug in devices.filter(|d| d.switch.is_some_and(|s| s.on == Some(false))) {
+        turn_off(&mut after, &plug.id);
+    }
+    after
+}
+
+/// "Turn off" of the pretend PC. As with a real plug, nothing here turns one on.
+pub fn turn_off(state: &mut State, plug: &DeviceId) {
+    let devices = state.core.iter_mut().flat_map(|core| &mut core.devices);
+    for device in devices.filter(|d| d.id == *plug) {
+        if let Some(was) = device.switch {
+            device.switch = Switch::new(Some(false), Some(0), was.celsius()).ok();
+        }
     }
 }
 
@@ -186,6 +206,8 @@ fn plugins() -> Snapshot {
     }
     let router = device("com.controlspawn.zlt:pretend", "5G router", "ZLT X17M", vec![CapabilityKind::Network]);
     let router = router.map(|router| Device { network, ..router });
+    let plug = device("com.example.plug:pretend", "Coffee machine", "Pretend plug", vec![CapabilityKind::Switch]);
+    let plug = plug.map(|plug| Device { switch: Switch::new(Some(true), Some(1200), Some(38)).ok(), ..plug });
     let lights = [
         (
             "board",
@@ -229,7 +251,7 @@ fn plugins() -> Snapshot {
         running("com.controlspawn.zlt", "ZLT 5G router", form),
     ];
     Snapshot {
-        devices: mouse.into_iter().chain(router).chain(lights).collect(),
+        devices: mouse.into_iter().chain(router).chain(plug).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
         lights: Some(core::Lights { on: true, look: core::LightsLook::default(), waits: None }),
     }
@@ -275,5 +297,35 @@ fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
             device("gpu", "GPU", vec![zone(0, 4, false)]),
         ],
         part_looks: (scene == "Movie").then(|| looks.into_iter().collect()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices;
+
+    #[test]
+    fn the_pretend_plug_goes_off_and_stays_off() {
+        let plug = |state: &State| {
+            let room = devices::in_the_room(state).into_iter();
+            room.filter(|d| d.row.icon == crate::view::Icon::Plug).collect::<Vec<_>>()
+        };
+        let mut pc = state("Gaming");
+        let before = plug(&pc);
+        assert_eq!(before.len(), 1);
+        let id = before[0].panel.plug.clone().unwrap();
+
+        turn_off(&mut pc, &id);
+        for pc in [choose(&pc, "Night"), pc] {
+            let off = plug(&pc).remove(0);
+            assert_eq!((off.row.value.as_str(), off.panel.says.as_str(), off.panel.plug), ("Off", "Off", None));
+        }
+    }
+
+    #[test]
+    fn a_scene_leaves_a_plug_that_is_on_alone() {
+        let night = choose(&state("Gaming"), "Night");
+        assert_eq!(night, state("Night"));
     }
 }

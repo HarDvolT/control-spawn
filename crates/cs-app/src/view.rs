@@ -169,7 +169,7 @@ mod tests {
         assert_eq!((home.cpu.as_str(), home.gpu.as_str(), home.load.as_str()), ("48°", "52°", "22%"));
         assert_eq!([&home.radiator, &home.case_fans, &home.pump], ["1,268 rpm", "634 rpm", "2,801 rpm"]);
         let values: Vec<_> = home.room.iter().map(|r| r.value.as_str()).collect();
-        assert_eq!(values, ["70%", "60%", "Ready", "60 Mb/s"]);
+        assert_eq!(values, ["70%", "60%", "Ready", "60 Mb/s", "1200 W"]);
         assert_eq!((home.scenes.len(), home.scene, home.safety.mood), (4, Some(0), Mood::Good));
         assert!(home.pretend);
     }
@@ -187,6 +187,17 @@ mod tests {
         assert_eq!((home.safety.title, home.safety.mood), ("Fans at full speed", Mood::Bad));
         assert_eq!((home.case_fans.as_str(), home.cpu_words), ("Not turning", "Hot"));
         assert_eq!((home.room[0].value.as_str(), home.room[0].trouble), ("Not responding", true));
+    }
+
+    #[test]
+    fn an_unsupported_thing_gives_its_reason_on_overview() {
+        let device = serde_json::json!({ "id": "com.example.lights:1", "name": "Ceiling light",
+            "capabilities": ["light@1"], "health": "unsupported", "reason": "Only read, never changed." });
+        let core = serde_json::json!({ "devices": [device], "plugins": [] });
+        let state = State { core: serde_json::from_value(core).ok(), ..State::default() };
+        let room = home(&state).room;
+        assert_eq!((room[0].note.as_str(), room[0].trouble), ("Only read, never changed.", false));
+        assert_eq!(room[0].value, NO_READING);
     }
 
     #[test]

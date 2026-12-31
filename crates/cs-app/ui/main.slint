@@ -285,7 +285,7 @@ export component MainWindow inherits Window {
                 for row in root.room: HorizontalLayout {
                     spacing: 14px;
                     accessible-role: text;
-                    accessible-label: row.name + ", " + row.value;
+                    accessible-label: row.name + ", " + row.value + (row.note != "" ? ", " + row.note : "");
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
@@ -312,7 +312,7 @@ export component MainWindow inherits Window {
                         alignment: center;
                         horizontal-stretch: 1;
                         Label { text: row.name; font-size: 16px; font-weight: 500; }
-                        if row.note != "": Label { text: row.note; font-size: 14px; color: Look.muted; }
+                        if row.note != "": Label { text: row.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
                     }
                     Label {
                         text: row.value;
@@ -320,6 +320,8 @@ export component MainWindow inherits Window {
                         color: row.trouble ? Look.bad : Look.muted;
                         vertical-alignment: center;
                         horizontal-stretch: 0;
+                        // A long reason beside it wraps. It may not squeeze this.
+                        min-width: self.preferred-width;
                     }
                 }
             }

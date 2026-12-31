@@ -139,7 +139,8 @@ export component DevicesPage inherits Rectangle {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     Label { text: root.panel.name; font-size: 24px; font-weight: 500; }
-                    Label { text: root.panel.says; font-size: 14px; color: Look.muted; }
+                    // A plugin's reason can be a whole sentence.
+                    Label { text: root.panel.says; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
                 }
                 if root.panel.lamp: Switch { name: root.panel.name; on: root.panel.on; flipped(on) => { root.power(on); } }
             }

@@ -1,6 +1,7 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>` and `--size` choose
-//! what that is, and `--check` says in words if today's service answers, and if the plugins beside this program run.
+//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>`, `--plug` and
+//! `--size` choose what that is, and `--check` says in words if today's service answers, and if the plugins beside this
+//! program run. `--plug` goes with `--pretend` and opens the panel of its plug.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -52,6 +53,7 @@ fn main() -> ExitCode {
         let pretend = has("--pretend").then(|| Pretend {
             form: after("--form").and_then(|p| p.parse().ok()),
             rules: after("--rules").and_then(|p| p.parse().ok()),
+            plug: has("--plug"),
         });
         open(
             pretend,
@@ -106,6 +108,7 @@ fn check() -> Result<(), Failed> {
 struct Pretend {
     form: Option<i32>,
     rules: Option<usize>,
+    plug: bool,
 }
 
 fn open(
@@ -117,8 +120,10 @@ fn open(
     desk: bool,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
-    window.set_page(page);
-    window.set_desk(desk);
+    // The plug is in the room, whatever else was asked for. Set before anything is drawn, so the picture waits for it.
+    let plug = pretend.as_ref().is_some_and(|p| p.plug);
+    window.set_page(if plug { DEVICES } else { page });
+    window.set_desk(desk && !plug);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
@@ -138,7 +143,9 @@ fn open(
             return only_looks(window, "scenes");
         }
         if let Some(scene) = usize::try_from(chosen).ok().and_then(|i| demo::SCENES.get(i)) {
-            shown.show(window, demo::state(scene));
+            // On a line of its own: showing it needs the state again.
+            let next = demo::choose(&shown.state(), scene);
+            shown.show(window, next);
         }
     });
     listen_to_lighting(&window, &shown);
@@ -146,7 +153,7 @@ fn open(
     listen_to_plugins(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let mut core = None;
-    if let Some(Pretend { form, rules: count }) = pretend {
+    if let Some(Pretend { form, rules: count, .. }) = pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
         if let Some(plugin) = form {
@@ -156,6 +163,12 @@ fn open(
             let mut state = shown.state().clone();
             state.rules = Some(demo::rules(count));
             shown.show(&window, state);
+        }
+        if plug {
+            let at = devices::all(&shown.state()).iter().position(|d| d.panel.plug.is_some());
+            if let Some(at) = at.and_then(|at| i32::try_from(at).ok()) {
+                window.invoke_pick_device(at);
+            }
         }
     } else {
         core = start_core();
@@ -468,6 +481,9 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
         shown.put_devices(window, &half(window, &shown.state()));
         let Some(device) = asked.filter(|_| yes) else { return };
         if shown.pretends() {
+            let mut state = shown.state().clone();
+            demo::turn_off(&mut state, &device);
+            shown.show(window, state);
             return window.set_hint("This is a pretend plug.".into());
         }
         // Sent once. If it doesn't work, the core says so, and that is shown.
