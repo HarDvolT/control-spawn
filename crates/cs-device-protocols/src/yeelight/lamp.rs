@@ -245,6 +245,12 @@ impl Lamp {
         let gone = self.online != Some(false) && (self.online.is_none() || self.failures > 1);
         if gone {
             self.online = Some(false);
+            // What it shows when it is back is news again, even if it is the same.
+            self.told = LightState::default();
+        }
+        if self.online == Some(false) {
+            // Kept, a change would come true hours later, over what somebody did at the switch.
+            self.wanted = Wanted::default();
         }
         if gone { vec![Event::Offline] } else { vec![] }
     }

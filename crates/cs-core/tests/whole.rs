@@ -198,13 +198,13 @@ async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
     let changed = window.until(|s| brightness(s) == Some(10)).await;
     assert_eq!((shows.lock().unwrap().1, changed.devices[0].by.clone()), (10, Some(By::App)));
 
-    // The plugin crashes, and somebody changes the lamp. The last wish of the user comes back.
+    // The plugin crashes, and somebody changes the lamp. The lamp had confirmed our wish, so their change stays.
     kill.lock().unwrap().take().unwrap().send(()).unwrap();
     let down = window.until(|s| s.plugins[0].state == PluginState::Restarting).await;
     assert_eq!(down.devices[0].reason.as_deref(), Some("Yeelight is starting again."));
     shows.lock().unwrap().1 = 99;
-    window.until(|s| online(s) && brightness(s) == Some(10)).await;
-    assert_eq!(shows.lock().unwrap().1, 10);
+    window.until(|s| online(s) && brightness(s) == Some(99) && s.devices[0].by == Some(By::Outside)).await;
+    assert_eq!(shows.lock().unwrap().1, 99);
 
     // A second window sees the same at once.
     let mut second = Window::hello(&door).await;

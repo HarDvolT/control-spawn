@@ -202,6 +202,31 @@ impl Control {
         self.requests.len() != before
     }
 
+    /// For each field that `fields` sets, takes it out of the request that shows now, so the one below shows again.
+    pub fn drop_shown(&mut self, device: &DeviceId, fields: &Want) {
+        if fields.on.is_some()
+            && let Some(r) = self.showing(device, |w| w.on.is_some())
+        {
+            r.want.on = None;
+        }
+        if fields.brightness.is_some()
+            && let Some(r) = self.showing(device, |w| w.brightness.is_some())
+        {
+            r.want.brightness = None;
+        }
+        if fields.tone.is_some()
+            && let Some(r) = self.showing(device, |w| w.tone.is_some())
+        {
+            r.want.tone = None;
+        }
+        self.requests.retain(|r| !r.want.is_empty());
+    }
+
+    fn showing(&mut self, device: &DeviceId, has: impl Fn(&Want) -> bool) -> Option<&mut Request> {
+        let shows = self.requests.iter_mut().filter(|r| r.device == *device && !r.waiting && has(&r.want));
+        shows.max_by_key(|r| (r.source.tier(), r.order))
+    }
+
     /// Drops requests whose time has passed. True when one was dropped.
     pub fn expire(&mut self, now: Moment) -> bool {
         let before = self.requests.len();
@@ -286,6 +311,18 @@ mod tests {
         assert_eq!(brightness(&c), Some(80));
         assert_eq!(c.outcome(&lamp(2)).brightness.unwrap().value.get(), 10, "only this lamp was given back");
         assert!(!c.give_back(&lamp(1)));
+    }
+
+    #[test]
+    fn a_dropped_field_shows_what_is_below() {
+        let mut c = Control::default();
+        c.pick_scene("Work", [(lamp(1), both(true, 80))]);
+        c.ask(lamp(1), dim(20), Source::App, Until::GiveBack);
+        c.drop_shown(&lamp(1), &dim(1));
+        assert_eq!(brightness(&c), Some(80));
+        assert!(c.outcome(&lamp(1)).on.is_some(), "only the field that was named");
+        c.drop_shown(&lamp(1), &dim(1));
+        assert_eq!(brightness(&c), None);
     }
 
     #[test]

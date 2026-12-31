@@ -367,8 +367,10 @@ async fn a_device_that_starts_to_save_gets_no_more_colours() {
     let before = colours();
     openrgb.0.lock().unwrap().heard.clear();
     tokio::time::sleep(Duration::from_secs(2)).await;
+    // It is asked to leave that mode, and says each time that it didn't. The waits between the tries grow, so the next
+    // one may come later than this.
+    eventually("asked to leave that mode", || openrgb.0.lock().unwrap().heard.contains(&1100)).await;
     assert_eq!(colours(), before);
-    // It is asked to leave that mode, and says each time that it didn't.
     let heard = openrgb.0.lock().unwrap().heard.clone();
     assert!(heard.contains(&1100) && heard.iter().all(|kind| [1, 1100].contains(kind)), "{heard:?}");
 

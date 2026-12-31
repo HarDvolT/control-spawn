@@ -441,7 +441,7 @@ impl Core {
         let mut skipped = Vec::new();
         // First, because it can fail: then no lamp has changed.
         self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
-        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps));
+        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps, self.now()));
         Ok(Started { skipped })
     }
 
@@ -622,12 +622,12 @@ impl Core {
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
-            Ask::SetLight { device, set } => self.hub.set(&device, &set),
+            Ask::SetLight { device, set } => self.hub.set(&device, &set, self.now()),
             Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::SetEveryPart(every) => self.set_every_part(every.look),
             Ask::SetPart(part) => self.set_part(part),
             Ask::SetConnector(connector) => self.set_connector(connector),
-            Ask::GiveBack { device } => self.hub.give_back(&device),
+            Ask::GiveBack { device } => self.hub.give_back(&device, self.now()),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
                     self.find_devices(&id);
