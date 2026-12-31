@@ -20,6 +20,10 @@ const LISTENS_EVERY: Duration = Duration::from_secs(2);
 const CALLS_AGAIN_AFTER: Duration = Duration::from_secs(5);
 /// It can say many times in a row that its list changed.
 const LIST_SETTLES: Duration = Duration::from_secs(1);
+/// While it has no lights we ask how many there are. It may still be looking, and its word that the list changed can
+/// get lost.
+const ASKS_AGAIN_AFTER: Duration = Duration::from_secs(5);
+const NONE_FOUND: &str = "OpenRGB is running, but it found no lights.";
 /// How long a connector may take to have its new number. After that the app hears that it wasn't taken.
 const SIZES_WITHIN: Duration = Duration::from_secs(8);
 /// Somebody can switch a device to a mode that saves by itself, and then each of our colours would be saved too. So a
@@ -137,9 +141,9 @@ async fn watch(host: Host, now: Arc<Notify>, mut orders: mpsc::Receiver<Order>, 
         shown: BTreeMap::new(),
         sizing: None,
         tried: None,
+        said: String::new(),
     };
     let mut oldest = false;
-    let mut said = String::new();
     loop {
         let Err(why) = follow(&host, &now, &mut orders, &mut lights, oldest).await;
         // The oldest OpenRGB doesn't answer a greeting, so that one is left out the next time.
@@ -153,10 +157,7 @@ async fn watch(host: Host, now: Arc<Notify>, mut orders: mpsc::Receiver<Order>, 
             Trouble::App(error) => error,
         };
         lights.away(&words).await;
-        if words != said {
-            host.log(LogLevel::Warning, words.clone()).await;
-            said = words;
-        }
+        lights.say(words).await;
         let again = Instant::now() + calls_again_after;
         loop {
             tokio::select! {
@@ -209,6 +210,8 @@ async fn follow(
     let mut fresh = true;
     let mut answer_by = Instant::now();
     let mut listens_next = Instant::now() + LISTENS_EVERY;
+    // Only while the list is empty.
+    let mut asks_again: Option<Instant> = None;
     // This waits until its device was looked at again.
     let mut held: Option<(Order, Told)> = None;
     loop {
@@ -228,6 +231,11 @@ async fn follow(
                     }
                     Some(next) = orders.recv() => Some((next, Told::Nothing)),
                     () = sleep_until(listens_next) => None,
+                    () = sleep_until(asks_again.unwrap_or(listens_next)), if asks_again.is_some() => {
+                        asks_again = None;
+                        send = client.refresh()?;
+                        continue;
+                    }
                     () = sleep_until(lights.sizing.as_ref().map_or(listens_next, |s| s.looks_at)), if lights.sizing.is_some() => {
                         send = client.refresh()?;
                         continue;
@@ -300,6 +308,7 @@ async fn follow(
         // Only the last one counts: a list that changed again isn't worth showing.
         match received.events.last() {
             Some(Event::Devices) => {
+                asks_again = client.devices().is_empty().then(|| Instant::now() + ASKS_AGAIN_AFTER);
                 if let Some(order) = lights.are(&client).await? {
                     held = Some((order, Told::Nothing));
                 }
@@ -346,9 +355,18 @@ struct Lights<'a> {
     sizing: Option<Sizing>,
     /// The device, zone and number of a try to set a connector, until the list that shows its end is read.
     tried: Option<(String, u8, u32)>,
+    /// The last trouble the app was told, so that it isn't told again and again.
+    said: String,
 }
 
 impl Lights<'_> {
+    async fn say(&mut self, words: String) {
+        if words != self.said {
+            self.host.log(LogLevel::Warning, words.clone()).await;
+            self.said = words;
+        }
+    }
+
     /// What a device needs before anything that writes its lights. One step at a time: the app refuses to switch a
     /// device whose description is old, and a refusal ends the connection for all of them. So the question goes first,
     /// alone.
@@ -484,7 +502,9 @@ impl Lights<'_> {
             self.host.offline(gone, "OpenRGB doesn't find it any more.").await;
         }
         if here.is_empty() {
-            self.host.log(LogLevel::Warning, "OpenRGB is running, but it found no lights.").await;
+            self.say(NONE_FOUND.to_owned()).await;
+        } else {
+            self.said.clear();
         }
         self.known.extend(here);
         self.tried = None;

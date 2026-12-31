@@ -5,7 +5,8 @@
 //! [`usb`] opens devices for plugins, and [`guard`] says which messages may pass. [`service`] does both for OpenRGB.
 //! [`saving`] lists the lights that may save every change. [`lights`] draws what the lights of the PC show, and
 //! [`connectors`] says when OpenRGB hears how many hang on one. [`scenes`] holds the scenes, and says which ones can be
-//! used. [`rules`] holds the user's rules and what tells them about the PC, and [`core`] runs them.
+//! used. [`rules`] holds the user's rules and what tells them about the PC, and [`core`] runs them. [`words`] notes what
+//! happened with OpenRGB.
 
 pub mod connectors;
 pub mod core;
@@ -23,3 +24,4 @@ pub mod service;
 pub mod store;
 mod ticker;
 pub mod usb;
+pub mod words;

@@ -262,16 +262,26 @@ pub struct Card {
     pub details: String,
     /// "Start service" is offered.
     pub start: bool,
+    /// The core's lights work, and a button goes to them.
+    pub lights: bool,
 }
 
 pub fn card(state: &State) -> Option<Card> {
+    // Found, answering, and nothing keeps their colours from being set.
+    let lights = state.core.as_ref().and_then(|core| core.lights.as_ref()).is_some_and(|lights| lights.waits.is_none())
+        && lighting::found(state).iter().any(|part| !part.trouble);
     match state.service {
         Service::Absent => Some(Card {
             title: "Control Spawn's service isn't running",
-            words: "We can't check your fans from here. Start the service, or look around with pretend numbers.",
+            words: if lights {
+                "The lights of your PC work without it. We can't check your fans from here."
+            } else {
+                "We can't check your fans from here. Start the service, or look around with pretend numbers."
+            },
             more: about_core(state),
             details: SERVICE_DETAILS.into(),
             start: true,
+            lights,
         }),
         Service::Differs => Some(Card {
             title: "The window and the service are from different versions",
@@ -279,6 +289,7 @@ pub fn card(state: &State) -> Option<Card> {
             more: about_core(state),
             details: version_details(),
             start: false,
+            lights: false,
         }),
         Service::Live | Service::Loading | Service::Old => None,
     }
@@ -317,11 +328,18 @@ pub fn empty(state: &State, page: i32, desk: bool) -> Option<Empty> {
             plugins("Add your first device", "Lamps, plugs, appliances and the router stand here beside your PC.")
         }
         COOLING if state.fans.is_empty() => say("No fans to show", "The service reports no fans.", "See your readings", YOUR_PC),
+        LIGHTING if lighting::looking(state) => plugins(
+            "Looking for your lights…",
+            "OpenRGB searches your PC, which can take a moment. The Plugins page says if something is in the way.",
+        ),
         LIGHTING if state.core.is_some() && lighting::found(state).is_empty() => {
             let mut all = state.core.iter().flat_map(|core| &core.plugins);
             let runs = all.any(|p| p.id.as_str() == "com.controlspawn.openrgb" && p.state == PluginState::Running);
             if runs {
-                plugins("No lights found", "OpenRGB runs, but has found no lights inside your PC.")
+                plugins(
+                    "No lights found",
+                    "OpenRGB isn't running, or it found no lights inside your PC. The Plugins page says which.",
+                )
             } else {
                 plugins("No lighting plugin yet", "OpenRGB finds the lights inside your PC. Add it to set their colours.")
             }
@@ -379,6 +397,17 @@ mod tests {
         assert_eq!(banner(&pretend("no-service"), OVERVIEW), None, "the card says it");
         assert!(card(&pretend("no-service")).unwrap().start);
         assert_eq!(banner(&pretend("loading"), OVERVIEW), None);
+    }
+
+    #[test]
+    fn without_the_service_the_lights_that_work_are_named() {
+        let alone = pretend("no-guardian");
+        let shown = card(&alone).unwrap();
+        assert!(shown.lights && shown.words.starts_with("The lights of your PC work"), "{}", shown.words);
+        assert!(!card(&pretend("no-service")).unwrap().lights);
+        let mut hidden = alone;
+        hidden.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap().waits = Some("Not yet.".into());
+        assert!(!card(&hidden).unwrap().lights);
     }
 
     #[test]

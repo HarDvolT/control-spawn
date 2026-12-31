@@ -680,12 +680,18 @@ export component MainWindow inherits Window {
             // Slint's licence asks for this.
             if root.page < 0: HorizontalLayout { alignment: start; AboutSlint { width: 150px; height: 90px; } }
             if root.page >= 0 && root.details: Label { text: root.card.details; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            // On a line of its own: a fourth button doesn't fit beside the others.
+            if root.page == 0 && root.card.lights: HorizontalLayout {
+                alignment: start;
+                padding-top: 12px;
+                Button { text: "Go to Lighting"; main: true; clicked => { root.go-to(3); } }
+            }
             if root.page >= 0: HorizontalLayout {
                 alignment: start;
                 padding-top: 12px;
                 spacing: 10px;
                 // What helps comes first and is the white one.
-                if root.card.start: Button { text: "Start service"; main: true; clicked => { root.start-service(); } }
+                if root.card.start: Button { text: "Start service"; main: !root.card.lights; clicked => { root.start-service(); } }
                 if root.page == 0: Button { text: "Try again"; main: !root.card.start; clicked => { root.look-again(); } }
                 if root.page > 0: Button { text: "Back to Overview"; main: !root.card.start; clicked => { root.page = 0; } }
                 Button { text: root.details ? "Hide" : "Details"; clicked => { root.details = !root.details; } escaped => { root.details = false; } }
