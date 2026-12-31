@@ -7,7 +7,7 @@ use cs_model::control::Source;
 use cs_model::{
     Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Rgb, Switch, Zones,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -18,10 +18,17 @@ use crate::rpc::{Message, RpcError, code};
 pub const PIPE_NAME: &str = "controlspawn-core";
 /// Rises when an older window could no longer talk to the core.
 pub const PROTOCOL_VERSION: u32 = 1;
-/// For a [`Snapshot`]. Every plugin may have 256 devices. What the window sends keeps the normal limit.
-pub const LONGEST_SNAPSHOT: usize = 1024 * 1024;
+/// For a [`Snapshot`]. Every plugin may have 256 devices, and the scenes come on top. What the window sends keeps the
+/// normal limit.
+pub const LONGEST_SNAPSHOT: usize = 2 * 1024 * 1024;
 /// The notification that carries a [`Snapshot`].
 pub const SNAPSHOT: &str = "snapshot";
+
+pub const MOST_SCENES: usize = 32;
+/// How many lamps one scene can say something of their own about.
+pub const MOST_SCENE_LAMPS: usize = 32;
+/// In characters, as today.
+pub const LONGEST_SCENE_NAME: usize = 32;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -29,6 +36,119 @@ pub struct Snapshot {
     pub plugins: Vec<Plugin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lights: Option<Lights>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<Scene>,
+}
+
+/// What the lights of the PC and the lamps show at one press. It has no place for a fan mode, an appliance or a plug,
+/// and anything more is refused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scene {
+    /// Also how it is asked for. Capitals don't matter, as in the rules.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "SceneLights::is_empty")]
+    pub lights: SceneLights,
+    #[serde(default, skip_serializing_if = "SceneLamps::is_empty")]
+    pub lamps: SceneLamps,
+}
+
+/// The lights of the PC. Empty leaves them as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneLights {
+    /// For every part that has none in `parts`. Without it, the parts that aren't named keep what they show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<LightsLook>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<LightPart, LightsLook>,
+}
+
+impl SceneLights {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_none() && self.parts.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneLamps {
+    /// For every lamp that has none in `own`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<LightSet>,
+    /// An empty one leaves that lamp as it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub own: BTreeMap<DeviceId, LightSet>,
+}
+
+impl SceneLamps {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_none() && self.own.is_empty()
+    }
+}
+
+/// Which looks of the PC's lights a scene set. Every other one a person chose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FromScene {
+    /// The scene that set the look of the whole PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<LightPart, String>,
+}
+
+impl FromScene {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_none() && self.parts.is_empty()
+    }
+
+    /// Every name in it.
+    pub fn names(&self) -> BTreeSet<&str> {
+        self.all.iter().chain(self.parts.values()).map(String::as_str).collect()
+    }
+
+    /// Changes the name everywhere. With None those looks count as a person's from now on.
+    pub fn rename(&mut self, from: &str, to: Option<&str>) {
+        if self.all.as_deref() == Some(from) {
+            self.all = to.map(str::to_owned);
+        }
+        self.parts.retain(|_, name| {
+            if name == from {
+                let Some(to) = to else { return false };
+                to.clone_into(name);
+            }
+            true
+        });
+    }
+}
+
+/// The answer to `scene.start`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Started {
+    /// What the scene names, or would have changed, and was left alone.
+    pub skipped: Vec<Skipped>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Skipped {
+    Lamp {
+        device: DeviceId,
+        /// None for one the core doesn't know now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        why: String,
+    },
+    Part {
+        part: LightPart,
+        why: String,
+    },
+    /// All the lights of the PC.
+    Lights {
+        why: String,
+    },
 }
 
 /// The lights of the PC.
@@ -53,6 +173,8 @@ pub struct Lights {
     /// The connectors where the user can say how many lights hang on them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectors: Vec<Connector>,
+    #[serde(rename = "fromScene", default, skip_serializing_if = "FromScene::is_empty")]
+    pub from_scene: FromScene,
 }
 
 /// A connector that has no lights yet, or one the user gave a number for. Its name and limit are in the device's zones.
@@ -127,7 +249,9 @@ pub struct EveryPart {
     pub look: LightsLook,
 }
 
+/// Anything more is refused, so nothing can ride along in a scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LightsLook {
     /// By the name that `cs-lighting` gives it.
     pub effect: String,
@@ -304,6 +428,16 @@ pub enum Ask {
     SetConnector(ConnectorLights),
     #[serde(rename = "device.giveBack")]
     GiveBack { device: DeviceId },
+    /// Answered with [`Started`].
+    #[serde(rename = "scene.start")]
+    StartScene(SceneName),
+    /// Adds it, or takes the place of the one with that name.
+    #[serde(rename = "scene.save")]
+    SaveScene(SceneSave),
+    #[serde(rename = "scene.rename")]
+    RenameScene(SceneRename),
+    #[serde(rename = "scene.delete")]
+    DeleteScene(SceneName),
     /// Turn a plug off, once. Nothing turns one on. Unlike the others it is answered when the plugin has answered.
     #[serde(rename = "switch.off")]
     SwitchOff(Plug),
@@ -321,6 +455,28 @@ pub enum Ask {
 #[serde(deny_unknown_fields)]
 pub struct Plug {
     pub device: DeviceId,
+}
+
+/// Which scene. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneName {
+    pub name: String,
+}
+
+/// Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSave {
+    pub scene: Scene,
+}
+
+/// Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneRename {
+    pub name: String,
+    pub to: String,
 }
 
 /// By the name of the field. A field that is missing stays as it is, and an empty one is forgotten.
@@ -343,8 +499,12 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 11] = [
+        const METHODS: [&str; 15] = [
             "hello",
+            "scene.start",
+            "scene.save",
+            "scene.rename",
+            "scene.delete",
             "light.set",
             "lights.set",
             "lights.all",
@@ -491,6 +651,115 @@ mod tests {
         for (right, wrong) in [("refused", "again"), ("30", "-1"), (r#""state""#, r#""more":1,"state""#)] {
             assert!(serde_json::from_str::<Connector>(&line.replace(right, wrong)).is_err(), "{wrong}");
         }
+    }
+
+    fn scene() -> Value {
+        json!({
+            "name": "Night",
+            "lights": {
+                "all": { "effect": "Static", "color": "#112233", "speed": 1.0, "brightness": 0.5 },
+                "parts": { "pump": { "effect": "Off", "color": "#112233", "speed": 1.0, "brightness": 1.0 } },
+            },
+            "lamps": { "all": { "on": false }, "own": { "com.example.lamp:1": { "on": true, "kelvin": 3000 } } },
+        })
+    }
+
+    #[test]
+    fn scene_requests_read_back_as_they_were_written() {
+        for (method, params) in [
+            ("scene.start", json!({ "name": "Night" })),
+            ("scene.save", json!({ "scene": scene() })),
+            ("scene.save", json!({ "scene": { "name": "Nothing" } })),
+            ("scene.rename", json!({ "name": "Night", "to": "Sleep" })),
+            ("scene.delete", json!({ "name": "Night" })),
+        ] {
+            let ask = Ask::from_request(method, params.clone()).unwrap();
+            assert_eq!(ask.into_request(1), Message::Request { id: 1, method: method.into(), params });
+        }
+    }
+
+    #[test]
+    fn a_wrong_scene_request_is_refused() {
+        let refused = |method: &str, params: Value| {
+            let code = Ask::from_request(method, params.clone()).map_err(|error| error.code);
+            assert_eq!(code, Err(code::INVALID_PARAMS), "{method} {params}");
+        };
+        for method in ["scene.start", "scene.delete"] {
+            refused(method, json!({}));
+            refused(method, json!({ "name": 1 }));
+            refused(method, json!({ "name": "Night", "fans": "Silent" }));
+        }
+        refused("scene.rename", json!({ "name": "Night" }));
+        refused("scene.rename", json!({ "to": "Sleep" }));
+        refused("scene.rename", json!({ "name": "Night", "to": "Sleep", "also": true }));
+        refused("scene.save", json!({}));
+        refused("scene.save", json!({ "scene": scene(), "fans": "Silent" }));
+        refused("scene.save", json!({ "scene": { "lights": {} } }));
+
+        // There is no place for a fan mode, an appliance or a plug, at any depth.
+        let whole = scene();
+        for at in ["", "/lights", "/lights/all", "/lights/parts/pump", "/lamps", "/lamps/all", "/lamps/own/com.example.lamp:1"] {
+            for name in ["fans", "fanMode", "appliance", "heat", "plug", "switch"] {
+                let mut scene = whole.clone();
+                scene.pointer_mut(at).unwrap()[name] = json!("Silent");
+                refused("scene.save", json!({ "scene": scene }));
+            }
+        }
+        for (at, wrong) in [
+            ("/lights/parts", json!({ "fans": whole["lights"]["all"] })),
+            ("/lights/all/color", json!("red")),
+            ("/lamps/own", json!({ "no colon": {} })),
+            ("/lamps/all", json!({ "brightness": 0 })),
+            ("/lamps/all", json!({ "color": "#112233", "kelvin": 3000 })),
+        ] {
+            let mut scene = whole.clone();
+            *scene.pointer_mut(at).unwrap() = wrong;
+            refused("scene.save", json!({ "scene": scene }));
+        }
+        assert_eq!(Ask::from_request("scene.fans", json!({})).unwrap_err().code, code::METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn a_wrong_answer_to_a_start_is_refused() {
+        let line = r#"{"skipped":[{"what":"lamp","device":"com.example.lamp:1","name":"Desk","why":"Away."},{"what":"part","part":"pump","why":"Away."},{"what":"lights","why":"Off."}]}"#;
+        let started: Started = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&started).unwrap(), line);
+        for (right, wrong) in [
+            (r#""lights","#, r#""fan","#),
+            (r#""pump""#, r#""fan""#),
+            (r#""why":"Off.""#, r#""why":"Off.","fans":1"#),
+            (r#"{"skipped""#, r#"{"fans":1,"skipped""#),
+            (r#""device":"com.example.lamp:1","#, ""),
+        ] {
+            assert!(serde_json::from_str::<Started>(&line.replace(right, wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_scene_in_a_snapshot_is_refused() {
+        let line = r##"{"devices":[],"plugins":[],"lights":{"on":true,"look":{"effect":"Static","color":"#112233","speed":1.0,"brightness":1.0},"fromScene":{"all":"Night","parts":{"pump":"Work"}}},"scenes":[{"name":"Night","lamps":{"all":{"on":false}}}]}"##;
+        let snapshot: Snapshot = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&snapshot).unwrap(), line);
+        for (right, wrong) in [
+            (r#""name":"Night","#, r#""name":"Night","fans":"Silent","#),
+            (r#""on":false"#, r#""on":false,"heat":true"#),
+            (r#"{"pump":"Work"}"#, r#"{"fan":"Work"}"#),
+            (r#""all":"Night","#, r#""all":1,"#),
+            (r#""all":"Night","#, r#""more":1,"#),
+        ] {
+            assert!(serde_json::from_str::<Snapshot>(&line.replace(right, wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_renamed_scene_keeps_its_looks() {
+        let mut from = FromScene { all: Some("A".into()), parts: [(LightPart::Pump, "B".into())].into() };
+        from.rename("A", Some("C"));
+        assert_eq!((from.all.as_deref(), from.parts[&LightPart::Pump].as_str()), (Some("C"), "B"));
+        from.rename("B", None);
+        assert!(from.parts.is_empty() && from.all.is_some());
+        from.rename("C", None);
+        assert!(from.is_empty());
     }
 
     #[test]

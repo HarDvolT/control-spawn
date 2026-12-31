@@ -83,18 +83,20 @@ fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
     }
 }
 
-/// What to know before filling in the form.
+/// What to know before filling in the form. The core locks what is typed in for the account it runs as: the user's own,
+/// or the service's where that is installed.
 pub fn note(plugin: &PluginId) -> &'static str {
     match plugin.as_str() {
         "com.controlspawn.zlt" => {
             "The router lets in one program at a time. So first turn the router off in the settings of today's app, or \
-             the two throw each other out. The password stays on this PC, locked with your Windows account."
+             the two throw each other out. The password stays on this PC, locked for the account that runs the plugins: \
+             yours, or the preview service's own."
         }
         "com.controlspawn.mihome" => {
             "Paste one key and press Save. The plugin finds out by itself which device it opens. Then do the next one. \
-             The keys stay on this PC, locked with your Windows account."
+             The keys stay on this PC, locked for the account that runs the plugins: yours, or the preview service's own."
         }
-        _ => "Passwords stay on this PC, locked with your Windows account.",
+        _ => "Passwords stay on this PC, locked for the account that runs the plugins: yours, or the preview service's own.",
     }
 }
 
@@ -156,5 +158,12 @@ mod tests {
         assert!(new("192.0.2.1", "").is_empty());
         assert_eq!(new("", "").into_iter().collect::<Vec<_>>(), [("address".to_owned(), String::new())]);
         assert_eq!(new("192.0.2.1", "x").into_keys().collect::<Vec<_>>(), ["password"]);
+    }
+
+    #[test]
+    fn a_start_with_nothing_has_no_plugin_to_name() {
+        for state in crate::nothing::states() {
+            assert_eq!(rows(&state), []);
+        }
     }
 }

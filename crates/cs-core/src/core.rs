@@ -1,15 +1,18 @@
 //! Keeps the plugins running, and carries what the [`Hub`] decides to them and to the window.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightsLook, PartLook, Plug, Snapshot, Tried};
+use cs_ipc::core::{
+    self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightPart, LightsLook, PartLook, Plug, Scene, SceneLights,
+    Skipped, Snapshot, Started, Tried,
+};
 use cs_ipc::rpc::{self, RpcError};
-use cs_model::control::Moment;
+use cs_model::control::{Moment, Source};
 use cs_model::{DeviceId, MOST_LIGHTS, PluginId, Rgb};
 use cs_plugin_host::runner::{Launcher, Order, Report, Runner};
 use cs_plugin_host::session::Ask as Wants;
@@ -27,6 +30,7 @@ use crate::desk::Question;
 use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
 use crate::lights::Lights;
+use crate::scenes::{Refused, SavedScenes};
 use crate::service::{self, Resizes, Rules};
 use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
@@ -47,7 +51,8 @@ const LOOKS_CLOSELY_EVERY: Duration = Duration::from_millis(250);
 /// Says why somebody else has the lights now, for the user, or None.
 pub type OthersLight = Box<dyn Fn() -> Option<String> + Send>;
 
-pub type Answer = oneshot::Sender<Result<(), RpcError>>;
+/// What goes back to the window: an empty object, except for `scene.start`.
+pub type Answer = oneshot::Sender<Result<Value, RpcError>>;
 
 /// The window's way in. One for each connection.
 #[derive(Debug, Clone)]
@@ -60,6 +65,11 @@ impl Door {
     /// Answered when the wish is noted, not when the lamp has done it. How the lamp is comes with the snapshots. Only
     /// `switch.off` waits for the plugin, because nobody will try it again.
     pub async fn ask(&self, ask: Ask) -> Result<(), RpcError> {
+        self.reply(ask).await.map(drop)
+    }
+
+    /// The same, with what the pipe sends back.
+    pub async fn reply(&self, ask: Ask) -> Result<Value, RpcError> {
         let closing = || RpcError::new(rpc::code::INTERNAL, "The core is closing.");
         let (answer, answered) = oneshot::channel();
         self.asks.send((ask, answer)).await.map_err(|_| closing())?;
@@ -88,6 +98,8 @@ pub struct Core {
     lights: Lights,
     /// What the user chose for them, as it is kept.
     chosen: SavedLights,
+    /// None when `scenes.json` couldn't be read. Then nothing may write it.
+    scenes: Option<SavedScenes>,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
     /// Somebody else sets them, or we may not, so we don't.
@@ -128,6 +140,7 @@ impl Core {
             desks: BTreeMap::new(),
             lights: Lights::default(),
             chosen: SavedLights::default(),
+            scenes: Some(SavedScenes::default()),
             others_light: None,
             looks_around_at: Moment::ZERO,
             waits: None,
@@ -170,6 +183,7 @@ impl Core {
     pub fn use_store(&mut self, store: Store) {
         self.chosen = store.lights();
         self.lights.pump(self.chosen.pump_lights);
+        self.scenes = store.scenes().ok();
         self.store = Some(store);
     }
 
@@ -231,6 +245,7 @@ impl Core {
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         self.tell_lights();
+        self.tell_scenes();
         loop {
             self.send_changes();
             self.look_around();
@@ -299,9 +314,9 @@ impl Core {
         let _ = self.lights.show(shows.then_some(look));
         let waits = self.waits.clone().filter(|_| *on);
         // The parts are filled in when the news goes out, and the hub has the connectors from [`Core::set_connectors`].
-        let (look, own) = (look.clone(), own.clone());
+        let (look, own, from_scene) = (look.clone(), own.clone(), self.chosen.from_scene.clone());
         let (parts, left_alone, connectors) = Default::default();
-        self.hub.lights(wire::Lights { on: *on, look, own, parts, left_alone, waits, connectors });
+        self.hub.lights(wire::Lights { on: *on, look, own, parts, left_alone, waits, connectors, from_scene });
     }
 
     /// Has OpenRGB told how many lights hang on a connector, when that is due. See [`crate::connectors`].
@@ -402,6 +417,10 @@ impl Core {
             // A new look for the whole PC isn't one for a part with a look of its own.
             self.lights.picked(|part| switched || part.is_none_or(|part| !self.chosen.own.contains_key(&part)));
         }
+        // Only the switch leaves a scene's look the scene's.
+        if look != self.chosen.look {
+            self.chosen.from_scene.all = None;
+        }
         (self.chosen.on, self.chosen.look) = (on, look);
         self.keep_lights()
     }
@@ -409,9 +428,103 @@ impl Core {
     fn set_every_part(&mut self, look: LightsLook) -> Result<(), RpcError> {
         checked(&look)?;
         self.chosen.look = look;
+        self.chosen.from_scene.all = None;
         self.chosen.follow(None);
         self.lights.picked(|_| true);
         self.keep_lights()
+    }
+
+    fn start_scene(&mut self, name: &str) -> Result<Started, RpcError> {
+        let scenes = self.scenes.as_ref().ok_or_else(unread)?;
+        let scene = scenes.find(name).cloned();
+        let scene = scene.ok_or_else(|| RpcError::new(rpc::code::INVALID_PARAMS, "There is no scene with that name."))?;
+        let mut skipped = Vec::new();
+        // First, because it can fail: then no lamp has changed.
+        self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
+        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps));
+        Ok(Started { skipped })
+    }
+
+    /// The scene's looks for the lights of the PC, for what is there now. A part with a look of its own that isn't there
+    /// keeps it. While the user left the lights to another program, nothing changes.
+    fn scene_lights(&mut self, name: &str, lights: &SceneLights, skipped: &mut Vec<Skipped>) -> Result<(), RpcError> {
+        if lights.is_empty() {
+            return Ok(());
+        }
+        let mut leave = |why: &str| {
+            skipped.push(Skipped::Lights { why: why.into() });
+            Ok(())
+        };
+        if !self.chosen.on {
+            return leave("Control Spawn doesn't set them. Switch that on in Lighting.");
+        }
+        let Some(here) = self.lights.here() else { return leave("None of them can be set right now.") };
+        let mut named: BTreeSet<LightPart> = lights.parts.keys().copied().collect();
+        if let Some(look) = &lights.all {
+            named.extend(self.chosen.own.keys());
+            self.chosen.look = look.clone();
+            self.chosen.from_scene.all = Some(name.to_owned());
+            here.iter().for_each(|part| self.chosen.follow(Some(*part)));
+        }
+        let left_alone = self.lights.left_alone();
+        skipped.extend(named.difference(&here).map(|part| {
+            let why = if left_alone.contains(part) { "It is left alone for now." } else { "It isn't there right now." };
+            Skipped::Part { part: *part, why: why.into() }
+        }));
+        for (part, look) in lights.parts.iter().filter(|(part, _)| here.contains(*part)) {
+            self.chosen.follow(Some(*part));
+            self.chosen.own.insert(*part, look.clone());
+            self.chosen.from_scene.parts.insert(*part, name.to_owned());
+        }
+        self.lights.picked(|_| true);
+        self.keep_lights()
+    }
+
+    /// Changes the list, and keeps it only if it could be saved.
+    fn change_scenes<T>(&mut self, change: impl FnOnce(&mut SavedScenes) -> Result<T, Refused>) -> Result<T, RpcError> {
+        let mut scenes = self.scenes.clone().ok_or_else(unread)?;
+        let done = change(&mut scenes).map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why))?;
+        if let Some(store) = &self.store {
+            store.save_scenes(&scenes).map_err(|why| not_kept("saved", &why))?;
+        }
+        self.scenes = Some(scenes);
+        self.tell_scenes();
+        Ok(done)
+    }
+
+    fn save_scene(&mut self, scene: Scene) -> Result<(), RpcError> {
+        let name = scene.name.clone();
+        match self.change_scenes(|scenes| scenes.put(scene))? {
+            // Only the capitals can differ.
+            Some(old) if old != name => self.scene_is_now(&old, Some(&name)),
+            _ => Ok(()),
+        }
+    }
+
+    fn rename_scene(&mut self, name: &str, to: &str) -> Result<(), RpcError> {
+        let old = self.change_scenes(|scenes| scenes.rename(name, to))?;
+        self.scene_is_now(&old, Some(to))
+    }
+
+    fn delete_scene(&mut self, name: &str) -> Result<(), RpcError> {
+        let old = self.change_scenes(|scenes| scenes.delete(name))?;
+        self.scene_is_now(&old, None)
+    }
+
+    /// What a scene asked for carries its new name, or ends with it. Nothing is sent: lamps and lights stay as they are.
+    fn scene_is_now(&mut self, old: &str, new: Option<&str>) -> Result<(), RpcError> {
+        match new {
+            Some(new) => self.hub.control().rename_scene(old, new),
+            None => self.hub.control().end(&Source::Scene(old.to_owned())),
+        }
+        let before = self.chosen.from_scene.clone();
+        self.chosen.from_scene.rename(old, new);
+        if before == self.chosen.from_scene { Ok(()) } else { self.keep_lights() }
+    }
+
+    fn tell_scenes(&mut self) {
+        let list = self.scenes.as_ref().map(|scenes| scenes.list().to_vec()).unwrap_or_default();
+        self.hub.scenes(list);
     }
 
     /// Also for a part that isn't there: it may be back later.
@@ -503,6 +616,10 @@ impl Core {
     fn asked(&mut self, ask: Ask, answer: Answer) {
         let result = match ask {
             Ask::SwitchOff(Plug { device }) => return self.switch_off(device, answer),
+            Ask::StartScene(scene) => return drop(answer.send(self.start_scene(&scene.name).map(|started| json!(started)))),
+            Ask::SaveScene(save) => self.save_scene(save.scene),
+            Ask::RenameScene(scene) => self.rename_scene(&scene.name, &scene.to),
+            Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
             Ask::SetLight { device, set } => self.hub.set(&device, &set),
@@ -524,7 +641,7 @@ impl Core {
             }
         };
         // Whoever asked may have gone.
-        let _ = answer.send(result);
+        let _ = answer.send(result.map(|()| json!({})));
     }
 
     /// Sends it once. Nothing is noted, so nothing sends it again, whatever happens.
@@ -541,7 +658,7 @@ impl Core {
         }
         tokio::spawn(async move {
             let went = answered.await.unwrap_or_else(|_| Err(RpcError::new(code::OFFLINE, "The plugin has stopped.")));
-            let _ = answer.send(went.map_err(may_be_on));
+            let _ = answer.send(went.map(|()| json!({})).map_err(may_be_on));
         });
     }
 
@@ -654,6 +771,10 @@ fn checked(look: &LightsLook) -> Result<(), RpcError> {
     Lights::check(look).map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why.to_string()))
 }
 
+fn unread() -> RpcError {
+    RpcError::new(rpc::code::INTERNAL, "scenes.json couldn't be read, so scenes can't be used or changed.")
+}
+
 fn cannot() -> RpcError {
     RpcError::new(code::NOT_ALLOWED, "This version of the core can't do that yet.")
 }
@@ -665,8 +786,8 @@ fn not_kept(what: &str, why: &io::Error) -> RpcError {
 
 #[cfg(test)]
 mod tests {
-    use cs_ipc::core::LightPart;
-    use cs_model::PartKind;
+    use cs_model::{CapabilityKind, PartKind};
+    use cs_plugin_protocol::messages::HealthState;
 
     use super::*;
     use crate::lights::FRAME;
@@ -733,6 +854,154 @@ mod tests {
         switch_off_and_on(&mut core);
         assert_eq!(tried(&mut core, now), [""; 0]);
         assert_eq!(tried(&mut core, now + FRAME * 2), ["board", "memory"]);
+    }
+
+    /// Lights on: memory, and a board without connectors.
+    fn lit() -> Core {
+        let (mut core, _) = Core::new();
+        core.colour_memory_too();
+        core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        core
+    }
+    fn dimmed(brightness: f64) -> LightsLook {
+        LightsLook { brightness, ..LightsLook::default() }
+    }
+    fn named(name: &str) -> Scene {
+        Scene { name: name.into(), ..Scene::default() }
+    }
+
+    #[test]
+    fn a_scene_sets_the_pc_s_lights_that_are_there_and_says_the_rest() {
+        let mut core = lit();
+        for (part, brightness) in [(LightPart::Pump, 0.2), (LightPart::Board, 0.3)] {
+            core.set_part(PartLook { part, look: Some(dimmed(brightness)) }).unwrap();
+        }
+        let parts = [(LightPart::Memory, dimmed(0.6)), (LightPart::CaseFans, dimmed(0.7))].into();
+        let lights = SceneLights { all: Some(dimmed(0.5)), parts };
+        core.save_scene(Scene { lights, ..named("Dim") }).unwrap();
+
+        let started = core.start_scene("dim").unwrap();
+        let skipped = started.skipped.iter().map(|skipped| match skipped {
+            Skipped::Part { part, .. } => *part,
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(skipped.collect::<Vec<_>>(), [LightPart::CaseFans, LightPart::Pump]);
+        assert_eq!(core.chosen.look, dimmed(0.5));
+        // The board follows the whole PC now, and the pump that isn't there keeps what it had.
+        assert_eq!(core.chosen.own, [(LightPart::Memory, dimmed(0.6)), (LightPart::Pump, dimmed(0.2))].into());
+        let from = |core: &Core| (core.chosen.from_scene.all.clone(), core.chosen.from_scene.parts.clone());
+        let dim = Some("Dim".to_owned());
+        assert_eq!(from(&core), (dim.clone(), [(LightPart::Memory, "Dim".to_owned())].into()));
+
+        // What a person changes is theirs from then on. The switch alone changes no look.
+        core.set_part(PartLook { part: LightPart::Memory, look: Some(dimmed(0.1)) }).unwrap();
+        core.set_lights(false, dimmed(0.5)).unwrap();
+        assert_eq!(from(&core), (dim.clone(), BTreeMap::new()));
+        core.set_lights(true, dimmed(0.9)).unwrap();
+        assert_eq!(from(&core), (None, BTreeMap::new()));
+        core.start_scene("Dim").unwrap();
+        core.set_every_part(dimmed(0.5)).unwrap();
+        assert_eq!(from(&core), (None, BTreeMap::new()), "also when they pick the same");
+    }
+
+    #[test]
+    fn a_scene_doesn_t_touch_memory_that_is_left_alone() {
+        let (mut core, _) = Core::new();
+        core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        let lights = SceneLights { all: None, parts: [(LightPart::Memory, dimmed(0.6))].into() };
+        core.save_scene(Scene { lights, ..named("Memory") }).unwrap();
+        let started = core.start_scene("Memory").unwrap();
+        let why = "It is left alone for now.".to_owned();
+        assert_eq!(started.skipped, [Skipped::Part { part: LightPart::Memory, why }]);
+        assert!(core.chosen.own.is_empty() && core.chosen.from_scene.is_empty());
+    }
+
+    #[test]
+    fn a_scene_leaves_the_lights_alone_that_aren_t_ours_or_aren_t_there() {
+        let (mut core, _) = Core::new();
+        core.lights.are(&[device("memory", PartKind::Memory, 10)]);
+        let left_alone = |core: &mut Core| {
+            let before = core.chosen.clone();
+            let started = core.start_scene("Work").unwrap();
+            assert!(matches!(started.skipped[..], [Skipped::Lights { .. }]), "{started:?}");
+            assert_eq!(core.chosen, before);
+        };
+        left_alone(&mut core);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        core.lights.are(&[]);
+        left_alone(&mut core);
+    }
+
+    #[test]
+    fn a_new_name_goes_along_and_a_deleted_scene_leaves_the_looks() {
+        let mut core = lit();
+        core.start_scene("Work").unwrap();
+        let look = core.chosen.look.clone();
+        core.rename_scene("work", "Day").unwrap();
+        assert_eq!(core.chosen.from_scene.all.as_deref(), Some("Day"));
+        core.save_scene(named("DAY")).unwrap();
+        assert_eq!(core.chosen.from_scene.all.as_deref(), Some("DAY"));
+        core.delete_scene("day").unwrap();
+        assert!(core.chosen.from_scene.is_empty());
+        assert_eq!(core.chosen.look, look);
+        assert!(core.start_scene("DAY").unwrap_err().message.contains("no scene"));
+    }
+
+    struct NoVault;
+    impl crate::store::Vault for NoVault {
+        fn seal(&self, _: &[u8], _: &[u8]) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn open(&self, _: &[u8], _: &[u8]) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    #[test]
+    fn scenes_are_kept_and_a_file_that_can_t_be_read_is_not_written_over() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-core-scenes-{}", std::process::id()));
+        let open = || {
+            let (mut core, _) = Core::new();
+            core.use_store(Store::new(folder.clone(), NoVault));
+            core
+        };
+        let count = |core: &Core| core.scenes.as_ref().map(|scenes| scenes.list().len());
+        let mut core = open();
+        core.save_scene(named("Mine")).unwrap();
+        assert_eq!(count(&open()), Some(7));
+        assert_eq!(core.save_scene(named(" ")).unwrap_err().code, rpc::code::INVALID_PARAMS);
+
+        // What couldn't be saved didn't happen.
+        std::fs::create_dir(folder.join("scenes.new")).unwrap();
+        assert_eq!(core.delete_scene("Mine").unwrap_err().code, rpc::code::INTERNAL);
+        assert_eq!(count(&core), Some(7));
+
+        // Neither does a scene start for the lamps when the look of the PC's lights couldn't be kept.
+        core.colour_memory_too();
+        core.lights.are(&[device("memory", PartKind::Memory, 10)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        let lamp: DeviceId = "com.example.lamp:1".parse().unwrap();
+        let now = core.now();
+        let (name, capabilities) = ("Desk".to_owned(), vec![CapabilityKind::Light]);
+        core.hub.heard(Event::Added { device: lamp.clone(), name, model: None, capabilities }, now);
+        core.hub.heard(Event::Health { device: lamp, state: HealthState::Online, reason: None }, now);
+        std::fs::create_dir(folder.join("lights.new")).unwrap();
+        assert_eq!(core.start_scene("Work").unwrap_err().code, rpc::code::INTERNAL);
+        assert_eq!(core.hub.next_change(now), None);
+        std::fs::remove_dir(folder.join("lights.new")).unwrap();
+        core.start_scene("Work").unwrap();
+        assert!(core.hub.next_change(now).is_some());
+
+        std::fs::remove_file(folder.join("scenes.json")).unwrap();
+        std::fs::create_dir(folder.join("scenes.json")).unwrap();
+        let mut core = open();
+        assert_eq!(count(&core), None);
+        for refused in [core.start_scene("Work").map(drop), core.save_scene(named("Mine")), core.delete_scene("Work")] {
+            assert!(refused.unwrap_err().message.contains("couldn't be read"));
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

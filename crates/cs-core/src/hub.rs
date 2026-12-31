@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, By, Health, PluginState, Snapshot};
+use cs_ipc::core::{self as wire, By, Health, PluginState, Scene, SceneLamps, Skipped, Snapshot};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
 use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};
@@ -29,6 +29,7 @@ pub struct Hub {
     lights: Option<wire::Lights>,
     /// Part of `lights`, but it follows the devices, so it comes on its own.
     offered: Vec<wire::Connector>,
+    scenes: Vec<Scene>,
     changed: bool,
     told: Snapshot,
 }
@@ -142,6 +143,44 @@ impl Hub {
         self.control.ask(device.clone(), want(set.get()), Source::App, Until::GiveBack);
         self.changed = true;
         Ok(())
+    }
+
+    /// The scenes the window can show. The hub only passes them on.
+    pub fn scenes(&mut self, scenes: Vec<Scene>) {
+        self.scenes = scenes;
+        self.changed = true;
+    }
+
+    /// The user picks a scene. Only lamps that are there now get its wishes, so none is changed by it later. A plug or
+    /// an appliance is never touched, also when it has a light. Says what was left out.
+    pub fn start_scene(&mut self, name: &str, lamps: &SceneLamps) -> Vec<Skipped> {
+        let mut wants = Vec::new();
+        let mut skipped = Vec::new();
+        for (id, known) in &self.devices {
+            let Some(set) = lamps.own.get(id).or(lamps.all.as_ref()).filter(|set| says_something(set)) else { continue };
+            if !known.is_lamp() {
+                continue;
+            }
+            if matches!(known.health, Health::Online | Health::Slow) {
+                wants.push((id.clone(), want(set.get())));
+            } else {
+                let why = known.reason.clone().unwrap_or_else(|| "It isn't answering.".into());
+                skipped.push(Skipped::Lamp { device: id.clone(), name: Some(known.name.clone()), why });
+            }
+        }
+        // And those the scene names that aren't lamps here.
+        for (id, _) in lamps.own.iter().filter(|(_, set)| says_something(set)) {
+            let known = self.devices.get(id);
+            if known.is_some_and(Known::is_lamp) {
+                continue;
+            }
+            let why = if known.is_some() { "A scene only sets lamps." } else { "It isn't there." };
+            let name = known.map(|known| known.name.clone());
+            skipped.push(Skipped::Lamp { device: id.clone(), name, why: why.into() });
+        }
+        self.control.pick_scene(name, wants);
+        self.changed = true;
+        skipped
     }
 
     /// The scene, or whatever else is below the user's own change, shows again.
@@ -366,11 +405,21 @@ impl Hub {
             setup: plugin.setup.clone(),
         });
         let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights }
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes: self.scenes.clone() }
     }
 }
 
+fn says_something(set: &LightSet) -> bool {
+    *set.get() != LightState::default()
+}
+
 impl Known {
+    /// A scene may set it. Anything that can also be a plug or an appliance is not for scenes.
+    fn is_lamp(&self) -> bool {
+        let has = |kind| self.capabilities.contains(&kind);
+        has(CapabilityKind::Light) && !has(CapabilityKind::Switch) && !has(CapabilityKind::Appliance)
+    }
+
     /// Takes what the lamp says, and returns what somebody else changed.
     fn hears(&mut self, state: &LightState, now: Moment) -> Want {
         let quiet = |sent: Option<Moment>| !self.busy && sent.is_none_or(|at| now.saturating_sub(at) >= SETTLES_WITHIN);

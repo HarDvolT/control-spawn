@@ -216,6 +216,7 @@ fn open(
             }
         }
     } else {
+        window.set_service(core::is_a_service());
         core = start_core();
         follow(window.as_weak(), shown.clone(), asked)?;
     }
@@ -400,6 +401,8 @@ impl Shown {
     /// Today's service doesn't answer. The new core may, and it knows its own devices.
     fn no_service(&self, window: &MainWindow) {
         if self.core().is_none() {
+            // Nothing is shown anew here, and a core that went has to be told as gone.
+            window.set_core(false);
             return window.set_link(Link::Gone);
         }
         self.show(window, State { alone: true, ..State::default() });
@@ -879,18 +882,11 @@ fn effect_row(effect: &Effect) -> EffectRow {
     EffectRow { name: effect.name.into(), c0, c1, c2, c3, c4 }
 }
 
-/// Starts the program that runs the plugins, when it lies beside this one. It ends when nobody holds its input any
-/// more. If one runs already, the new one sees that and ends by itself.
-///
-/// Not where the core is a service: while that one restarts, ours would take its pipe's name and keep it out.
+/// Starts the program that runs the plugins, when it lies beside this one and the core is no service: see
+/// [`core::own_core`]. It ends when nobody holds its input any more. If one runs already, the new one sees that and ends
+/// by itself.
 fn start_core() -> Option<Child> {
-    if core::is_a_service() {
-        return None;
-    }
-    let program = std::env::current_exe().ok()?.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
-    if !program.is_file() {
-        return None;
-    }
+    let program = core::own_core(core::is_a_service(), &std::env::current_exe().ok()?)?;
     let mut command = Command::new(program);
     command.arg("--while-watched").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -913,7 +909,7 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
             let shown = its.clone();
             for_core
                 .upgrade_in_event_loop(move |window| match news {
-                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(snapshot)),
+                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot)),
                     core::News::Gone => shown.heard_core(&window, None),
                     core::News::Refused(why) => window.set_hint(why.into()),
                 })
