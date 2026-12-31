@@ -246,22 +246,39 @@ function Restore-Previous {
     Write-Host 'The earlier version runs again. Open Control Spawn Preview from the Start menu.'
 }
 
+# Windows keeps the account's registry loaded after the service is gone, and its files can't be deleted then. Only for a
+# service's own account (S-1-5-80), never for a person's.
+function Dismount-Registry([string]$Sid) {
+    if ($Sid -notmatch '^S-1-5-80(-\d+){5}$') { throw "$Sid is not a service's account." }
+    # What reg.exe says about a failure must not end the script: the profile may go all the same.
+    $ErrorActionPreference = 'Continue'
+    foreach ($hive in "HKU\${Sid}_Classes", "HKU\$Sid") {
+        $said = @(& "$env:SystemRoot\System32\reg.exe" unload $hive 2>&1) | Select-Object -First 1
+        Write-Host "Unloading ${hive}: $LASTEXITCODE $said"
+    }
+}
+
 # The account's profile holds what Windows keeps for the boxed plugins, and the key for the locked passwords. After the
 # service has ended, Windows can hold on to it for a while.
 function Remove-Profile([string]$Sid) {
     $left = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
     if (!$left) { return }
     $folder = $left.LocalPath
+    Dismount-Registry $Sid
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        try {
-            Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance
-            # Windows' record of it can go while its files stay.
-            if (Test-Path -LiteralPath $folder) { throw "$folder is still there." }
+        # Not as an error that ends a command: each of those is a line in the log, once for every try.
+        $problem = $null
+        Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance -ErrorAction SilentlyContinue -ErrorVariable problem
+        # Windows' record of it can go while its files stay.
+        if (!(Test-Path -LiteralPath $folder)) {
             Write-Host "The service's profile was gone after $([int]$clock.Elapsed.TotalSeconds) s."
             return
-        } catch {
-            if ($clock.Elapsed.TotalSeconds -ge 60) { Write-Warning "The service's profile stays: $_"; break }
+        }
+        if ($clock.Elapsed.TotalSeconds -ge 15) {
+            $why = if ($problem) { "$($problem[0])" } else { "$folder is still there." }
+            Write-Warning "The service's profile stays: $why"
+            break
         }
         Start-Sleep -Seconds 1
     }
