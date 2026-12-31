@@ -1195,6 +1195,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-internet"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "cs-ipc"
 version = "0.0.0"
 dependencies = [
