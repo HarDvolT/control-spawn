@@ -1,17 +1,17 @@
 //! What the user typed in for a plugin. Settings are plain JSON, one file for each plugin. Secrets are files of their
 //! own, locked by a [`Vault`]. The plugin's own folder has none of this, so it can't change it behind our back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use cs_ipc::core::{Asked, FromScene, LightPart, LightsLook};
 use cs_model::{DeviceId, MOST_LIGHTS, MOST_ZONES, PluginId};
 pub use cs_plugin_protocol::limits::LONGEST_SECRET;
-use cs_rules::{MAX_TEXT, NotLoaded};
+use cs_rules::NotLoaded;
 use serde_json::{Map, Value, json};
 
 use crate::lights::Lights;
@@ -177,7 +177,8 @@ pub struct Store {
     folder: PathBuf,
     vault: Box<dyn Vault>,
     notes: Mutex<Vec<Note>>,
-    lights_unread: AtomicBool,
+    /// Files that are there and couldn't be read. Nothing is written to them.
+    unread: Mutex<BTreeSet<PathBuf>>,
 }
 
 struct Note {
@@ -188,7 +189,7 @@ struct Note {
 
 impl Store {
     pub fn new(folder: PathBuf, vault: impl Vault + 'static) -> Self {
-        Self { folder, vault: Box::new(vault), notes: Mutex::default(), lights_unread: AtomicBool::new(false) }
+        Self { folder, vault: Box::new(vault), notes: Mutex::default(), unread: Mutex::default() }
     }
 
     /// What the user should know about files that couldn't be used, until they close it.
@@ -223,7 +224,9 @@ impl Store {
         let whole = |text: &Vec<u8>| text.len() as u64 <= LONGEST;
         let used = read_up_to(file, LONGEST).and_then(|text| {
             let Some(text) = text else { return Ok(None) };
-            match Some(text).filter(whole).map(|text| read(&text)).transpose()?.flatten() {
+            // Some editors put a mark before the text.
+            let used = |text: Vec<u8>| read(text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text));
+            match Some(text).filter(whole).map(used).transpose()?.flatten() {
                 Some(used) => Ok(Some(used)),
                 None => set_aside(file).map(|aside| {
                     self.note(format!("{what} couldn't be read. {now} The old file is kept as {aside}."));
@@ -231,9 +234,30 @@ impl Store {
                 }),
             }
         });
+        match used {
+            Ok(_) => drop(self.unread().remove(file)),
+            Err(_) => drop(self.unread().insert(file.to_owned())),
+        }
         used.inspect_err(|_| {
-            self.note(format!("{what} can't be read. The file is left as it is, and nothing new is saved in it."));
+            self.note(format!(
+                "{what} can't be read. The file is left as it is, and nothing new is saved in it until the next start."
+            ));
         })
+    }
+
+    fn save(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.unread().contains(file) {
+            return Err(io::Error::other("the old file couldn't be read, so it is left as it is"));
+        }
+        // What is written must be read back, and not be taken for damaged.
+        if bytes.len() as u64 > LONGEST {
+            return Err(io::Error::other("there is too much in it"));
+        }
+        replace(file, bytes)
+    }
+
+    fn unread(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Nothing typed in yet is an empty form. `name` is what the user calls the plugin.
@@ -246,7 +270,7 @@ impl Store {
     }
 
     pub fn save_settings(&self, plugin: &PluginId, settings: &Map<String, Value>) -> io::Result<()> {
-        save(&self.settings_file(plugin), &serde_json::to_vec_pretty(settings)?)
+        self.save(&self.settings_file(plugin), &serde_json::to_vec_pretty(settings)?)
     }
 
     /// Whether the core sets the lights of the PC, and to what. No file, or one that can't be used, is off.
@@ -256,15 +280,11 @@ impl Store {
             let file = serde_json::from_slice(text).ok().filter(|file: &Value| file.is_object() || file.is_array());
             Ok(file.map(SavedLights::read))
         });
-        self.lights_unread.store(lights.is_err(), Ordering::Relaxed);
         lights.ok().flatten().unwrap_or_default()
     }
 
     pub fn save_lights(&self, lights: &SavedLights) -> io::Result<()> {
-        if self.lights_unread.load(Ordering::Relaxed) {
-            return Err(io::Error::other("lights.json couldn't be read, so it is left as it is"));
-        }
-        save(&self.folder.join("lights.json"), &serde_json::to_vec_pretty(&lights.write())?)
+        self.save(&self.folder.join("lights.json"), &serde_json::to_vec_pretty(&lights.write())?)
     }
 
     /// No file gives the six to begin with.
@@ -277,7 +297,7 @@ impl Store {
     }
 
     pub fn save_scenes(&self, scenes: &SavedScenes) -> io::Result<()> {
-        save(&self.folder.join("scenes.json"), &serde_json::to_vec_pretty(&scenes.write())?)
+        self.save(&self.folder.join("scenes.json"), &serde_json::to_vec_pretty(&scenes.write())?)
     }
 
     /// No file is no rules. One from another version is an error: it stays where it is.
@@ -295,17 +315,20 @@ impl Store {
 
     pub fn save_rules(&self, rules: &SavedRules) -> io::Result<()> {
         let text = rules.write().map_err(io::Error::other)?;
-        save(&self.folder.join("rules.json"), text.as_bytes())
+        self.save(&self.folder.join("rules.json"), text.as_bytes())
     }
 
     /// What was running. No file, or one that can't be used, is nothing.
     pub fn rule_state(&self) -> Journal {
-        let text = read_up_to(&self.folder.join("rules-state.json"), MAX_TEXT as u64).ok().flatten();
-        Journal::read(text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default())
+        let now = "A lamp or a light that a rule had changed may stay as it is.";
+        let state = self.load(&self.folder.join("rules-state.json"), "What your rules were doing", now, |text| {
+            Ok(serde_json::from_slice(text).ok().filter(Value::is_object).map(Journal::read))
+        });
+        state.ok().flatten().unwrap_or_default()
     }
 
     pub fn save_rule_state(&self, state: &Value) -> io::Result<()> {
-        replace(&self.folder.join("rules-state.json"), &serde_json::to_vec_pretty(state)?)
+        self.save(&self.folder.join("rules-state.json"), &serde_json::to_vec_pretty(state)?)
     }
 
     /// None when there is none.
@@ -343,7 +366,16 @@ fn purpose(plugin: &PluginId, name: &str) -> String {
 
 /// None when there is no file. Never takes more than one byte beyond `longest`.
 fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
-    let open = match File::open(file) {
+    let mut open = File::open(file);
+    for _ in 0..5 {
+        // Windows' words for a file that another program has open, such as a virus scanner: 32 and 33.
+        if !cfg!(windows) || !matches!(&open, Err(error) if matches!(error.raw_os_error(), Some(32 | 33))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        open = File::open(file);
+    }
+    let open = match open {
         Ok(open) => open,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -361,14 +393,6 @@ fn set_aside(file: &Path) -> io::Result<String> {
     let to = names.iter().min_by_key(|to| written(to)).ok_or(io::ErrorKind::NotFound)?;
     fs::rename(file, to)?;
     Ok(to.file_name().unwrap_or_default().to_string_lossy().into_owned())
-}
-
-/// What is written must be read back, and not be taken for damaged.
-fn save(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    if bytes.len() as u64 > LONGEST {
-        return Err(io::Error::other("there is too much in it"));
-    }
-    replace(file, bytes)
 }
 
 /// The old file stays whole until the new one is, also when the power goes.
@@ -516,7 +540,7 @@ mod tests {
         for (i, text) in damaged.into_iter().enumerate() {
             fs::write(&file, text).unwrap();
             // As if a day lay between them.
-            let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400 * (1 + i as u64));
+            let then = std::time::UNIX_EPOCH + Duration::from_secs(86_400 * (1 + i as u64));
             File::options().write(true).open(&file).unwrap().set_modified(then).unwrap();
             assert_eq!(store.scenes().unwrap(), SavedScenes::default());
             assert!(!file.exists());
@@ -554,6 +578,71 @@ mod tests {
         assert_eq!(fs::read_to_string(folder.join("lights.json")).unwrap(), "{");
         let notes = store.notes();
         assert!(notes.len() == 2 && notes.iter().all(|note| note.contains("can't be read. ")), "{notes:?}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_rules_were_doing_is_not_lost_either() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-doing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let store = Store::new(folder.clone(), Pretend);
+        let file = folder.join("rules-state.json");
+        fs::create_dir_all(&file).unwrap();
+        assert_eq!(store.rule_state(), Journal::default());
+        // Also once it could be written again: this core never knew what was in it.
+        fs::remove_dir(&file).unwrap();
+        assert!(store.save_rule_state(&json!({})).is_err() && !file.exists());
+        assert_eq!(store.notes().len(), 1);
+
+        let next = Store::new(folder.clone(), Pretend);
+        next.save_rule_state(&json!({})).unwrap();
+        assert!(next.notes().is_empty());
+        fs::write(&file, "[]").unwrap();
+        assert_eq!(next.rule_state(), Journal::default());
+        assert_eq!(fs::read_to_string(folder.join("rules-state.damaged")).unwrap(), "[]");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_mark_before_the_text_is_no_damage() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-mark-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let store = Store::new(folder.clone(), Pretend);
+        let marked = |name: &str, text: Value| fs::write(folder.join(name), format!("\u{feff}{text}")).unwrap();
+        marked("lights.json", json!({ "on": true, "look": look("Fire") }));
+        marked("scenes.json", json!({ "scenes": [] }));
+        marked("rules.json", json!({ "version": 1, "rules": [] }));
+        assert!(store.lights().on && store.scenes().unwrap().list().is_empty() && store.rules().is_ok());
+        assert_eq!(store.notes(), [""; 0]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_holds_is_tried_again_and_never_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = std::env::temp_dir().join(format!("controlspawn-held-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("lights.json");
+        let text = json!({ "on": true, "look": look("Fire") }).to_string();
+        fs::write(&file, &text).unwrap();
+        let hold = || File::options().read(true).share_mode(0).open(&file).unwrap();
+
+        // For a moment, as a virus scanner does.
+        let (store, held) = (Store::new(folder.clone(), Pretend), hold());
+        let lets_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(held);
+        });
+        assert!(store.lights().on && store.notes().is_empty());
+        lets_go.join().unwrap();
+
+        // All the time.
+        let held = hold();
+        assert!(!store.lights().on);
+        drop(held);
+        assert!(store.save_lights(&SavedLights::default()).is_err());
+        assert_eq!((fs::read_to_string(&file).unwrap(), store.notes().len()), (text, 1));
         fs::remove_dir_all(folder).unwrap();
     }
 
