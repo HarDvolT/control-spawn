@@ -358,6 +358,38 @@ async fn a_device_that_starts_to_save_gets_no_more_colours() {
     core.abort();
 }
 
+/// The core refuses to switch a device whose description is old, and a refusal ends the connection. All devices would
+/// be set up again, and lights can flash.
+#[tokio::test]
+async fn one_device_that_saves_does_not_cost_the_others_their_connection() {
+    let saving = |active| theirs::board(&[theirs::DIRECT, ("Static", theirs::SAVES)], active, &[(8, 8, 8)]);
+    let openrgb = Pretend::default();
+    {
+        let mut state = openrgb.0.lock().unwrap();
+        // The first one leaves the mode when it is told to, the second never does, and the third has no such mode.
+        state.devices = vec![saving(1), saving(1), theirs::board(&[theirs::DIRECT], 0, &[(48, 48, 48)])];
+        state.switched.insert(0, saving(0));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    until(&door, |s| s.devices.len() == 3 && s.devices.iter().all(|d| d.health == Health::Online)).await;
+    // Longer than a description counts.
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    door.ask(look("RainbowWave", Rgb { r: 0, g: 0, b: 0 })).await.unwrap();
+    // The waits of the second one get longer than that too.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    core.abort();
+    let state = openrgb.0.lock().unwrap();
+    let coloured: Vec<_> = (0..3).map(|device| state.colours.iter().any(|c| c.1 == device)).collect();
+    assert_eq!(coloured, [true, false, true]);
+    assert_eq!(state.heard.iter().filter(|kind| **kind == 50).count(), 1, "one connection for all of it");
+    assert!(state.heard.iter().filter(|kind| **kind == 1100).count() >= 5, "the second one is asked again and again");
+}
+
 #[tokio::test]
 async fn a_hidden_openrgb_is_only_asked_until_it_is_shown() {
     static SHOWN: AtomicBool = AtomicBool::new(false);

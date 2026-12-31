@@ -145,7 +145,7 @@ async fn follow(
     let mut answer_by = Instant::now();
     let mut listens_next = Instant::now() + LISTENS_EVERY;
     // These colours wait until their device was looked at again.
-    let mut held: Option<Frame> = None;
+    let mut held: Option<(Frame, Told)> = None;
     loop {
         if !send.is_empty() {
             answer_by = Instant::now() + client.reply_timeout().unwrap_or_default();
@@ -153,7 +153,6 @@ async fn follow(
         let waits = client.reply_timeout().is_some();
         let mut frame = None;
         if !waits && send.is_empty() {
-            let looked = held.is_some();
             let next = match held.take() {
                 Some(next) => Some(next),
                 None => tokio::select! {
@@ -162,15 +161,15 @@ async fn follow(
                         send = client.refresh()?;
                         continue;
                     }
-                    Some(next) = frames.recv() => Some(next),
+                    Some(next) = frames.recv() => Some((next, Told::Nothing)),
                     () = sleep_until(listens_next) => None,
                 },
             };
-            if let Some(next) = next {
-                match lights.step(&mut client, &next, looked) {
+            if let Some((next, told)) = next {
+                match lights.step(&mut client, &next, told) {
                     Ok(Step::Send(bytes)) => (send, frame) = (bytes, Some(next)),
-                    Ok(Step::Look(bytes)) => {
-                        (send, held) = (bytes, Some(next));
+                    Ok(Step::Look(bytes, told)) => {
+                        (send, held) = (bytes, Some((next, told)));
                         continue;
                     }
                     Err(error) => {
@@ -188,7 +187,7 @@ async fn follow(
         if changed {
             // OpenRGB may have set the devices up again, each in a mode of its own.
             lights.shown.clear();
-            if let Some(held) = held.take() {
+            if let Some((held, _)) = held.take() {
                 let _ = held.done.send(Err(sdk::Error::Offline));
             }
         }
@@ -229,7 +228,15 @@ enum Step {
     /// The colours.
     Send(Vec<u8>),
     /// A question about the device. The colours go out after its answer.
-    Look(Vec<u8>),
+    Look(Vec<u8>, Told),
+}
+
+/// What a device was told for the colours that wait.
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    Nothing,
+    /// To leave a mode that saves.
+    ToSwitch,
 }
 
 struct Lights<'a> {
@@ -245,19 +252,23 @@ struct Lights<'a> {
 }
 
 impl Lights<'_> {
-    /// `looked` says that the device was described just now, for these colours.
-    fn step(&self, client: &mut Client, frame: &Frame, looked: bool) -> sdk::Result<Step> {
+    /// One step at a time. The app refuses to switch a device whose description is old, and a refusal ends the
+    /// connection for all of them. So the question goes first, alone.
+    fn step(&self, client: &mut Client, frame: &Frame, told: Told) -> sdk::Result<Step> {
         let number = self.here.iter().position(|id| *id == frame.device).ok_or(sdk::Error::Offline)?;
         let device = client.devices().get(number).ok_or(sdk::Error::Offline)?;
         let old = device.could_save() && self.looked.get(number).is_none_or(|at| at.elapsed() >= LOOKS_AGAIN_AFTER);
-        let look = |client: &mut Client, saves: bool| {
-            let leaves = if saves { client.set_direct_mode(number)? } else { Vec::new() };
-            Ok([leaves, client.check(number)?].concat())
-        };
-        match device.colors_are_saved() {
-            true if looked => Err(refused(Error::SavesToDevice)),
-            saves if saves || old && !looked => look(client, saves).map(Step::Look).map_err(refused),
-            _ => self.colors(client, frame).map(Step::Send),
+        if old {
+            return Ok(Step::Look(client.check(number).map_err(refused)?, told));
+        }
+        match (device.colors_are_saved(), told) {
+            (false, _) => self.colors(client, frame).map(Step::Send),
+            (true, Told::ToSwitch) => Err(refused(Error::SavesToDevice)),
+            (true, Told::Nothing) => {
+                let switch = client.set_direct_mode(number).map_err(refused)?;
+                let look = client.check(number).map_err(refused)?;
+                Ok(Step::Look([switch, look].concat(), Told::ToSwitch))
+            }
         }
     }
 
