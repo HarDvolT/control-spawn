@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Look } from "tokens.slint";
-import { Label, Glass, Button, Entry } from "parts.slint";
+import { Label, Glass, Button, IconButton, Entry } from "parts.slint";
 import { Choices, Question } from "rules.slint";
 
 export struct SceneRow { name: string, words: string, lit: bool, colour: color, on: bool }
@@ -12,13 +12,16 @@ export struct SceneFormRow {
     lamp: int,
     lamps-words: string,
     said: string, // why it wasn't saved
+    waiting: bool, // sent, and the core hasn't answered
     asks: bool, // "Delete this scene?"
     delete-words: string,
 }
 
 component SceneTile inherits Rectangle {
     in property <SceneRow> scene;
+    in property <bool> first;
     callback begin();
+    callback put-first();
     callback change();
     border-radius: 18px;
     background: #FFFFFF0D;
@@ -52,6 +55,7 @@ component SceneTile inherits Rectangle {
                 spacing: 10px;
                 if root.scene.on: Label { text: "On"; color: Look.soft; vertical-alignment: center; }
                 if !root.scene.on: Button { text: "Start"; clicked => { root.begin(); } }
+                if !root.first: IconButton { name: "Put " + root.scene.name + " first"; icon: @image-url("icons/up.svg"); clicked => { root.put-first(); } }
                 Button { text: "Change"; clicked => { root.change(); } }
             }
         }
@@ -130,7 +134,7 @@ component SceneForm inherits VerticalLayout {
         if root.form.known: Button { text: "Delete"; clicked => { root.ask-delete(); } escaped => { root.cancel(); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: "Cancel"; clicked => { root.cancel(); } escaped => { root.cancel(); } }
-        Button { text: "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
+        Button { text: root.form.waiting ? "Saving…" : "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
     }
     if root.form.asks: HorizontalLayout {
         spacing: 10px;
@@ -146,6 +150,7 @@ export component ScenesPage inherits Rectangle {
     in property <bool> can-edit;
     in property <[SceneRow]> scenes;
     callback begin(int);
+    callback put-first(int);
     in property <bool> editing;
     in property <SceneFormRow> form;
     in property <[string]> lights;
@@ -174,7 +179,7 @@ export component ScenesPage inherits Rectangle {
                 Label { text: "Your scenes"; font-size: 24px; font-weight: 500; horizontal-stretch: 1; vertical-alignment: center; }
                 if root.can-edit: Button { text: "New scene"; main: true; clicked => { root.change(-1); } }
             }
-            if root.can-edit: Label { text: "One press on Overview sets your PC's lights and your lamps together. A scene never touches a fan, a plug or an appliance."; color: Look.soft; wrap: word-wrap; overflow: clip; }
+            if root.can-edit: Label { text: "One press sets your PC's lights and your lamps together. The first four are on Overview. A scene never touches a fan, a plug or an appliance."; color: Look.soft; wrap: word-wrap; overflow: clip; }
             if !root.can-edit: Label { text: "Scenes can be changed here once there is a lamp, or lights of your PC that this app sets."; color: Look.muted; wrap: word-wrap; overflow: clip; }
             if root.can-edit && root.scenes.length == 0: Label { text: "No scenes yet."; color: Look.muted; }
             if root.can-edit && root.scenes.length > 0: scroll := ScrollView {
@@ -191,7 +196,7 @@ export component ScenesPage inherits Rectangle {
                     padding-right: 18px;
                     alignment: start;
                     spacing: 8px;
-                    for seen[i] in root.scenes: SceneTile { scene: seen; begin => { root.begin(i); } change => { root.change(i); } }
+                    for seen[i] in root.scenes: SceneTile { scene: seen; first: i == 0; put-first => { root.put-first(i); } begin => { root.begin(i); } change => { root.change(i); } }
                 }
             }
         }

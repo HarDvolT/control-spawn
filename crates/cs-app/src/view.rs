@@ -72,7 +72,8 @@ const MOST_SCENES: usize = 4;
 
 pub fn home(state: &State) -> Home {
     let all = scenes::list(state);
-    let shown = first_scenes(&all.names);
+    // The user puts the core's in order.
+    let shown = if all.of_core { all.names.iter().copied().take(MOST_SCENES).collect() } else { first_scenes(&all.names) };
     let (radiator, case_fans, pump) = fans(&state.fans);
     Home {
         cpu: degrees(state.system.cpu_temp),

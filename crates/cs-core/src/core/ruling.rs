@@ -587,8 +587,8 @@ pub(crate) mod tests {
                 pc.core.set_lights(true, LightsLook::default()).unwrap();
             }
             if pc.core.scenes.as_ref().unwrap().find("Dim").is_none() {
-                pc.core.save_scene(scene("Dim", 10, 0.2)).unwrap();
-                pc.core.save_scene(scene("Bright", 90, 0.9)).unwrap();
+                pc.core.put_scene(scene("Dim", 10, 0.2)).unwrap();
+                pc.core.put_scene(scene("Bright", 90, 0.9)).unwrap();
             }
             pc.core.use_surroundings(Box::new(world.clone()));
             pc
@@ -873,7 +873,7 @@ pub(crate) mod tests {
             let set = json!({ "set": { "device": format!("com.example.lamp:{local}"), "on": false } });
             pc.save(rule(local, json!("pcLocked"), set, json!("stay")));
         }
-        pc.core.save_scene(scene).unwrap();
+        pc.core.put_scene(scene).unwrap();
         pc.save(locked_dims());
         pc.tick(1);
         world.lock(true);
@@ -1193,7 +1193,7 @@ pub(crate) mod tests {
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.seen("r").ran, shows(&pc)), (RuleNow::Running, ran, "Dark".into()));
         // Also when only the capitals change, and after another rule was saved.
-        pc.core.save_scene(scene("DARK", 10, 0.2)).unwrap();
+        pc.core.put_scene(scene("DARK", 10, 0.2)).unwrap();
         pc.save(Rule { id: "other".parse().unwrap(), enabled: false, ..locked_dims() });
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.seen("r").ran, shows(&pc)), (RuleNow::Running, ran, "DARK".into()));

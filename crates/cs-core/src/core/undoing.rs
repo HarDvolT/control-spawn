@@ -335,7 +335,7 @@ fn differs(old: &LightsLook, new: &LightsLook) -> LookChange {
 
 #[cfg(test)]
 mod tests {
-    use cs_ipc::core::{Ask, SceneName, SceneRename, UndoStep};
+    use cs_ipc::core::{Ask, SceneName, UndoStep};
     use cs_model::{CapabilityKind, LightState, PartKind};
     use cs_plugin_host::Event;
     use cs_plugin_protocol::messages::HealthState;
@@ -445,12 +445,10 @@ mod tests {
             pc.ask(Ask::StartScene(SceneName { name: "Dim".into() })).unwrap();
             assert_eq!(pc.core.chosen.from_scene.all.as_deref(), Some("Dim"));
             pc.every(0.7);
-            let name = "Dim".to_owned();
-            pc.ask(match new {
-                Some(to) => Ask::RenameScene(SceneRename { name, to: to.into() }),
-                None => Ask::DeleteScene(SceneName { name }),
-            })
-            .unwrap();
+            match new {
+                Some(to) => pc.core.rename_scene("Dim", to).unwrap(),
+                None => drop(pc.ask(Ask::DeleteScene(SceneName { name: "Dim".into() })).unwrap()),
+            }
             assert!(pc.take_back());
             assert_eq!((pc.pc_lights(), pc.core.chosen.from_scene.all.as_deref()), (0.2, new));
         }
@@ -727,10 +725,7 @@ mod tests {
             pc.sent();
             pc.outside(json!({ "on": false, "brightness": 10 }));
         };
-        let renamed = |pc: &mut Pc| {
-            let rename = SceneRename { name: "Dim".into(), to: "Darker".into() };
-            pc.ask(Ask::RenameScene(rename)).unwrap();
-        };
+        let renamed = |pc: &mut Pc| pc.core.rename_scene("Dim", "Darker").unwrap();
         for since in [gone, plug, wall, renamed] {
             let (_, mut pc) = pc();
             pc.pick("Dim");

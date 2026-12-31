@@ -277,8 +277,11 @@ async fn a_window_makes_a_scene_and_starts_it() {
     assert_eq!(started.devices[0].by, Some(By::Scene("Reading".into())));
     assert_eq!((shows.lock().unwrap().1, started.scenes.len()), (33, 7));
 
-    window.ask(asks("scene.rename", json!({ "name": "Reading", "to": "Book" }))).await.unwrap();
+    let book = json!({ "name": "Book", "lamps": { "all": { "brightness": 33 } } });
+    window.ask(asks("scene.save", json!({ "scene": book, "was": scene }))).await.unwrap();
     window.until(|s| s.devices[0].by == Some(By::Scene("Book".into()))).await;
+    window.ask(asks("scene.first", json!({ "name": "book" }))).await.unwrap();
+    window.until(|s| s.scenes[0].name == "Book" && s.scenes[1].name == "Gaming").await;
     window.ask(asks("scene.delete", json!({ "name": "Book" }))).await.unwrap();
     let gone = window.until(|s| s.scenes.len() == 6 && s.devices[0].by.is_none()).await;
     assert_eq!(gone.devices[0].light.brightness.map(|b| b.get()), Some(33), "the lamp stays as it is");

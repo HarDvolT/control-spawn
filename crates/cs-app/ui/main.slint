@@ -196,6 +196,7 @@ export component MainWindow inherits Window {
     in property <[string]> scene-lights;
     in property <[string]> scene-lamps;
     callback start-scene(int);
+    callback scene-first(int);
     callback change-scene(int);
     callback scene-named(string);
     callback scene-picked(int, int);
@@ -403,6 +404,7 @@ export component MainWindow inherits Window {
         lamps: root.scene-lamps;
         open-page(i) => { root.go-to(i); }
         begin(i) => { root.start-scene(i); }
+        put-first(i) => { root.scene-first(i); }
         change(i) => { root.change-scene(i); if (i >= 0) { root.rest-keys(); } }
         named(text) => { root.scene-named(text); }
         picked(half, i) => { root.scene-picked(half, i); }
