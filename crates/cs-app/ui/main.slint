@@ -7,11 +7,11 @@ import { LightingPage, EffectRow, FoundRow, LookRow, ConnectorRow } from "lighti
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 import { CoolingPage, TempRow, FanRow } from "cooling.slint";
-import { RulesPage, RuleRow } from "rules.slint";
+import { RulesPage, RuleRow, RuleFormRow } from "rules.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 import { Banner, EmptyCard, Bone, BannerRow, CardRow, EmptyRow } from "health.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
+export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -146,6 +146,20 @@ export component MainWindow inherits Window {
     in property <string> rules-words;
     in property <string> rules-count;
     in property <string> rules-empty;
+    in property <bool> rules-can-add;
+    in property <bool> rule-editing;
+    in property <RuleFormRow> rule-form;
+    in property <[string]> rule-scenes;
+    in property <[string]> rule-lamps;
+    callback flip-rule(int, bool);
+    callback change-rule(int);
+    callback rule-picked(int, int);
+    callback rule-typed(int, string);
+    callback rule-dimmed(float);
+    callback save-rule();
+    callback cancel-rule();
+    callback delete-rule(bool);
+    callback ask-delete-rule();
     // Page 6, "Your PC", has no tab: it is opened from Overview and from the PC on the Devices page.
     in property <[ReadingRow]> readings;
     in property <int> reading;
@@ -277,6 +291,21 @@ export component MainWindow inherits Window {
         count: root.rules-count;
         empty: root.rules-empty;
         rules: root.rules;
+        locked: root.read-only;
+        can-add: root.rules-can-add;
+        flipped(i, on) => { root.flip-rule(i, on); }
+        change(i) => { root.change-rule(i); root.rest-keys(); }
+        editing: root.rule-editing;
+        form: root.rule-form;
+        scenes: root.rule-scenes;
+        lamps: root.rule-lamps;
+        picked(kind, i) => { root.rule-picked(kind, i); }
+        typed(kind, text) => { root.rule-typed(kind, text); }
+        dimmed(to) => { root.rule-dimmed(to); }
+        save => { root.save-rule(); if (!root.rule-editing) { root.rest-keys(); } }
+        cancel => { root.cancel-rule(); root.rest-keys(); }
+        delete(yes) => { root.delete-rule(yes); root.rest-keys(); }
+        ask-delete => { root.ask-delete-rule(); root.rest-keys(); }
     }
 
     if root.page == 5 && root.known: PluginsPage {

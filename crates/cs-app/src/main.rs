@@ -8,7 +8,8 @@
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
-//! taken back: `scene`, `look`, `follow` or `lamp`.
+//! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
+//! that row of the Rules page, or with `-1` for a new one.
 //! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
 //! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -18,7 +19,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cs_app::cooling::{self, Cooling};
 use cs_app::core;
@@ -29,16 +30,18 @@ use cs_app::history::{self, History, RANGES, Range, Reading};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PART_NAMES, PARTS};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
+use cs_app::rule_form::{ACTS, DOES, Draft, ENDS, TRIGGERS};
 use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::search::{self, Go};
 use cs_app::service::{self, News};
 use cs_app::start;
-use cs_app::state::State;
+use cs_app::state::{Clock, RuleList, State};
 use cs_app::undo::{self, Undo};
 use cs_app::view::{self, Home, Icon, Mood};
-use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot, UndoStep};
+use cs_ipc::core::{Ask, Filled, Plug, PluginState, RuleName, RuleSave, Snapshot, UndoStep};
 use cs_model::DeviceId;
+use cs_rules::Rule;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -49,7 +52,7 @@ mod ui {
 }
 use ui::{
     BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, LineRow, Link,
-    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleRow, SearchRow, Stage, TempRow,
+    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SearchRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -76,6 +79,7 @@ fn main() -> ExitCode {
         let pretend = has("--pretend").then(|| Pretend {
             form: after("--form").and_then(|p| p.parse().ok()),
             rules: after("--rules").and_then(|p| p.parse().ok()),
+            rule: after("--rule").and_then(|p| p.parse().ok()),
             plug: has("--plug"),
             history: after("--history"),
             state: after("--state"),
@@ -156,6 +160,7 @@ fn check() -> Result<(), Failed> {
 struct Pretend {
     form: Option<i32>,
     rules: Option<usize>,
+    rule: Option<i32>,
     plug: bool,
     /// `hour` or `none`. Without it there is a made-up week.
     history: Option<String>,
@@ -196,6 +201,7 @@ fn open(
         undo: Mutex::default(),
         // A picture can take a while on a busy machine, and its line should still be there.
         holds_undo: picture.is_some(),
+        draft: Mutex::default(),
     });
     let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
     window.set_effects(ModelRc::new(VecModel::from(effects)));
@@ -213,10 +219,11 @@ fn open(
     listen_to_lighting(&window, &shown);
     listen_to_devices(&window, &shown);
     listen_to_plugins(&window, &shown);
+    listen_to_rules(&window, &shown);
     listen_to_your_pc(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
-    if let Some(Pretend { form, rules: count, history: kept, state: wrong, undo: change, .. }) = pretend {
+    if let Some(Pretend { form, rules: count, rule, history: kept, state: wrong, undo: change, .. }) = pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         let chosen = chosen.unwrap_or(demo::SCENES[0]);
         shown.pretend(&window, chosen);
@@ -240,6 +247,9 @@ fn open(
             let mut state = shown.state().clone();
             state.rules = Some(demo::rules(count));
             shown.show(&window, state);
+        }
+        if let Some(row) = rule {
+            window.invoke_change_rule(row);
         }
         if plug {
             let at = devices::all(&shown.state()).iter().position(|d| d.row.icon == Icon::Plug);
@@ -323,6 +333,8 @@ struct Shown {
     hits: Mutex<Vec<search::Entry>>,
     undo: Mutex<Undo>,
     holds_undo: bool,
+    /// The rule that is being made or changed.
+    draft: Mutex<Option<Draft>>,
 }
 
 /// A picture and the colours of its lights.
@@ -341,6 +353,7 @@ impl Shown {
         if !self.pretends() {
             state.core = self.core().clone();
             state.core_link = *self.core_link();
+            state.clock = Some(Clock::now());
             lighting::use_core(&mut state);
         }
         put_plugins(window, &state);
@@ -355,6 +368,7 @@ impl Shown {
         });
         put_cooling(window, cooling::cooling(&state));
         put_rules(window, rules::page(&state));
+        self.put_rule_form(window, &state);
         put_look(window, &state);
         self.draw(window, &state);
         *self.state() = state;
@@ -397,6 +411,42 @@ impl Shown {
             self.undo().offer(step, Instant::now());
             self.put_undo(window);
         }
+    }
+
+    /// Nothing while no rule is being made. Without a list, nobody could save it, so it waits.
+    fn put_rule_form(&self, window: &MainWindow, state: &State) {
+        let (draft, list) = (self.draft(), rules::list(state));
+        let (Some(draft), Some(list)) = (draft.as_ref(), list) else { return window.set_rule_editing(false) };
+        let at = |found: Option<usize>| found.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1);
+        let (whole, says) = match draft.rule() {
+            Ok(rule) => (true, rules::sentence(&list, &rule)),
+            Err(missing) => (false, missing),
+        };
+        window.set_rule_form(RuleFormRow {
+            known: draft.id.is_some(),
+            says: says.into(),
+            whole,
+            pressed: draft.pressed,
+            when: at(TRIGGERS.iter().position(|when| *when == draft.when)),
+            time: (&draft.time).into(),
+            program: (&draft.program).into(),
+            act: at(ACTS.iter().position(|act| *act == draft.act)),
+            scene: at(draft.scene_in(&list)),
+            lamp: at(draft.lamp_in(&list)),
+            does: at(DOES.iter().position(|does| *does == draft.does)),
+            brightness: f32::from(draft.brightness) / 100.0,
+            then: at(ENDS.iter().position(|end| *end == draft.then)),
+            ends: at(Some(draft.ends())),
+            minutes: (&draft.minutes).into(),
+            asks: draft.asks,
+        });
+        if let Some(scenes) = refill(&window.get_rule_scenes(), list.scenes.iter().map(Into::into).collect()) {
+            window.set_rule_scenes(scenes);
+        }
+        if let Some(lamps) = refill(&window.get_rule_lamps(), list.lamps.iter().map(|(_, name)| name.into()).collect()) {
+            window.set_rule_lamps(lamps);
+        }
+        window.set_rule_editing(true);
     }
 
     fn put_undo(&self, window: &MainWindow) {
@@ -523,6 +573,10 @@ impl Shown {
 
     fn hits(&self) -> MutexGuard<'_, Vec<search::Entry>> {
         self.hits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn draft(&self) -> MutexGuard<'_, Option<Draft>> {
+        self.draft.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn undo(&self) -> MutexGuard<'_, Undo> {
@@ -971,6 +1025,109 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
     });
 }
 
+/// The Rules page. The core keeps the rules, and the pretend PC has its own.
+fn listen_to_rules(window: &MainWindow, shown: &Arc<Shown>) {
+    fn ask(window: &MainWindow, shown: &Shown, ask: Ask) {
+        if !shown.pretends() {
+            return shown.ask(ask);
+        }
+        let mut state = shown.state().clone();
+        demo::change_rules(&mut state, &ask);
+        shown.show(window, state);
+    }
+    /// Changes the form, if one is open.
+    fn edit(window: &MainWindow, shown: &Shown, change: impl FnOnce(&mut Draft, &RuleList)) {
+        let state = shown.state();
+        if let (Some(draft), Some(list)) = (shown.draft().as_mut(), rules::list(&state)) {
+            // What is still missing is said quietly again, until Save is pressed the next time.
+            draft.pressed = false;
+            change(draft, &list);
+        }
+        shown.put_rule_form(window, &state);
+    }
+    fn close(window: &MainWindow, shown: &Shown) {
+        *shown.draft() = None;
+        window.set_rule_editing(false);
+    }
+    /// By its id: the list can have changed since the row was drawn.
+    fn rule(shown: &Shown, window: &MainWindow, row: i32) -> Option<Rule> {
+        let state = shown.state();
+        let at = usize::try_from(row).ok().filter(|at| *at < window.get_rules().row_count())?;
+        rules::list(&state)?.rules.get(at).map(|seen| seen.rule.clone())
+    }
+    let (weak, for_flip) = (window.as_weak(), shown.clone());
+    window.on_flip_rule(move |row, on| {
+        let Some(window) = weak.upgrade() else { return };
+        if let Some(rule) = rule(&for_flip, &window, row) {
+            ask(&window, &for_flip, Ask::SaveRule(RuleSave { rule: Rule { enabled: on, ..rule } }));
+        }
+    });
+    on_window(window, MainWindow::on_change_rule, shown, |window, shown, row: i32| {
+        let draft = if row < 0 { Some(Draft::default()) } else { rule(shown, window, row).as_ref().and_then(Draft::of) };
+        *shown.draft() = draft;
+        shown.put_rule_form(window, &shown.state());
+    });
+    let (weak, for_pick) = (window.as_weak(), shown.clone());
+    window.on_rule_picked(move |kind, at| {
+        let (Some(window), Ok(at)) = (weak.upgrade(), usize::try_from(at)) else { return };
+        edit(&window, &for_pick, |draft, list| match kind {
+            0 => TRIGGERS.get(at).into_iter().for_each(|when| draft.pick_when(*when)),
+            1 => draft.act = ACTS.get(at).copied().unwrap_or(draft.act),
+            2 => draft.scene = list.scenes.get(at).cloned(),
+            3 => draft.lamp = list.lamps.get(at).map(|(id, _)| id.clone()),
+            4 => draft.does = DOES.get(at).copied().unwrap_or(draft.does),
+            _ => draft.then = ENDS.get(at).copied().unwrap_or(draft.then),
+        });
+    });
+    let (weak, for_type) = (window.as_weak(), shown.clone());
+    window.on_rule_typed(move |kind, text| {
+        let Some(window) = weak.upgrade() else { return };
+        edit(&window, &for_type, |draft, _| match kind {
+            0 => draft.time = text.into(),
+            1 => draft.program = text.into(),
+            _ => draft.minutes = text.into(),
+        });
+    });
+    on_window(window, MainWindow::on_rule_dimmed, shown, |window, shown, to: f32| {
+        edit(window, shown, |draft, _| draft.brightness = (to * 100.0).round().clamp(1.0, 100.0) as u8);
+    });
+    on_window(window, MainWindow::on_delete_rule, shown, |window, shown, yes: bool| {
+        let known = shown.draft().as_ref().and_then(|draft| draft.id.clone());
+        match known.filter(|_| yes) {
+            Some(id) => {
+                close(window, shown);
+                ask(window, shown, Ask::DeleteRule(RuleName { id }));
+            }
+            None => edit(window, shown, |draft, _| draft.asks = false),
+        }
+    });
+    let (weak, for_ask) = (window.as_weak(), shown.clone());
+    window.on_ask_delete_rule(move || {
+        if let Some(window) = weak.upgrade() {
+            edit(&window, &for_ask, |draft, _| draft.asks = true);
+        }
+    });
+    let (weak, for_cancel) = (window.as_weak(), shown.clone());
+    window.on_cancel_rule(move || {
+        if let Some(window) = weak.upgrade() {
+            close(&window, &for_cancel);
+        }
+    });
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_save_rule(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let ready = shown.draft().as_ref().and_then(|draft| draft.with_id(since.as_millis()).ok());
+        match ready {
+            Some(rule) => {
+                close(&window, &shown);
+                ask(&window, &shown, Ask::SaveRule(RuleSave { rule }));
+            }
+            None => edit(&window, &shown, |draft, _| draft.pressed = true),
+        }
+    });
+}
+
 fn listen_to_plugins(window: &MainWindow, shown: &Arc<Shown>) {
     let (weak, for_turn) = (window.as_weak(), shown.clone());
     window.on_turn_plugin(move |plugin, on| {
@@ -1145,19 +1302,23 @@ fn put_cooling(window: &MainWindow, cooling: Cooling) {
     window.set_cooling_mode(cooling.mode.into());
 }
 
-/// The Rules page. It has no callbacks: nothing on it can be changed.
 fn put_rules(window: &MainWindow, page: rules::Page) {
     let rows = page.rows.into_iter().map(|row| RuleRow {
         sentence: row.sentence.into(),
         on: row.on,
         last: row.last.into(),
         note: row.note.into(),
+        can_change: row.can_change,
         spoken: row.spoken.into(),
     });
-    window.set_rules(ModelRc::new(rows.collect::<VecModel<_>>()));
+    // The same list is filled again, so the keyboard keeps its place in it.
+    if let Some(list) = refill(&window.get_rules(), rows.collect()) {
+        window.set_rules(list);
+    }
     window.set_rules_words(page.words.into());
     window.set_rules_count(page.count.into());
     window.set_rules_empty(page.empty.into());
+    window.set_rules_can_add(page.can_add);
 }
 
 /// The half of the Devices page that is open.

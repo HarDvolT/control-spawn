@@ -1,16 +1,22 @@
-//! What the Rules page says. It only reads: there is nothing in here that could make, change or run a rule.
+//! What the Rules page says. The form for one rule is in [`crate::rule_form`].
 //!
 //! The sentence of a rule comes from `cs-rules`. Why it ran or didn't is worded here.
 
+use std::borrow::Cow;
+
+use cs_ipc::core::{self as wire, RuleNow, Snapshot};
 use cs_model::DeviceId;
-use cs_rules::{Name, Rule, When, Why};
+use cs_rules::{Name, Rule, RuleId, When, Why};
 
-use crate::health;
-use crate::state::{Last, RuleList, SeenRule, State};
+use crate::devices::{self, Which};
+use crate::health::{self, CoreLink};
+use crate::rule_form::Draft;
+use crate::state::{Clock, Last, RuleList, SeenRule, State};
 
-const PRETEND: &str = "Pretend rules, to show how this page reads. Rules can't be made or changed here yet. A rule \
-                       never changes a fan and never starts an appliance.";
-const LATER: &str = "Rules of your own come later. The lock, game and night rules stay in today's app, on its Scenes page.";
+const PRETEND: &str = "Pretend rules on a pretend PC. A rule only changes lights. It never changes a fan, a plug or an \
+                       appliance.";
+const REAL: &str = "A rule only changes lights. It never changes a fan, a plug or an appliance. Today's app keeps its own \
+                    lock, game and night rules.";
 const NONE_YET: &str = "No rules yet. A rule is one sentence: when something happens, do something.";
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -21,38 +27,96 @@ pub struct Page {
     pub count: String,
     /// Said in the list's place when there is nothing in it.
     pub empty: &'static str,
+    /// Rules can be made here.
+    pub can_add: bool,
     pub rows: Vec<Row>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    pub id: RuleId,
     pub sentence: String,
     pub on: bool,
     pub last: String,
     /// What the rule can't do, where somebody could think it can. Often empty.
     pub note: &'static str,
+    /// The form can show all of it.
+    pub can_change: bool,
     /// The whole card for a screen reader.
     pub spoken: String,
 }
 
+/// The rules, wherever they come from. None when nobody can tell.
+pub fn list(state: &State) -> Option<Cow<'_, RuleList>> {
+    match (&state.rules, &state.core) {
+        (Some(pretend), _) => Some(Cow::Borrowed(pretend)),
+        (None, Some(core)) => Some(Cow::Owned(of_core(state, core))),
+        (None, None) => None,
+    }
+}
+
+fn of_core(state: &State, core: &Snapshot) -> RuleList {
+    let is_lamp = |device: &&wire::Device| {
+        let light = device.capabilities.contains(&cs_model::CapabilityKind::Light);
+        light && devices::only_a_lamp(state, &Which::Core(device.id.clone()))
+    };
+    RuleList {
+        rules: core.rules.iter().map(|seen| SeenRule { rule: seen.rule.clone(), last: now(seen, state.clock) }).collect(),
+        names: core.devices.iter().map(|device| (device.id.to_string(), device.name.clone())).collect(),
+        scenes: core.scenes.iter().map(|scene| scene.name.clone()).collect(),
+        lamps: core.devices.iter().filter(is_lamp).map(|device| (device.id.clone(), device.name.clone())).collect(),
+    }
+}
+
+fn now(seen: &wire::SeenRule, clock: Option<Clock>) -> Last {
+    let at = seen.ran.map(|ran| clock.map_or_else(|| "earlier".to_owned(), |clock| clock.words(ran)));
+    match (seen.state, at) {
+        (RuleNow::Waits, _) => Last::Waits,
+        (RuleNow::NoReading, _) => Last::NoReading,
+        (RuleNow::NoScene, _) => Last::NoScene,
+        (RuleNow::NoDevice, _) => Last::NoLamp,
+        (RuleNow::Running, Some(at)) => Last::Running { since: at.strip_prefix("today at ").unwrap_or(&at).to_owned() },
+        (RuleNow::Ended { why }, Some(at)) => Last::Ended { at, why },
+        (RuleNow::Idle, Some(at)) => Last::Ran { at },
+        // It never did anything, whatever it is waiting for now.
+        (RuleNow::Running | RuleNow::Ended { .. } | RuleNow::Idle, None) => Last::NotYet,
+    }
+}
+
 pub fn page(state: &State) -> Page {
-    let Some(list) = &state.rules else { return Page { empty: LATER, ..Page::default() } };
-    let rows: Vec<Row> = list.rules.iter().map(|seen| row(list, seen, health::seen_at(state))).collect();
+    let Some(list) = list(state) else {
+        // As on the Plugins page: the banner says what is wrong.
+        let empty = match state.core_link {
+            CoreLink::Fine => "Looking for the part that runs your rules.",
+            CoreLink::Gone | CoreLink::Waits => "Your rules show here once it runs again.",
+            CoreLink::Differs => "Your rules show here once both are the same version.",
+        };
+        return Page { empty, ..Page::default() };
+    };
+    let pretend = state.rules.is_some();
+    // The core brings its own news, and is gone at once when it stops.
+    let old = if pretend { health::seen_at(state) } else { None };
+    let rows: Vec<Row> = list.rules.iter().map(|seen| row(&list, seen, old)).collect();
     let count = match (rows.len(), rows.iter().filter(|r| r.on).count()) {
         (0, _) => String::new(),
         (1, on) => format!("1 rule, {}", if on == 1 { "on" } else { "off" }),
         (all, on) => format!("{all} rules, {on} on"),
     };
-    Page { words: PRETEND, count, empty: if rows.is_empty() { NONE_YET } else { "" }, rows }
+    let empty = if rows.is_empty() { NONE_YET } else { "" };
+    Page { words: if pretend { PRETEND } else { REAL }, count, empty, can_add: true, rows }
+}
+
+/// The rule in the user's own words for things.
+pub fn sentence(list: &RuleList, rule: &Rule) -> String {
+    rule.sentence(|wanted| match wanted {
+        Name::Device(id) => list.names.get(&id.to_string()).cloned(),
+        Name::Reading(reading) => list.names.get(reading).cloned(),
+    })
 }
 
 fn row(list: &RuleList, seen: &SeenRule, old: Option<&str>) -> Row {
-    let name = |wanted: Name| match wanted {
-        Name::Device(id) => list.names.get(&id.to_string()).cloned(),
-        Name::Reading(reading) => list.names.get(reading).cloned(),
-    };
     let rule = &seen.rule;
-    let sentence = rule.sentence(name);
+    let sentence = sentence(list, rule);
     // With old news nobody knows that a rule still runs.
     let last = match (old, &seen.last) {
         (Some(at), Last::Running { since }) if rule.enabled => {
@@ -69,7 +133,7 @@ fn row(list: &RuleList, seen: &SeenRule, old: Option<&str>) -> Row {
     let on = if rule.enabled { "On." } else { "Off." };
     let parts = [sentence.as_str(), on, &last, note];
     let spoken = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
-    Row { sentence, on: rule.enabled, last, note, spoken }
+    Row { id: rule.id.clone(), sentence, on: rule.enabled, last, note, can_change: Draft::of(rule).is_some(), spoken }
 }
 
 fn last(list: &RuleList, rule: &Rule, last: &Last) -> String {
@@ -83,9 +147,10 @@ fn last(list: &RuleList, rule: &Rule, last: &Last) -> String {
         Last::Ended { at, why } => {
             format!("Last ran {at}, because {}. It ended because {}.", because(list, &rule.when), ended(*why))
         }
-        Last::Waits => "Its scene waits: today's lock, game or night rule sets the scene now.".into(),
+        Last::Waits => "Its scene waits: another rule sets the scene now.".into(),
         Last::NoReading => "Didn't run: there is no reading to go by.".into(),
         Last::NoScene => "Didn't run: its scene is gone.".into(),
+        Last::NoLamp => "Can't run: its lamp isn't there.".into(),
     }
 }
 
@@ -155,6 +220,7 @@ fn amount(limit: f64, unit: &str, minutes: u16) -> String {
 #[cfg(test)]
 mod tests {
     use cs_rules::{DeviceEvent, Do, WhenOver};
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::demo;
@@ -175,9 +241,65 @@ mod tests {
     }
 
     #[test]
-    fn without_rules_in_the_core_it_says_they_come_later() {
-        let page = page(&State::default());
-        assert_eq!((page.words, page.count.as_str(), page.empty, page.rows.len()), ("", "", LATER, 0));
+    fn without_the_core_it_says_only_what_is_not_known() {
+        for (core_link, words) in [
+            (CoreLink::Fine, "Looking for the part that runs your rules."),
+            (CoreLink::Gone, "Your rules show here once it runs again."),
+            (CoreLink::Differs, "Your rules show here once both are the same version."),
+        ] {
+            let page = page(&State { core_link, ..State::default() });
+            assert_eq!((page.words, page.empty, page.can_add, page.rows.len()), ("", words, false, 0));
+        }
+    }
+
+    fn real(state: RuleNow, ran: Option<u64>) -> State {
+        let rule: Value = json!({ "id": "r1", "enabled": true, "when": "pcLocked",
+            "do": { "set": { "device": "com.example.lamp:1", "on": false } }, "then": "stay" });
+        let device = |local: &str, capabilities: Value| {
+            json!({ "id": format!("com.example.lamp:{local}"), "name": format!("Number {local}"),
+                "capabilities": capabilities, "health": "online", "light": {} })
+        };
+        let devices = [
+            device("1", json!(["light@1"])),
+            device("2", json!(["light@1", "switch@1"])),
+            device("3", json!(["light@1", "appliance@1"])),
+            device("4", json!(["switch@1"])),
+        ];
+        let core = json!({ "devices": devices, "plugins": [], "scenes": [{ "name": "Night" }],
+            "rules": [{ "rule": rule, "ran": ran, "state": state }] });
+        let clock = Some(Clock { unix: 1_000_000, local: 1_000_000 / 60 });
+        State { core: Some(serde_json::from_value(core).unwrap()), clock, ..State::default() }
+    }
+
+    #[test]
+    fn the_cores_rules_are_shown_and_can_be_changed() {
+        let ran = Some(1_000_000 - 3600);
+        for (state, ran, last) in [
+            (RuleNow::Idle, None, "Hasn't run: the PC hasn't been locked."),
+            (RuleNow::Idle, ran, "Last ran today at 12:46, because the PC was locked. It stays that way."),
+            (RuleNow::Running, ran, "Running since 12:46, because the PC was locked."),
+            (RuleNow::Waits, ran, "Its scene waits: another rule sets the scene now."),
+            (
+                RuleNow::Ended { why: Why::Over },
+                ran,
+                "Last ran today at 12:46, because the PC was locked. It ended because what started it was over.",
+            ),
+            (RuleNow::NoDevice, ran, "Can't run: its lamp isn't there."),
+        ] {
+            let page = page(&real(state, ran));
+            assert_eq!((page.words, page.count.as_str(), page.can_add), (REAL, "1 rule, on", true));
+            let row = &page.rows[0];
+            assert_eq!((row.last.as_str(), row.can_change), (last, true));
+            assert_eq!(row.sentence, "When the PC is locked, turn Number 1 off, and leave it that way.");
+        }
+    }
+
+    #[test]
+    fn a_rule_can_only_be_made_for_what_is_nothing_but_a_lamp() {
+        let state = real(RuleNow::Idle, None);
+        let list = list(&state).unwrap().into_owned();
+        assert_eq!(list.lamps.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["Number 1"]);
+        assert_eq!(list.scenes, ["Night"]);
     }
 
     #[test]
@@ -213,9 +335,10 @@ mod tests {
                 Last::Ended { at: at(), why: Why::ScenePicked },
                 "Last ran today at 12:00, because the PC was locked. It ended because you picked a scene.",
             ),
-            (Last::Waits, "Its scene waits: today's lock, game or night rule sets the scene now."),
+            (Last::Waits, "Its scene waits: another rule sets the scene now."),
             (Last::NoReading, "Didn't run: there is no reading to go by."),
             (Last::NoScene, "Didn't run: its scene is gone."),
+            (Last::NoLamp, "Can't run: its lamp isn't there."),
         ] {
             assert_eq!(one(When::PcLocked, true, last).last, words);
         }

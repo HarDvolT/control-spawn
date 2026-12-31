@@ -1,16 +1,97 @@
 import { ScrollView } from "std-widgets.slint";
 import { Look } from "tokens.slint";
-import { Label, Glass, Button } from "parts.slint";
+import { Label, Glass, Button, Switch, Entry, Slider } from "parts.slint";
 import { EmptyRow } from "health.slint";
 
-// Words only. Nothing on this page can be changed, so nothing on it looks like a control.
-export struct RuleRow { sentence: string, on: bool, last: string, note: string, spoken: string }
+export struct RuleRow { sentence: string, on: bool, last: string, note: string, can-change: bool, spoken: string }
+// The numbers count the choices as they stand on the page, and -1 is none.
+export struct RuleFormRow {
+    known: bool, // it is in the list already
+    says: string, // the whole rule, or what is missing
+    whole: bool,
+    pressed: bool, // Save was pressed
+    when: int,
+    time: string,
+    program: string,
+    act: int,
+    scene: int,
+    lamp: int,
+    does: int,
+    brightness: float,
+    then: int,
+    ends: int, // how many ends there are to choose from
+    minutes: string,
+    asks: bool, // "Delete this rule?"
+}
+
+component Choice inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback chosen();
+    height: 44px;
+    border-radius: 14px;
+    background: root.on ? Look.text : touch.has-hover ? Look.fill-hover : #FFFFFF14;
+    animate background { duration: Look.quick; }
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.chosen(); }
+    Label {
+        x: 14px;
+        width: parent.width - 28px;
+        height: 100%;
+        text: root.text;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.on ? Look.on-white : Look.text;
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    // Inside, because the list cuts off what is outside. A picked one is white, so its ring is dark.
+    if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: root.on ? #5B6070 : #fff; }
+}
+
+// As many beside each other as fit, and the rest below.
+component Choices inherits Rectangle {
+    in property <[string]> names;
+    in property <int> count: root.names.length;
+    in property <int> picked;
+    in property <length> least: 180px;
+    callback chosen(int);
+    private property <int> columns: max(1, min(max(1, root.count), floor((root.width + 8px) / (root.least + 8px))));
+    private property <length> cell: min(280px, (root.width - (root.columns - 1) * 8px) / root.columns);
+    height: max(0px, ceil(root.count / root.columns) * 52px - 8px);
+    for name[i] in root.names: Choice {
+        visible: i < root.count;
+        x: mod(i, root.columns) * (root.cell + 8px);
+        y: floor(i / root.columns) * 52px;
+        width: root.cell;
+        text: name;
+        on: i == root.picked;
+        chosen => { root.chosen(i); }
+    }
+}
+
+component Question inherits Label {
+    font-size: 17px;
+    font-weight: 500;
+}
 
 component RuleTile inherits Rectangle {
     in property <RuleRow> rule;
+    in property <bool> locked;
+    callback flipped(bool);
+    callback change();
     border-radius: 18px;
     background: #FFFFFF0D;
-    accessible-role: text;
+    accessible-role: groupbox;
     accessible-label: root.rule.spoken;
     min-height: body.preferred-height;
     body := HorizontalLayout {
@@ -31,35 +112,26 @@ component RuleTile inherits Rectangle {
             Label { text: root.rule.last; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             if root.rule.note != "": Label { text: root.rule.note; font-size: 14px; color: Look.soft; wrap: word-wrap; overflow: clip; }
         }
-        // A word with a dot that is filled or hollow. A switch here would ask to be flipped.
-        HorizontalLayout {
-            width: 52px;
-            spacing: 8px;
-            alignment: end;
-            VerticalLayout {
-                padding-top: 5px;
-                alignment: start;
-                Rectangle {
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 5px;
-                    border-width: 2px;
-                    border-color: root.rule.on ? Look.ok : Look.muted;
-                    background: root.rule.on ? Look.ok : transparent;
-                }
-            }
-            VerticalLayout {
-                alignment: start;
-                Label { text: root.rule.on ? "On" : "Off"; color: root.rule.on ? Look.text : Look.muted; }
-            }
+        if root.rule.can-change && !root.locked: VerticalLayout {
+            alignment: center;
+            Button { text: "Change"; clicked => { root.change(); } }
         }
+        if !root.locked: VerticalLayout {
+            alignment: center;
+            Switch { name: root.rule.sentence; on: root.rule.on; flipped(on) => { root.flipped(on); } }
+        }
+        if root.locked: Label { text: root.rule.on ? "On" : "Off"; color: Look.muted; vertical-alignment: center; }
     }
 }
 
 // Scrolls with the mouse and, once it has the focus, with the keys.
 component RuleList inherits Rectangle {
     in property <[RuleRow]> rules;
+    in property <bool> locked;
+    callback flipped(int, bool);
+    callback change(int);
     min-height: 0px;
+    preferred-height: list.preferred-height;
 
     // Up is positive, as the view moves the other way.
     function roll(step: length) {
@@ -94,7 +166,12 @@ component RuleList inherits Rectangle {
             height: self.preferred-height;
             alignment: start;
             spacing: 8px;
-            for seen in root.rules: RuleTile { rule: seen; }
+            for seen[i] in root.rules: RuleTile {
+                rule: seen;
+                locked: root.locked;
+                flipped(on) => { root.flipped(i, on); }
+                change => { root.change(i); }
+            }
         }
     }
     if focus.has-focus: Rectangle {
@@ -108,31 +185,182 @@ component RuleList inherits Rectangle {
     }
 }
 
+component RuleForm inherits VerticalLayout {
+    in property <RuleFormRow> form;
+    in property <bool> low;
+    in property <[string]> scenes;
+    in property <[string]> lamps;
+    // What was picked, by the order in `rule_form.rs`: 0 when, 1 act, 2 scene, 3 lamp, 4 does, 5 then.
+    callback picked(int, int);
+    callback typed(int, string); // 0 time, 1 program, 2 minutes
+    callback dimmed(float);
+    callback save();
+    callback cancel();
+    callback delete(bool); // with false the question goes away
+    callback ask-delete();
+    padding: root.low ? 20px : 28px;
+    spacing: root.low ? 12px : 18px;
+
+    Label { text: root.form.known ? "Change this rule" : "New rule"; font-size: 24px; font-weight: 500; }
+    Rectangle {
+        border-radius: 18px;
+        background: #FFFFFF0D;
+        height: says.preferred-height + 32px;
+        accessible-role: text;
+        accessible-label: root.form.says;
+        accessible-live-region: AccessibleLiveness.polite;
+        says := Label {
+            x: 18px;
+            y: 16px;
+            width: parent.width - 36px;
+            text: root.form.says;
+            font-size: 17px;
+            font-weight: 500;
+            color: root.form.whole ? Look.text : root.form.pressed ? Look.bad : Look.muted;
+            wrap: word-wrap;
+            overflow: clip;
+        }
+    }
+    scroll := ScrollView {
+        vertical-stretch: 1;
+        min-height: 0px;
+        preferred-height: list.preferred-height;
+        content-width: self.visible-width;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: scroll.visible-width;
+            height: self.preferred-height;
+            // Room for the bar.
+            padding-right: 18px;
+            spacing: 10px;
+            alignment: start;
+            Question { text: "When"; }
+            Choices {
+                names: ["At a time", "The PC is locked", "A game is running", "A program is running"];
+                picked: root.form.when;
+                least: 172px;
+                chosen(i) => { root.picked(0, i); }
+            }
+            if root.form.when == 0: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                Entry { width: 140px; name: "Time, every day"; hint: "23:00"; text: root.form.time; edited(t) => { root.typed(0, t); } accepted => { root.save(); } cancelled => { root.cancel(); } }
+                Label { text: "every day"; color: Look.muted; vertical-alignment: center; }
+            }
+            if root.form.when == 3: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                Entry { width: 280px; name: "The program's file name"; hint: "photoedit.exe"; text: root.form.program; edited(t) => { root.typed(1, t); } accepted => { root.save(); } cancelled => { root.cancel(); } }
+                Label { text: "the file's name, without its folder"; color: Look.muted; vertical-alignment: center; }
+            }
+            Rectangle { height: 4px; }
+            Question { text: "Do this"; }
+            Choices {
+                names: ["Switch to a scene", "Change a lamp"];
+                picked: root.form.act;
+                chosen(i) => { root.picked(1, i); }
+            }
+            if root.form.act == 0 && root.scenes.length > 0: Choices {
+                names: root.scenes;
+                picked: root.form.scene;
+                least: 130px;
+                chosen(i) => { root.picked(2, i); }
+            }
+            if root.form.act == 0 && root.scenes.length == 0: Label { text: "There are no scenes yet."; color: Look.muted; }
+            if root.form.act == 1 && root.lamps.length > 0: Choices {
+                names: root.lamps;
+                picked: root.form.lamp;
+                chosen(i) => { root.picked(3, i); }
+            }
+            if root.form.act == 1 && root.lamps.length == 0: Label { text: "No lamp was found yet. A plugin brings them."; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.form.act == 1 && root.lamps.length > 0: Choices {
+                names: ["Turn it off", "Turn it on", "Set how bright"];
+                picked: root.form.does;
+                chosen(i) => { root.picked(4, i); }
+            }
+            if root.form.act == 1 && root.form.does == 2 && root.lamps.length > 0: HorizontalLayout {
+                spacing: 16px;
+                Slider {
+                    name: "Brightness";
+                    says: round(root.form.brightness * 100) + "%";
+                    value: root.form.brightness;
+                    moved(to) => { root.dimmed(to); }
+                }
+                Label { width: 52px; text: round(root.form.brightness * 100) + "%"; color: Look.soft; vertical-alignment: center; }
+            }
+            Rectangle { height: 4px; }
+            Question { text: "And then"; }
+            Choices {
+                names: ["Leave it that way", "Go back after a while", "Go back when it ends"];
+                count: root.form.ends;
+                picked: root.form.then;
+                chosen(i) => { root.picked(5, i); }
+            }
+            if root.form.then == 1: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                Entry { width: 100px; name: "Minutes until it goes back"; digits: true; hint: "30"; text: root.form.minutes; edited(t) => { root.typed(2, t); } accepted => { root.save(); } cancelled => { root.cancel(); } }
+                Label { text: "minutes"; color: Look.muted; vertical-alignment: center; }
+            }
+        }
+    }
+    if !root.form.asks: HorizontalLayout {
+        spacing: 10px;
+        if root.form.known: Button { text: "Delete"; clicked => { root.ask-delete(); } escaped => { root.cancel(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Cancel"; clicked => { root.cancel(); } escaped => { root.cancel(); } }
+        Button { text: "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
+    }
+    if root.form.asks: HorizontalLayout {
+        spacing: 10px;
+        Label { text: "Delete this rule? It can't be brought back."; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+        Button { text: "Keep it"; clicked => { root.delete(false); } escaped => { root.delete(false); } }
+        Button { text: "Delete it"; main: true; clicked => { root.delete(true); } escaped => { root.delete(false); } }
+    }
+}
+
 export component RulesPage inherits Rectangle {
     in property <bool> low;
     in property <length> top;
     in property <EmptyRow> card;
     callback open-page(int);
+    in property <bool> locked; // this window may only look
     in property <string> words;
     in property <string> count;
     in property <string> empty;
+    in property <bool> can-add;
     in property <[RuleRow]> rules;
+    callback flipped(int, bool);
+    callback change(int); // -1 makes a new one
+    in property <bool> editing;
+    in property <RuleFormRow> form;
+    in property <[string]> scenes;
+    in property <[string]> lamps;
+    callback picked(int, int);
+    callback typed(int, string);
+    callback dimmed(float);
+    callback save();
+    callback cancel();
+    callback delete(bool);
+    callback ask-delete();
 
     // Nothing behind the words should shine through them.
     Rectangle { background: #0C0E1680; }
-    Glass {
+    if !root.editing: Glass {
         x: (root.width - self.width) / 2;
         y: root.top;
         width: min(900px, root.width - 64px);
-        // Only as tall as its words when there is no list.
-        height: root.rules.length == 0 ? content.preferred-height : root.height - self.y - 28px;
+        height: min(content.preferred-height, root.height - self.y - 28px);
         content := VerticalLayout {
             padding: root.low ? 20px : 28px;
             spacing: root.low ? 12px : 20px;
             HorizontalLayout {
                 spacing: 16px;
-                Label { text: "Rules"; font-size: 24px; font-weight: 500; horizontal-stretch: 1; }
+                Label { text: "Rules"; font-size: 24px; font-weight: 500; horizontal-stretch: 1; vertical-alignment: center; }
                 Label { text: root.count; color: Look.soft; vertical-alignment: center; }
+                if root.can-add && !root.locked: Button { text: "New rule"; main: true; clicked => { root.change(-1); } }
             }
             if root.words != "": Label { text: root.words; color: Look.soft; wrap: word-wrap; overflow: clip; }
             if root.empty != "": Label { text: root.empty; font-size: 16px; color: Look.muted; wrap: word-wrap; overflow: clip; }
@@ -140,7 +368,34 @@ export component RulesPage inherits Rectangle {
                 alignment: start;
                 Button { text: root.card.button; clicked => { root.open-page(root.card.page); } }
             }
-            if root.rules.length > 0: RuleList { vertical-stretch: 1; rules: root.rules; }
+            if root.rules.length > 0: RuleList {
+                vertical-stretch: 1;
+                rules: root.rules;
+                locked: root.locked;
+                flipped(i, on) => { root.flipped(i, on); }
+                change(i) => { root.change(i); }
+            }
+        }
+    }
+    if root.editing: Glass {
+        x: (root.width - self.width) / 2;
+        y: root.top;
+        width: min(820px, root.width - 64px);
+        height: min(body.preferred-height, root.height - self.y - 28px);
+        body := RuleForm {
+            width: 100%;
+            height: 100%;
+            low: root.low;
+            form: root.form;
+            scenes: root.scenes;
+            lamps: root.lamps;
+            picked(kind, i) => { root.picked(kind, i); }
+            typed(kind, text) => { root.typed(kind, text); }
+            dimmed(to) => { root.dimmed(to); }
+            save => { root.save(); }
+            cancel => { root.cancel(); }
+            delete(yes) => { root.delete(yes); }
+            ask-delete => { root.ask-delete(); }
         }
     }
 }
