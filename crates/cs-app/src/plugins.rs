@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use cs_ipc::core::{Answers, Device, Field, Filled, Health, Plugin, PluginState};
 use cs_model::PluginId;
 
+use crate::health::CoreLink;
 use crate::state::State;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,8 @@ pub struct Row {
     pub setup: Vec<Field>,
     /// It can't work before something is typed in.
     pub waits: bool,
+    /// It was turned off for failing, and "Retry" turns it on again.
+    pub retry: bool,
 }
 
 pub fn rows(state: &State) -> Vec<Row> {
@@ -80,21 +83,43 @@ fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
         trouble: matches!(plugin.state, PluginState::Restarting | PluginState::GaveUp),
         setup: plugin.setup.clone(),
         waits,
+        retry: plugin.state == PluginState::GaveUp,
     }
 }
 
-/// What to know before filling in the form.
+/// The line under the title of the page.
+pub fn intro(state: &State) -> &'static str {
+    match (&state.core, state.core_link) {
+        (Some(_), _) => "Each one brings a kind of device. They run in a box of their own, away from your files.",
+        (None, CoreLink::Fine) => "Looking for the part that runs plugins.",
+        // The banner says what is wrong. This says only what isn't known.
+        (None, CoreLink::Gone | CoreLink::Waits) => "Your plugins show here once it runs again.",
+        (None, CoreLink::Differs) => "Your plugins show here once both are the same version.",
+    }
+}
+
+/// The line at the bottom of the page. Without the core, Lighting has no such switch.
+pub fn lighting_hint(state: &State) -> &'static str {
+    match state.core {
+        Some(_) => "Lighting has a switch that lets this app set the colours of the PC's lights.",
+        None => "",
+    }
+}
+
+/// What to know before filling in the form. The core locks what is typed in for the account it runs as: the user's own,
+/// or the service's where that is installed.
 pub fn note(plugin: &PluginId) -> &'static str {
     match plugin.as_str() {
         "com.controlspawn.zlt" => {
             "The router lets in one program at a time. So first turn the router off in the settings of today's app, or \
-             the two throw each other out. The password stays on this PC, locked with your Windows account."
+             the two throw each other out. The password stays on this PC, locked for the account that runs the plugins: \
+             yours, or the preview service's own."
         }
         "com.controlspawn.mihome" => {
             "Paste one key and press Save. The plugin finds out by itself which device it opens. Then do the next one. \
-             The keys stay on this PC, locked with your Windows account."
+             The keys stay on this PC, locked for the account that runs the plugins: yours, or the preview service's own."
         }
-        _ => "Passwords stay on this PC, locked with your Windows account.",
+        _ => "Passwords stay on this PC, locked for the account that runs the plugins: yours, or the preview service's own.",
     }
 }
 
@@ -111,6 +136,19 @@ pub fn answers(setup: &[Field], typed: &[String]) -> Answers {
 mod tests {
     use super::*;
     use crate::demo;
+
+    #[test]
+    fn without_the_core_the_page_says_only_what_is_not_known() {
+        for (name, words) in [
+            ("no-core", "Your plugins show here once it runs again."),
+            ("core-waits", "Your plugins show here once it runs again."),
+            ("versions", "Your plugins show here once both are the same version."),
+        ] {
+            let state = demo::in_state(name, "Gaming").unwrap();
+            assert_eq!((intro(&state), lighting_hint(&state)), (words, ""));
+        }
+        assert!(!lighting_hint(&demo::state("Gaming")).is_empty());
+    }
 
     #[test]
     fn every_state_has_words() {
@@ -156,5 +194,12 @@ mod tests {
         assert!(new("192.0.2.1", "").is_empty());
         assert_eq!(new("", "").into_iter().collect::<Vec<_>>(), [("address".to_owned(), String::new())]);
         assert_eq!(new("192.0.2.1", "x").into_keys().collect::<Vec<_>>(), ["password"]);
+    }
+
+    #[test]
+    fn a_start_with_nothing_has_no_plugin_to_name() {
+        for state in crate::nothing::states() {
+            assert_eq!(rows(&state), []);
+        }
     }
 }

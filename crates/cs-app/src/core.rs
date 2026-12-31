@@ -1,6 +1,7 @@
 //! Talks to the new core, which runs the plugins, and keeps trying when it isn't there.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot};
@@ -13,19 +14,22 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
-    Snapshot(Snapshot),
+    /// Boxed: it is far larger than the other news.
+    Snapshot(Box<Snapshot>),
     /// It said no, in words for the user.
     Refused(String),
     Gone,
+    /// It said no to the hello: it speaks another version.
+    Differs,
 }
 
 /// The core's service, where installer/rust set one up.
 pub const SERVICE: &str = "ControlSpawnCore";
 
-/// Whether the core of this PC is a service. When Windows can't say, it counts as one: that is the careful answer.
+/// Whether the core of this PC is a service.
 #[cfg(windows)]
 pub fn is_a_service() -> bool {
-    cs_win::service_installed(SERVICE).unwrap_or(true)
+    counts_as_service(cs_win::service_installed(SERVICE))
 }
 
 #[cfg(not(windows))]
@@ -33,20 +37,45 @@ pub fn is_a_service() -> bool {
     false
 }
 
+/// An installed service counts, running or not. When Windows can't say, there is one too: that is the careful answer.
+pub fn counts_as_service(installed: io::Result<bool>) -> bool {
+    installed.unwrap_or(true)
+}
+
+/// The core that a window may start: the one beside it, if one lies there. None where the core is a service, wherever
+/// the window came from: while the service is down, ours would take its pipe's name and keep it out.
+pub fn own_core(service: bool, window: &Path) -> Option<PathBuf> {
+    let program = window.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
+    (!service && program.is_file()).then_some(program)
+}
+
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// So many tries without a pipe, and nobody is there. A core that was just started needs a moment.
+const PATIENCE: u32 = 5;
 /// A mouse can move a slider a thousand times a second. The core gets one change in this time.
 const GATHER: Duration = Duration::from_millis(20);
 
 /// Runs until `tell` returns false or nobody can ask any more.
 pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut(News) -> bool) {
+    let mut missed: u32 = 0;
     loop {
-        if let Ok(pipe) = open().await {
-            if let Ok(End::NobodyLeft) = talk(pipe, &mut asks, &mut tell).await {
-                return;
+        let news = match open().await {
+            Ok(pipe) => {
+                missed = 0;
+                match talk(pipe, &mut asks, &mut tell).await {
+                    Ok(End::NobodyLeft) => return,
+                    Ok(End::Differs) => Some(News::Differs),
+                    Ok(End::Closed) | Err(_) => Some(News::Gone),
+                }
             }
-            if !tell(News::Gone) {
-                return;
+            Err(_) => {
+                // Said once, when it gets there.
+                missed = missed.saturating_add(1);
+                (missed == PATIENCE).then_some(News::Gone)
             }
+        };
+        if news.is_some_and(|news| !tell(news)) {
+            return;
         }
         sleep(TRY_AGAIN).await;
         // What was asked while nobody was there would come as a surprise later.
@@ -61,6 +90,7 @@ pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut
 pub enum End {
     Closed,
     NobodyLeft,
+    Differs,
 }
 
 /// One connection, from hello to its end.
@@ -83,7 +113,9 @@ where
                 lines.push(&chunk[..n]);
                 while let Some(line) = lines.next_line().map_err(io::Error::other)? {
                     let news = match Message::parse(&line).map_err(io::Error::other)? {
-                        Message::Notification { params, .. } => News::Snapshot(serde_json::from_value(params)?),
+                        Message::Notification { params, .. } => News::Snapshot(Box::new(serde_json::from_value(params)?)),
+                        // The hello is always the first request.
+                        Message::Reply { id: 1, result: Err(_) } => return Ok(End::Differs),
                         Message::Reply { result: Err(error), .. } => News::Refused(error.message),
                         // A newer core may say more than we know.
                         Message::Reply { .. } | Message::Request { .. } => continue,
@@ -186,6 +218,31 @@ mod tests {
         assert_eq!(waiting[4..], [part(LightPart::Pump, 0.2), part(LightPart::Board, 0.3), every(0.5)]);
     }
 
+    #[tokio::test]
+    async fn a_refused_hello_means_another_version() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let no = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"No.\"}}\n";
+        theirs.write_all(no).await.unwrap();
+        let (_ask, mut asks) = mpsc::unbounded_channel();
+        assert_eq!(talk(ours, &mut asks, |_| true).await.unwrap(), End::Differs);
+    }
+
+    #[test]
+    fn a_window_starts_a_core_only_where_windows_says_there_is_no_service() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-own-core-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let window = folder.join("ControlSpawn-Preview.exe");
+        let core = folder.join(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
+        let start = |installed| own_core(counts_as_service(installed), &window);
+        let _ = std::fs::remove_file(&core);
+        assert_eq!(start(Ok(false)), None, "no core lies there");
+        std::fs::write(&core, "").unwrap();
+        assert_eq!(start(Ok(false)), Some(core.clone()));
+        assert_eq!(start(Ok(true)), None, "installed, running or not, and wherever this window lies");
+        assert_eq!(start(Err(io::Error::other("no answer"))), None, "Windows can't say");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     /// With the real core on the other end.
     #[tokio::test]
     async fn hears_the_core_and_its_refusals() {
@@ -202,10 +259,10 @@ mod tests {
         });
         assert_eq!(end.await.unwrap(), End::NobodyLeft);
         let look = LightsLook::default();
-        let (own, parts, left_alone, connectors) = Default::default();
-        let lights = Lights { on: false, look, own, parts, left_alone, waits: None, connectors };
-        let first = Snapshot { lights: Some(lights), ..Snapshot::default() };
-        assert_eq!(heard, [News::Snapshot(first), News::Refused("That device isn't there any more.".into())]);
+        let (own, parts, left_alone, connectors, from_scene) = Default::default();
+        let lights = Lights { on: false, look, own, parts, left_alone, waits: None, connectors, from_scene };
+        let first = Snapshot { lights: Some(lights), scenes: cs_core::scenes::six(), ..Snapshot::default() };
+        assert_eq!(heard, [News::Snapshot(Box::new(first)), News::Refused("That device isn't there any more.".into())]);
         core.abort();
     }
 }

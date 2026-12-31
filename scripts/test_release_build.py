@@ -100,6 +100,8 @@ class Made(unittest.TestCase):
         meta = {"workspace_root": str(self.root), "workspace_members": [p["id"] for p in packages], "packages": packages}
         self.assertEqual([(e["bin"], e["to"]) for e in release.shipped(meta)],
                          [("window", "."), ("core", "."), ("lamp", "plugins/com.example.lamp")])
+        self.assertEqual(release.plugins(meta), [{"package": "lamp", "program": "lamp", "id": "com.example.lamp",
+                                                  "manifest": str(self.root / "plugins/lamp/plugin.json")}])
 
     def test_the_budget_is_in_the_document(self):
         text = (release.ROOT / "docs/rust/app.md").read_text(encoding="utf-8")

@@ -1,7 +1,11 @@
 //! What the Cooling page says. It only reads: there is nothing in here that could ask for a speed.
 
+use crate::health;
 use crate::state::{Fan, State};
 use crate::view::{NO_READING, degrees, rpm};
+
+/// Put in the place of a fan's mode while safety holds it at full speed.
+const SAFETY: &str = "Safety";
 
 /// The view box of a curve, the same as in `cooling.slint`. The window stretches it to the card.
 const WIDTH: f64 = 320.0;
@@ -23,7 +27,7 @@ pub struct Cooling {
 pub struct Temperature {
     pub name: String,
     pub value: String,
-    pub note: &'static str,
+    pub note: String,
     pub hot: bool,
 }
 
@@ -60,7 +64,34 @@ pub struct Chart {
 }
 
 pub fn cooling(state: &State) -> Cooling {
-    Cooling { mode: mode(state), temperatures: temperatures(state), fans: state.fans.iter().map(card).collect() }
+    let mut state_of_fans = State { fans: state.fans.clone(), fan_mode: state.fan_mode.clone(), ..State::default() };
+    if health::fans_forced(state) {
+        // The curve isn't what runs them now. Fans of the BIOS stay the BIOS's.
+        for fan in state_of_fans.fans.iter_mut().filter(|f| !f.is_pump && !by_bios(f)) {
+            fan.curve = Some(SAFETY.into());
+        }
+    }
+    let mut temperatures = temperatures(state);
+    let mut fans: Vec<FanCard> = state_of_fans.fans.iter().map(card).collect();
+    let mut mode = mode(&state_of_fans);
+    if let Some(at) = health::seen_at(state) {
+        for temperature in temperatures.iter_mut().filter(|t| t.note != NO_READING) {
+            temperature.note = format!("Last seen {at}");
+        }
+        fans.iter_mut().for_each(|card| age(card, at));
+        mode = mode.replacen("Mode:", &format!("Mode at {at}:"), 1);
+    }
+    Cooling { mode, temperatures, fans }
+}
+
+/// Nothing on a card may read as if it were now.
+fn age(card: &mut FanCard, at: &str) {
+    card.words = if card.trouble { format!("{} (at {at})", card.words) } else { format!("Last seen {at}") };
+    card.power.clear();
+    if let Some(chart) = &mut card.chart {
+        (chart.now, chart.now_x) = (String::new(), None);
+    }
+    card.spoken = format!("Last seen {at}: {}", card.spoken);
 }
 
 fn finite(value: Option<f64>) -> Option<f64> {
@@ -76,7 +107,7 @@ fn temperature(name: &str, reading: Option<f64>, limit: Option<f64>) -> Temperat
         Some(_) if hot => "At its limit",
         Some(_) => "",
     };
-    Temperature { name: name.into(), value: degrees(reading), note, hot }
+    Temperature { name: name.into(), value: degrees(reading), note: note.into(), hot }
 }
 
 fn temperatures(state: &State) -> Vec<Temperature> {
@@ -116,6 +147,7 @@ fn mode_name(mode: &str) -> &str {
         "BIOS" => "Set by the BIOS",
         "Full" => "Full speed",
         "Custom" => "Own curves",
+        SAFETY => "Full speed for safety",
         other => other,
     }
 }
@@ -144,6 +176,7 @@ fn setting(fan: &Fan) -> String {
     let set = match set_to(fan) {
         None => return "Mode not known".into(),
         Some("BIOS") => return "The BIOS runs this fan".into(),
+        Some(SAFETY) => return "At full speed for safety".into(),
         Some("Full") => "Set to full speed".into(),
         Some("Custom") => "Has its own curve".into(),
         Some(mode) => format!("Set to {mode}"),
@@ -177,7 +210,8 @@ fn card(fan: &Fan) -> FanCard {
     let setting = setting(fan);
     let power = finite(fan.percent).filter(|p| (0.0..=100.0).contains(p)).map_or(String::new(), |p| format!("At {p:.0}% power"));
     let chart = chart(fan);
-    let note = if chart.is_none() && !fan.is_pump && !by_bios(fan) { "The curve isn't known" } else { "" };
+    let curve_missing = chart.is_none() && !fan.is_pump && !by_bios(fan) && fan.curve.as_deref() != Some(SAFETY);
+    let note = if curve_missing { "The curve isn't known" } else { "" };
     let (now, curve) = chart.as_ref().map_or(("", note), |c| (c.now.as_str(), c.points.as_str()));
     let spoken_speed = if speed.is_some() { value.as_str() } else { "" };
     let parts = [name.as_str(), spoken_speed, &words, &setting, &power, now, curve];
@@ -186,7 +220,7 @@ fn card(fan: &Fan) -> FanCard {
 }
 
 fn chart(fan: &Fan) -> Option<Chart> {
-    if fan.is_pump || by_bios(fan) {
+    if fan.is_pump || by_bios(fan) || fan.curve.as_deref() == Some(SAFETY) {
         return None;
     }
     let setup = fan.configuration.as_ref()?;
@@ -266,7 +300,7 @@ mod tests {
     fn nothing_is_made_up() {
         let cooling = cooling(&State::default());
         assert_eq!((cooling.mode.as_str(), cooling.fans.len()), ("", 0));
-        let shown: Vec<_> = cooling.temperatures.iter().map(|t| (t.name.as_str(), t.value.as_str(), t.note)).collect();
+        let shown: Vec<_> = cooling.temperatures.iter().map(|t| (t.name.as_str(), t.value.as_str(), t.note.as_str())).collect();
         assert_eq!(shown, [("Processor", "–", NO_READING), ("Graphics", "–", NO_READING)]);
         let card = card(&fan(Some(900.0)));
         assert_eq!((card.setting.as_str(), card.power.as_str(), card.note), ("Mode not known", "", "The curve isn't known"));
@@ -351,9 +385,33 @@ mod tests {
     }
 
     #[test]
+    fn safety_and_old_news_are_said_on_the_cards() {
+        let pretend = |name| cooling(&crate::demo::in_state(name, "Gaming").unwrap());
+        let hot = pretend("limit");
+        assert_eq!(hot.mode, "Mode: Full speed for safety");
+        let radiator = &hot.fans[0];
+        assert_eq!((radiator.setting.as_str(), radiator.note), ("At full speed for safety", ""));
+        assert_eq!(radiator.chart, None);
+        let old = pretend("old");
+        assert_eq!(old.temperatures[0].note, "Last seen 22:14");
+        assert_eq!(old.mode, "Mode at 22:14: Standard");
+        assert_eq!((old.fans[0].words.as_str(), old.fans[0].power.as_str()), ("Last seen 22:14", ""));
+        assert!(old.fans[0].chart.as_ref().is_some_and(|c| c.now.is_empty() && c.now_x.is_none()));
+    }
+
+    #[test]
     fn a_fan_without_a_name_has_its_header() {
         let card = card(&Fan { name: "  ".into(), ..fan(None) });
         assert_eq!(card.name, "Fan header 2");
         assert!(card.spoken.starts_with("Fan header 2, No reading"), "{}", card.spoken);
+    }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        for state in crate::nothing::states() {
+            let cooling = cooling(&state);
+            assert!(cooling.fans.is_empty() && cooling.mode.is_empty(), "no fan that nobody found");
+            crate::nothing::nameless(&crate::nothing::said(&cooling));
+        }
     }
 }

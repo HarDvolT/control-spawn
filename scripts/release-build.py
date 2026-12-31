@@ -5,6 +5,8 @@
     licences   collect the licence text of everything in those programs; fails if one is missing
     sbom       write the parts lists (CycloneDX)
     sizes      compare the sizes with docs/rust/app.md; fails above a budget
+
+`plugins` prints the workspace's plugins as JSON. The preview's installer and its checks take their list from there.
 """
 import hashlib
 import json
@@ -55,6 +57,17 @@ def shipped(meta):
     if missing:
         raise SystemExit(f"not in the workspace, or without a program: {', '.join(sorted(missing))}")
     return found
+
+
+def plugins(meta):
+    """The plugins among what we ship: the package to build, its program, its id and its plugin.json."""
+    return [{"package": entry["package"]["name"], "program": entry["bin"], "id": entry["to"].removeprefix("plugins/"),
+             "manifest": str(entry["manifest"])} for entry in shipped(meta) if entry["manifest"]]
+
+
+def list_plugins():
+    print(json.dumps(plugins(metadata())))
+    return 0
 
 
 def build():
@@ -305,7 +318,7 @@ def sizes():
 
 
 if __name__ == "__main__":
-    commands = {"build": build, "licences": licences, "sbom": sbom, "sizes": sizes}
+    commands = {"build": build, "licences": licences, "sbom": sbom, "sizes": sizes, "plugins": list_plugins}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     sys.exit(commands[sys.argv[1]]())
