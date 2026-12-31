@@ -7,12 +7,8 @@ use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind,
 use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
 use crate::health::{CoreLink, Service};
-<<<<<<< HEAD
 use crate::history::{self, History, Kept, Reading, WEEK};
-=======
-use crate::history::{self, History, Reading, WEEK};
 use crate::scenes;
->>>>>>> claude/who-is-in-control
 use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
@@ -68,17 +64,11 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             pc.history = Arc::new(readings(&pc, WEEK));
         }
         "old" => (pc.service, pc.timestamp) = (Service::Old, "2026-12-30T22:14:00+01:00".into()),
-<<<<<<< HEAD
         // Without the core there is no history to switch either.
         "no-core" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Gone, None),
         "core-waits" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Waits, None),
+        "setup-cut-off" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Disabled, None),
         "versions" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Differs, None),
-=======
-        "no-core" => (pc.core, pc.core_link) = (None, CoreLink::Gone),
-        "core-waits" => (pc.core, pc.core_link) = (None, CoreLink::Waits),
-        "setup-cut-off" => (pc.core, pc.core_link) = (None, CoreLink::Disabled),
-        "versions" => (pc.core, pc.core_link) = (None, CoreLink::Differs),
->>>>>>> claude/who-is-in-control
         "read-only" => pc.read_only = Some("The service lets this window look, and change nothing.".into()),
         "bios-lost" => {
             pc.health.bios_lost = true;

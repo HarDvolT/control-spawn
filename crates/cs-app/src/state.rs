@@ -40,14 +40,10 @@ pub struct State {
     /// What the new core says. It comes over a pipe of its own, and not at all when no core runs.
     #[serde(skip)]
     pub core: Option<Snapshot>,
-<<<<<<< HEAD
     /// What the core keeps of the past. None until it says.
     #[serde(skip)]
     pub kept: Option<Kept>,
-    /// The user's own rules. Neither the service nor the core has any yet, so only the pretend PC fills this.
-=======
     /// The pretend PC's own rules. The real ones come with [`State::core`]: see [`crate::rules::list`].
->>>>>>> claude/who-is-in-control
     #[serde(skip)]
     pub rules: Option<RuleList>,
     /// To word when a rule ran.

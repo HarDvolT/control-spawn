@@ -222,7 +222,8 @@ impl Core {
         self.scenes = store.scenes().ok();
         self.load_rules(&store);
         self.load_control(&store);
-        self.history = Recorder::start(store.folder().to_owned());
+        // Read here, so that a note about it goes out with the others.
+        self.history = Recorder::start(store.folder().to_owned(), store.keeps_history().ok());
         self.store = Some(store);
         self.tell_notes();
     }
@@ -309,7 +310,8 @@ impl Core {
         }
     }
 
-    /// Runs until `stop` is done. The plugins' processes are gone when this returns.
+    /// Runs until `stop` is done. The plugins' processes are gone when this returns, and the history and `control.json`
+    /// are on disk: dropping the core waits for both threads.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         self.tell_lights();
@@ -336,12 +338,9 @@ impl Core {
             self.record();
             let now = self.now();
             let looks_around = self.chosen.on.then_some(self.looks_around_at);
-<<<<<<< HEAD
             let records = self.history.is_some().then_some(self.records_at);
-            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around, records, self.rules_wake()];
-=======
-            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around, self.rules_wake(), self.undo_wakes()];
->>>>>>> claude/who-is-in-control
+            let (hub, lights) = (self.hub.wake_at(now), self.lights.wake_at(now));
+            let wake = [hub, lights, looks_around, records, self.rules_wake(), self.undo_wakes()];
             let wake = wake.into_iter().flatten().min().map(|at| self.since + at);
             tokio::select! {
                 () = &mut stop => break,
@@ -365,7 +364,6 @@ impl Core {
         self.since.elapsed()
     }
 
-<<<<<<< HEAD
     /// Hands what can be read now to the history.
     fn record(&mut self) {
         let now = self.now();
@@ -384,7 +382,9 @@ impl Core {
         }
         if let Some(history) = self.history.as_ref().filter(|_| !values.is_empty()) {
             history.add(values);
-=======
+        }
+    }
+
     fn note_devices(&mut self, devices: &[wire::Device]) {
         let found = devices.iter().filter(|device| self.resizes.contains_key(device.id.plugin())).count();
         if self.told.is_some_and(|told| told != found) {
@@ -409,7 +409,6 @@ impl Core {
                 self.words.say(format!("The plugin says: {text}"));
             }
             _ => {}
->>>>>>> claude/who-is-in-control
         }
     }
 
@@ -802,7 +801,6 @@ impl Core {
     fn asked(&mut self, ask: Ask, answer: Answer) {
         let result = match ask {
             Ask::SwitchOff(Plug { device }) => return self.switch_off(device, answer),
-<<<<<<< HEAD
             // The history's own thread answers these.
             ask @ (Ask::HistoryList(_) | Ask::HistoryRange(_) | Ask::KeepHistory(_) | Ask::DeleteHistory(_)) => {
                 return match &self.history {
@@ -810,15 +808,10 @@ impl Core {
                     None => drop(answer.send(Err(cannot()))),
                 };
             }
-            Ask::StartScene(scene) => return drop(answer.send(self.start_scene(&scene.name).map(|started| json!(started)))),
-            Ask::SaveScene(save) => self.save_scene(save.scene),
-            Ask::RenameScene(scene) => self.rename_scene(&scene.name, &scene.to),
-=======
             Ask::StartScene(scene) => {
                 return drop(answer.send(self.pick_scene(&scene.name, self.now()).map(|started| json!(started))));
             }
             Ask::SaveScene(save) => self.save_scene(save),
->>>>>>> claude/who-is-in-control
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
             Ask::PutSceneFirst(scene) => self.change_scenes(|scenes| scenes.put_first(&scene.name)),
             Ask::SaveRule(save) => self.save_rule(save),

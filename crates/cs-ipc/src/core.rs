@@ -647,11 +647,7 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-<<<<<<< HEAD
-        const METHODS: [&str; 21] = [
-=======
-        const METHODS: [&str; 19] = [
->>>>>>> claude/who-is-in-control
+        const METHODS: [&str; 23] = [
             "hello",
             "history.list",
             "history.range",

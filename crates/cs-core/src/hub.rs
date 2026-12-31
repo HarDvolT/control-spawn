@@ -10,12 +10,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-<<<<<<< HEAD
-use cs_ipc::core::{self as wire, By, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
-use cs_ipc::history::{DeviceReading, Series};
-=======
 use cs_ipc::core::{self as wire, By, CanUndo, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
->>>>>>> claude/who-is-in-control
+use cs_ipc::history::{DeviceReading, Series};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Asked, Control, Moment, Source, Tier, Tone, Until, Want};
 use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};

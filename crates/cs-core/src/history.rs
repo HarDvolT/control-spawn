@@ -20,7 +20,7 @@ use cs_ipc::rpc::{self, RpcError};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::store::{read_up_to, replace};
+use crate::store::{read_up_to, replace, save_keeps_history};
 
 const SAVE_EVERY: Seconds = 60;
 /// Without new readings there is only age to look after.
@@ -36,6 +36,8 @@ pub struct Keeper {
     /// The core's data folder.
     data: PathBuf,
     on: bool,
+    /// The file that says so couldn't be read, so it is left as it is.
+    unread: bool,
     history: History,
     /// Files that couldn't be read. Nothing writes over them or deletes them.
     locked: BTreeSet<BlockId>,
@@ -47,10 +49,12 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    pub fn open(data: PathBuf, now: Seconds) -> Self {
-        let on = read_on(&data);
+    /// `on` is what [`crate::store::Store::keeps_history`] read, or None when it couldn't.
+    pub fn open(data: PathBuf, on: Option<bool>, now: Seconds) -> Self {
+        let (on, unread) = (on.unwrap_or(false), on.is_none());
         let history = History::new(Limits::default());
-        let mut keeper = Self { data, on, history, locked: BTreeSet::new(), fresh: false, saved_at: now, lost: true };
+        let locked = BTreeSet::new();
+        let mut keeper = Self { data, on, unread, history, locked, fresh: false, saved_at: now, lost: true };
         keeper.load();
         keeper
     }
@@ -139,7 +143,10 @@ impl Keeper {
             // Off at once, even if that can't be written down.
             self.on = false;
         }
-        replace(&self.data.join("history.json"), &serde_json::to_vec(&json!({ "on": on }))?)?;
+        if self.unread {
+            return Err(io::Error::other("history.json couldn't be read, so it is left as it is"));
+        }
+        save_keeps_history(&self.data, on)?;
         self.on = on;
         Ok(())
     }
@@ -208,15 +215,6 @@ fn series_of(name: &str) -> Option<Series> {
     Some(Series::Device { device: device.parse().ok()?, reading })
 }
 
-/// On unless the user switched it off. A setting that can't be read counts as off: they may have.
-fn read_on(data: &Path) -> bool {
-    match read_up_to(&data.join("history.json"), 1024) {
-        Ok(None) => true,
-        Ok(Some(text)) => serde_json::from_slice::<Value>(&text).ok().and_then(|file| file.get("on")?.as_bool()).unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
 fn file_name(id: BlockId) -> String {
     format!("{}-{}-{}.blk", id.version, id.level, id.start)
 }
@@ -268,7 +266,8 @@ fn remove(file: &Path) -> io::Result<()> {
 
 enum Job {
     Add(Vec<(String, f64)>),
-    Ask(Ask, oneshot::Sender<Result<Value, RpcError>>),
+    /// Boxed: a request can hold two whole scenes, and a reading waits in the same queue.
+    Ask(Box<Ask>, oneshot::Sender<Result<Value, RpcError>>),
 }
 
 /// A [`Keeper`] on a thread of its own. Dropping it saves what isn't saved yet, and waits for that.
@@ -279,9 +278,9 @@ pub struct Recorder {
 
 impl Recorder {
     /// None when there is no thread to be had. Then there is no history.
-    pub fn start(data: PathBuf) -> Option<Self> {
+    pub fn start(data: PathBuf, on: Option<bool>) -> Option<Self> {
         let (jobs, waiting) = mpsc::sync_channel(WAITING);
-        let thread = std::thread::Builder::new().name("history".into()).spawn(move || work(data, &waiting)).ok()?;
+        let thread = std::thread::Builder::new().name("history".into()).spawn(move || work(data, on, &waiting)).ok()?;
         Some(Self { jobs: Some(jobs), thread: Some(thread) })
     }
 
@@ -295,7 +294,7 @@ impl Recorder {
     pub fn ask(&self, ask: Ask, answer: oneshot::Sender<Result<Value, RpcError>>) {
         let Some(jobs) = &self.jobs else { return };
         if let Err(TrySendError::Full(Job::Ask(_, answer)) | TrySendError::Disconnected(Job::Ask(_, answer))) =
-            jobs.try_send(Job::Ask(ask, answer))
+            jobs.try_send(Job::Ask(Box::new(ask), answer))
         {
             let busy = RpcError::new(rpc::code::INTERNAL, "The history is busy. Try again in a moment.");
             let _ = answer.send(Err(busy));
@@ -317,14 +316,14 @@ fn unix_now() -> Seconds {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-fn work(data: PathBuf, jobs: &mpsc::Receiver<Job>) {
-    let mut keeper = Keeper::open(data, unix_now());
+fn work(data: PathBuf, on: Option<bool>, jobs: &mpsc::Receiver<Job>) {
+    let mut keeper = Keeper::open(data, on, unix_now());
     loop {
         match jobs.recv_timeout(Duration::from_secs(5)) {
             Ok(Job::Add(values)) => keeper.add(unix_now(), &values),
             Ok(Job::Ask(ask, answer)) => {
                 // Whoever asked may have gone.
-                let _ = answer.send(keeper.answer(ask, unix_now()));
+                let _ = answer.send(keeper.answer(*ask, unix_now()));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -337,8 +336,20 @@ fn work(data: PathBuf, jobs: &mpsc::Receiver<Job>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{Store, Vault};
 
     const T0: Seconds = 1_800_000_000;
+
+    /// No secret is kept here.
+    struct NoVault;
+    impl Vault for NoVault {
+        fn seal(&self, _: &[u8], _: &[u8]) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn open(&self, _: &[u8], _: &[u8]) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
 
     /// A data folder of its own.
     struct Folder(PathBuf);
@@ -349,8 +360,10 @@ mod tests {
             fs::create_dir_all(&folder).unwrap();
             Self(folder)
         }
+        /// As the core does it.
         fn open(&self, now: Seconds) -> Keeper {
-            Keeper::open(self.0.clone(), now)
+            let on = Store::new(self.0.clone(), NoVault).keeps_history().ok();
+            Keeper::open(self.0.clone(), on, now)
         }
         fn files(&self) -> Vec<String> {
             let Ok(entries) = fs::read_dir(self.0.join("history")) else { return Vec::new() };
@@ -477,6 +490,12 @@ mod tests {
             fs::write(folder.0.join("history.json"), damaged).unwrap();
             assert!(!folder.open(T0).list().on, "{damaged}");
         }
+
+        // One that couldn't be read isn't written over.
+        fs::write(folder.0.join("history.json"), "left").unwrap();
+        let mut keeper = Keeper::open(folder.0.clone(), None, T0);
+        assert!(!keeper.list().on && keeper.keep(true, T0).is_err() && !keeper.list().on);
+        assert_eq!(fs::read_to_string(folder.0.join("history.json")).unwrap(), "left");
     }
 
     #[test]
@@ -499,7 +518,7 @@ mod tests {
     #[test]
     fn the_thread_answers_and_saves_when_it_ends() {
         let folder = Folder::new("thread");
-        let recorder = Recorder::start(folder.0.clone()).unwrap();
+        let recorder = Recorder::start(folder.0.clone(), Some(true)).unwrap();
         recorder.add(reading(7.0).into());
         let (answer, answered) = oneshot::channel();
         recorder.ask(Ask::HistoryList(Default::default()), answer);

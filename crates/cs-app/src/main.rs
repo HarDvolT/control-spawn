@@ -3,17 +3,10 @@
 //! `--reading`, `--range`, `--history` and `--size` choose what that is, and `--check` says in words if today's service
 //! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
 //! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
-<<<<<<< HEAD
-//! `no-core`, `core-waits`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`, `service-version` or
-//! `plugin-stopped`.
-//! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h`, `7d`
-//! or `90d`, and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
-=======
 //! `no-core`, `core-waits`, `setup-cut-off`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`,
 //! `service-version`, `plugin-stopped` or `damaged-files`.
-//! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
-//! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
->>>>>>> claude/who-is-in-control
+//! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h`, `7d`
+//! or `90d`, and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
 //! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
 //! that row of the Rules page, or with `-1` for a new one. `--page 7` is "Your scenes", and `--edit-scene` opens its form in
@@ -49,12 +42,8 @@ use cs_app::start;
 use cs_app::state::{Clock, State};
 use cs_app::undo::{self, Undo};
 use cs_app::view::{self, Home, Icon, Mood};
-<<<<<<< HEAD
-use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot};
-use cs_ipc::history::{Keep, Nothing};
-=======
 use cs_ipc::core::{Ask, ClosedNote, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
->>>>>>> claude/who-is-in-control
+use cs_ipc::history::{Keep, Nothing};
 use cs_model::DeviceId;
 use cs_rules::{Rule, RuleId};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
@@ -405,12 +394,9 @@ impl Shown {
         if !self.pretends() {
             state.core = self.core().clone();
             state.core_link = *self.core_link();
-<<<<<<< HEAD
             // It comes in answers of its own, so what was heard stays.
             state.kept = self.state().kept.clone().filter(|_| state.core.is_some());
-=======
             state.clock = Some(Clock::now());
->>>>>>> claude/who-is-in-control
             lighting::use_core(&mut state);
         }
         put_plugins(window, &state);
