@@ -1,0 +1,18 @@
+[package]
+name = "cs-internet"
+description = "The live ping and the speed test: what to send, when to end and what the answers add up to. No network and no clock of its own."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
