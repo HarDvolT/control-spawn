@@ -33,6 +33,10 @@ pub struct Panel {
     pub lamp: Option<LampPanel>,
     /// The plug that "Turn off" is offered for.
     pub plug: Option<DeviceId>,
+    /// Who set it, as the core knows it. Empty for what the core doesn't know.
+    pub set_by: String,
+    /// The device that "Give back" is offered for.
+    pub give_back: Option<DeviceId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,7 +100,7 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
         let mut device = lamp(i, &shown, which);
         device.row.name = name.filter(|n| !n.is_empty()).unwrap_or(device.row.name);
         match from {
-            Some(from) => hold_back(device, from, reading(&from.light)),
+            Some(from) => hold_back(says_who(device, from), from, reading(&from.light)),
             None => device,
         }
     });
@@ -141,7 +145,7 @@ fn plug(device: &wire::Device) -> Device {
             ..Panel::default()
         },
     };
-    hold_back(shown, device, NOT_SUPPORTED.into())
+    hold_back(says_who(shown, device), device, NOT_SUPPORTED.into())
 }
 
 /// Ours when a plugin reads one of the same name, or when nobody else does.
@@ -190,7 +194,7 @@ fn plugin_appliance(device: &wire::Device) -> Device {
         remaining_minutes: state.minutes_left().map(f64::from),
         warning,
     };
-    hold_back(appliance(&shown, "Through a plugin"), device, NOT_SUPPORTED.into())
+    hold_back(says_who(appliance(&shown, "Through a plugin"), device), device, NOT_SUPPORTED.into())
 }
 
 /// Through the plugin when that reads it, or when nobody else does.
@@ -206,7 +210,7 @@ fn the_router(state: &State) -> Option<Device> {
         bars: network.bars().map(Into::into),
         ping_ms: None,
     };
-    let mut device = router(&read, state, "Through a plugin");
+    let mut device = says_who(router(&read, state, "Through a plugin"), ours);
     device.row.name.clone_from(&ours.name);
     let panel = &mut device.panel;
     if !read.connected {
@@ -230,7 +234,7 @@ pub fn on_the_desk(state: &State) -> Vec<Device> {
     let desk = Place::Devices(Half::Desk);
     let plugged = state.core.iter().flat_map(|core| &core.devices);
     let here = plugged.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == desk);
-    here.map(|d| hold_back(gear(d), d, NOT_SUPPORTED.into())).collect()
+    here.map(|d| hold_back(says_who(gear(d), d), d, NOT_SUPPORTED.into())).collect()
 }
 
 fn pc(state: &State) -> Device {
@@ -282,6 +286,21 @@ fn hold_back(mut shown: Device, device: &wire::Device, value: String) -> Device 
         shown.row.trouble = false;
         shown.panel = Panel { says: why.into(), source: shown.panel.source, ..Panel::default() };
     }
+    shown
+}
+
+/// Who set it, and whether there is something of the user's to give back.
+fn says_who(mut shown: Device, device: &wire::Device) -> Device {
+    shown.panel.set_by = match &device.by {
+        None | Some(wire::By::Default) => "Set by nobody".into(),
+        Some(wire::By::App) => "Set by you".into(),
+        Some(wire::By::Outside) => "Set by you, outside Control Spawn".into(),
+        Some(wire::By::Scene(name)) => format!("Set by the {name} scene"),
+        Some(wire::By::Rule(_)) => "Set by a rule".into(),
+        Some(wire::By::Agent(_)) => "Set by a helper".into(),
+        Some(wire::By::Alert(_)) => "Set by an alert".into(),
+    };
+    shown.panel.give_back = device.by_hand.then(|| device.id.clone());
     shown
 }
 
@@ -494,8 +513,7 @@ fn router(router: &Router, state: &State, source: &'static str) -> Device {
                 bars: router.bars,
                 note: "Readings only. Control Spawn never changes your router.",
                 source,
-                lamp: None,
-                plug: None,
+                ..Panel::default()
             }
         } else {
             Panel { says: "Not responding".into(), source, ..Panel::default() }
@@ -737,6 +755,26 @@ mod tests {
         let lamp = in_the_room(&state).remove(0);
         assert_eq!((lamp.row.value.as_str(), lamp.row.trouble), ("Not responding", true));
         assert_eq!(lamp.panel.lamp, None);
+    }
+
+    #[test]
+    fn a_device_says_who_set_it_and_offers_to_give_back_what_is_yours() {
+        let lamp = |health: &str, by: serde_json::Value, by_hand: bool| {
+            let device = json!({ "id": "com.example.lamp:1", "name": "Desk", "capabilities": ["light@1"],
+                "health": health, "by": by, "byHand": by_hand });
+            let core = json!({ "devices": [device], "plugins": [] });
+            let state = State { core: Some(serde_json::from_value(core).unwrap()), ..State::default() };
+            let panel = in_the_room(&state).remove(0).panel;
+            (panel.set_by, panel.give_back.is_some())
+        };
+        let night = json!({ "who": "scene", "name": "Night" });
+        assert_eq!(lamp("online", json!(null), false), ("Set by nobody".into(), false));
+        assert_eq!(lamp("online", json!({ "who": "app" }), true), ("Set by you".into(), true));
+        assert_eq!(lamp("online", night, false), ("Set by the Night scene".into(), false));
+        assert_eq!(lamp("online", json!({ "who": "rule", "name": "user:r1" }), false).0, "Set by a rule");
+        // Also while it is away.
+        let away = lamp("offline", json!({ "who": "outside" }), true);
+        assert_eq!(away, ("Set by you, outside Control Spawn".into(), true));
     }
 
     #[test]

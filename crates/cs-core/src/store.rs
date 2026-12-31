@@ -15,9 +15,12 @@ use serde_json::{Map, Value, json};
 use crate::lights::Lights;
 use crate::rules::{Journal, SavedRules};
 use crate::scenes::{SavedScenes, check_name};
+use crate::standing;
 
 /// Far more than [`SavedScenes`] can hold of its own.
 const LONGEST_SCENES: u64 = 1024 * 1024;
+/// The same for `control.json`.
+const LONGEST_CONTROL: u64 = 1024 * 1024;
 
 /// Locks a text for this account. On Windows that is Windows' own key.
 pub trait Vault: Send + Sync {
@@ -241,6 +244,31 @@ impl Store {
         replace(&self.folder.join("rules.json"), text.as_bytes())
     }
 
+    /// Who is in control. No file is nobody. One that is damaged as a whole is set aside as `control.damaged`. An error
+    /// means that it couldn't be read, or is from another version, and it mustn't be written.
+    pub fn control(&self) -> io::Result<standing::Saved> {
+        let file = self.folder.join("control.json");
+        let Some(text) = read_up_to(&file, LONGEST_CONTROL)? else { return Ok(standing::Saved::default()) };
+        let whole = Some(&text).filter(|text| text.len() as u64 <= LONGEST_CONTROL);
+        let value = whole.and_then(|text| serde_json::from_slice(text).ok()).unwrap_or_default();
+        match standing::Saved::read(value) {
+            Ok(saved) => Ok(saved),
+            Err(standing::Unread::OtherVersion) => Err(io::Error::other("control.json is from another version")),
+            Err(standing::Unread::Damaged) => {
+                fs::rename(&file, file.with_extension("damaged"))?;
+                Ok(standing::Saved::default())
+            }
+        }
+    }
+
+    pub fn save_control(&self, control: &Value) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(control)?;
+        if bytes.len() as u64 > LONGEST_CONTROL {
+            return Err(io::Error::other("there is too much in control.json"));
+        }
+        replace(&self.folder.join("control.json"), &bytes)
+    }
+
     /// What was running. No file, or one that can't be used, is nothing.
     pub fn rule_state(&self) -> Journal {
         let text = read_up_to(&self.folder.join("rules-state.json"), MAX_TEXT as u64).ok().flatten();
@@ -449,6 +477,24 @@ mod tests {
         // One that can't be read isn't taken for damaged.
         fs::create_dir(&file).unwrap();
         assert!(store.scenes().is_err() && file.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_of_control_is_set_aside_and_a_newer_one_left_alone() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-control-{}", std::process::id()));
+        let store = Store::new(folder.clone(), Pretend);
+        let (file, aside) = (folder.join("control.json"), folder.join("control.damaged"));
+        assert_eq!(store.control().unwrap(), standing::Saved::default());
+        store.save_control(&json!({ "version": 1 })).unwrap();
+        assert_eq!(store.control().unwrap(), standing::Saved::default());
+
+        fs::write(&file, "{").unwrap();
+        assert_eq!(store.control().unwrap(), standing::Saved::default());
+        assert!(!file.exists() && aside.exists());
+
+        fs::write(&file, r#"{"version":2}"#).unwrap();
+        assert!(store.control().is_err() && file.exists());
         fs::remove_dir_all(folder).unwrap();
     }
 

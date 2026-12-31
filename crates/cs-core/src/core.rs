@@ -104,6 +104,8 @@ pub struct Core {
     /// None when `scenes.json` couldn't be read. Then nothing may write it.
     scenes: Option<SavedScenes>,
     rules: ruling::Ruling,
+    /// What `control.json` holds. None without a store, or when it couldn't be read: then nothing may write it.
+    kept: Option<Value>,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
     /// Somebody else sets them, or we may not, so we don't.
@@ -146,6 +148,7 @@ impl Core {
             chosen: SavedLights::default(),
             scenes: Some(SavedScenes::default()),
             rules: ruling::Ruling::default(),
+            kept: None,
             others_light: None,
             looks_around_at: Moment::ZERO,
             waits: None,
@@ -190,7 +193,32 @@ impl Core {
         self.lights.pump(self.chosen.pump_lights);
         self.scenes = store.scenes().ok();
         self.load_rules(&store);
+        self.load_control(&store);
         self.store = Some(store);
+    }
+
+    /// Before the plugins find anything.
+    fn load_control(&mut self, store: &Store) {
+        self.kept = store.control().ok().map(|saved| {
+            self.hub.restore(saved);
+            self.hub.kept()
+        });
+        // A scene that is gone, because we ended between saving the two files, sets nothing.
+        if let Some(scenes) = &self.scenes {
+            self.hub.control().retain(|_, source| match source {
+                Source::Scene(name) => scenes.find(name).is_some(),
+                _ => true,
+            });
+        }
+    }
+
+    /// Saves who is in control, if that changed. If it can't be saved now, the next change saves it too.
+    fn keep_control(&mut self) {
+        let (Some(store), Some(kept)) = (&self.store, &mut self.kept) else { return };
+        let now = self.hub.kept();
+        if now != *kept && store.save_control(&now).is_ok() {
+            *kept = now;
+        }
     }
 
     /// Two programs that set the same lights make them flicker. As long as this gives a reason, we don't.
@@ -458,6 +486,7 @@ impl Core {
         let scene = scene.ok_or_else(|| RpcError::new(rpc::code::INVALID_PARAMS, "There is no scene with that name."))?;
         let mut skipped = self.hub.start_scene(&scene.name, &scene.lamps);
         self.rules_scene_picked();
+        self.keep_control();
         self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
         Ok(Started { skipped })
     }
@@ -587,6 +616,7 @@ impl Core {
     }
 
     fn send_changes(&mut self) {
+        let mut sent_any = false;
         while let Some(change) = self.hub.next_change(self.now()) {
             let (done, answered) = oneshot::channel();
             let order = Order::Light { device: change.device.clone(), set: change.set.clone(), done };
@@ -604,6 +634,11 @@ impl Core {
                 };
                 (change, went)
             });
+            sent_any = true;
+        }
+        // What a lamp was told counts after a restart, also when it never says that it shows it.
+        if sent_any {
+            self.keep_control();
         }
     }
 
@@ -648,6 +683,7 @@ impl Core {
                 self.hub.heard(event, self.since.elapsed());
             }
         }
+        self.keep_control();
     }
 
     fn asked(&mut self, ask: Ask, answer: Answer) {
@@ -679,6 +715,8 @@ impl Core {
                 if sent { Ok(()) } else { Err(RpcError::new(code::NOT_ALLOWED, "That plugin can't be turned on or off now.")) }
             }
         };
+        // Before the answer: what is answered is also kept.
+        self.keep_control();
         // Whoever asked may have gone.
         let _ = answer.send(result.map(|()| json!({})));
     }

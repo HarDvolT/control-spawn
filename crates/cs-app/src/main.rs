@@ -620,6 +620,19 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
         // Sent once. If it doesn't work, the core says so, and that is shown.
         shown.ask(Ask::SwitchOff(Plug { device }));
     });
+    window.on_give_back({
+        let (weak, shown) = (window.as_weak(), shown.clone());
+        move || {
+            let Some(window) = weak.upgrade() else { return };
+            let all = half(&window, &shown.state());
+            let picked = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i));
+            let Some(device) = picked.and_then(|device| device.panel.give_back.clone()) else { return };
+            if shown.pretends() {
+                return window.set_hint("This is a pretend device.".into());
+            }
+            shown.ask(Ask::GiveBack { device });
+        }
+    });
     on_window(window, MainWindow::on_choose_half, shown, |window, shown, desk: bool| {
         window.set_desk(desk);
         window.set_device(0);
@@ -841,6 +854,8 @@ fn put_devices(window: &MainWindow, all: &[Device], asks: bool) {
         can_match: lamp.is_some_and(|l| l.can_match),
         can_turn_off: panel.plug.is_some(),
         asks,
+        set_by: (&panel.set_by).into(),
+        can_give_back: panel.give_back.is_some(),
     });
 }
 
