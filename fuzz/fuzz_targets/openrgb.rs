@@ -4,8 +4,8 @@
 #![no_main]
 
 use control_spawn_fuzz::unhex;
-use controlspawn_openrgb::{Client, Controller, Error, Event, MAX_DEVICES, MAX_MESSAGE, kind_name};
 use libfuzzer_sys::fuzz_target;
+use openrgb::{Client, Controller, Error, Event, MAX_DEVICES, MAX_MESSAGE, kind_name};
 
 /// Everything we may say. "Save mode", 1102, is not among them and never may be.
 const SENDABLE: [u32; 9] = [0, 1, 40, 50, 1000, 1050, 1051, 1100, 1101];

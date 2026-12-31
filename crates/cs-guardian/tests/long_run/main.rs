@@ -2,6 +2,7 @@
 //! touches hardware, a file, a pipe or a real clock.
 //!
 //! - `CS_LONG_RUN=2000` runs that many days, seeds 1 to 2000. Without it, a few.
+//! - `CS_LONG_RUN_FIRST=10001` starts at that seed instead of 1, so that several machines can share a long run.
 //! - `CS_LONG_RUN_SEED=17` runs that one day again.
 //!
 //! A day is stepped every 100 ms for a while after each event and once a second otherwise.
@@ -110,7 +111,8 @@ fn days_of_random_faults_leave_no_fan_behind() {
         return;
     }
     let days = asked("CS_LONG_RUN").unwrap_or(USUAL);
-    let (next, failed) = (AtomicU64::new(1), AtomicBool::new(false));
+    let first = asked("CS_LONG_RUN_FIRST").unwrap_or(1);
+    let (next, failed) = (AtomicU64::new(first), AtomicBool::new(false));
     let results = Mutex::new((Stats::default(), Vec::new()));
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64).min(days);
     std::thread::scope(|scope| {
@@ -118,7 +120,7 @@ fn days_of_random_faults_leave_no_fan_behind() {
             scope.spawn(|| {
                 loop {
                     let seed = next.fetch_add(1, Ordering::Relaxed);
-                    if seed > days || failed.load(Ordering::Relaxed) {
+                    if seed >= first + days || failed.load(Ordering::Relaxed) {
                         break;
                     }
                     let done = run(seed, DAY);
@@ -146,9 +148,50 @@ fn days_of_random_faults_leave_no_fan_behind() {
         panic!("{story}");
     }
     // A run that never drives, or never loses a guardian, would prove nothing.
-    println!("{days} days: {total:?}");
+    println!("{days} days from seed {first}: {total:?}");
     assert!(total.driven > days * 86_400 / 10, "driven too seldom: {total:?}");
     assert!(total.takeovers > 0 && total.sleeps > 0 && total.reboots > 0, "{total:?}");
+}
+
+// The days below were found wrong once. What a guardian and FanGuard do changes which random numbers are drawn when, so
+// after a change to either, a seed's day may no longer hold what it showed. Each has a small test of its own as well.
+
+/// A day the check once called wrong. The guardian hung at 1889.6 s while lines took 3.7 s: its last beat, sent at 1889.0 s,
+/// came at 1892.7 s, and 3 s later FanGuard gave the fans back. They were slowed without a guardian for 6.0 s. Since lines
+/// carry their time this is `a_beat_that_is_older_than_three_seconds_gives_no_more_time` in cs-fanguard.
+#[test]
+fn a_guardian_that_hangs_behind_a_late_beat() {
+    if let Err(story) = run(7584, DAY) {
+        panic!("{story}");
+    }
+}
+
+/// A guardian that restored an earlier run's speeds without having armed FanGuard. One write was lost, it hung, and its fan
+/// stayed on manual with nobody to finish it. Also `a_restore_waits_for_the_answer_to_armed`.
+#[test]
+fn a_guardian_that_hangs_while_it_restores() {
+    if let Err(story) = run(35821, DAY) {
+        panic!("{story}");
+    }
+}
+
+/// The chip took no write for 7 minutes. When it did again, the guardian was in a wait of 30 s, its next FanGuard hung, and it
+/// waited 30 s again, with a fan of an earlier run at 40%. Also `the_wait_stays_short_while_an_earlier_runs_speeds_may_be_on_the_chip`,
+/// `a_guard_that_says_waiting_is_left_alone` and `a_chip_that_takes_no_writes_is_waited_for_aloud`.
+#[test]
+fn a_guardian_that_waits_while_a_fan_is_left_slow() {
+    if let Err(story) = run(45364, DAY) {
+        panic!("{story}");
+    }
+}
+
+/// A FanGuard died in its first handback, with one write lost. The guardian took the chip for handed back, and without a CPU
+/// reading it never looked again.
+#[test]
+fn a_fanguard_that_dies_before_it_is_ready() {
+    if let Err(story) = run(66278, DAY) {
+        panic!("{story}");
+    }
 }
 
 #[test]

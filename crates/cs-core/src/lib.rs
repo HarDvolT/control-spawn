@@ -4,8 +4,9 @@
 //! [`hub`] makes every decision and does no I/O. [`core`] connects it to the running plugins and to time, [`serve`]
 //! talks to the window, [`plugins`] finds what is installed, and [`store`] keeps what the user typed in for it.
 //! [`usb`] opens devices for plugins, and [`guard`] says which messages may pass. [`service`] does both for OpenRGB.
-//! [`lights`] draws what the lights of the PC show.
+//! [`lights`] draws what the lights of the PC show, and [`connectors`] says when OpenRGB hears how many hang on one.
 
+pub mod connectors;
 pub mod core;
 pub mod desk;
 pub mod guard;

@@ -21,6 +21,8 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// The plugin's "second" in these tests.
 const TICK: Duration = Duration::from_millis(100);
+/// For tests that need a change to still be waiting: the plugin holds it a quarter of this, a whole second.
+const SLOW_TICK: Duration = Duration::from_secs(4);
 const FIRST: &str = "AA:BB:CC:DD:EE:FF:00:01";
 const SECOND: &str = "AA:BB:CC:DD:EE:FF:00:02";
 
@@ -139,6 +141,7 @@ async fn network(net: u8, lights: Vec<PretendLight>) -> SocketAddr {
 struct InMemory {
     search: SocketAddr,
     net: u8,
+    tick: Duration,
 }
 struct Task(JoinHandle<()>);
 impl Drop for Task {
@@ -153,7 +156,7 @@ impl Launcher for InMemory {
     async fn launch(&mut self) -> io::Result<(DuplexStream, Task)> {
         let (ours, theirs) = tokio::io::duplex(4096);
         let listen = format!("127.0.{}.1:{}", self.net, govee::SCAN_ANSWER_PORT).parse().unwrap();
-        let plugin = Govee::on_this_pc(self.search, listen, TICK);
+        let plugin = Govee::on_this_pc(self.search, listen, self.tick);
         let task = tokio::spawn(async move { cs_plugin_sdk::serve(plugin, theirs).await.unwrap() });
         Ok((ours, Task(task)))
     }
@@ -166,12 +169,16 @@ struct Core {
 
 impl Core {
     async fn start(net: u8, lights: Vec<PretendLight>) -> Self {
+        Self::at_pace(net, lights, TICK).await
+    }
+
+    async fn at_pace(net: u8, lights: Vec<PretendLight>, tick: Duration) -> Self {
         let search = network(net, lights).await;
         let (orders, for_runner) = mpsc::channel(8);
         let (from_runner, reports) = mpsc::channel(64);
         let allowed = Allowed::from(&manifest());
         let data = std::env::temp_dir().display().to_string();
-        let runner = Runner::new(InMemory { search, net }, allowed, data, Map::new(), for_runner, from_runner);
+        let runner = Runner::new(InMemory { search, net, tick }, allowed, data, Map::new(), for_runner, from_runner);
         tokio::spawn(runner.run());
         Self { orders, reports }
     }
@@ -269,6 +276,40 @@ async fn a_slider_sends_the_latest_place_a_few_times_a_second() {
     let most = took.as_millis() / (TICK / 4).as_millis() + 2;
     assert!((sent.len() as u128) <= most && sent.len() < 40, "{} in {took:?}", sent.len());
     assert_eq!(sent[sent.len() - 1].1["value"], 40);
+}
+
+/// A light that was just told "on", so the "off" that follows has to wait its turn.
+async fn with_an_off_waiting(net: u8) -> (PretendLight, Core) {
+    let light = PretendLight::start(&format!("127.0.{net}.2"), FIRST, "H6072").await;
+    let mut core = Core::at_pace(net, vec![light.clone()], SLOW_TICK).await;
+    core.health(FIRST, HealthState::Online).await;
+    // The first search holds up every order. This one is answered after it.
+    core.discover().await;
+    core.light(FIRST, json!({ "on": true })).await.unwrap();
+    core.light(FIRST, json!({ "on": false })).await.unwrap();
+    (light, core)
+}
+
+#[tokio::test]
+async fn nothing_goes_out_after_an_off_that_is_still_waiting() {
+    let (light, core) = with_an_off_waiting(7).await;
+    core.light(FIRST, json!({ "brightness": 30 })).await.unwrap();
+    core.light(FIRST, json!({ "color": "#FF4D1A" })).await.unwrap();
+    core.light(FIRST, json!({ "kelvin": 3000 })).await.unwrap();
+    // Time for all of them to go out, one a quarter tick.
+    sleep(SLOW_TICK).await;
+    assert_eq!(light.changes(), ["turn", "turn"]);
+    assert_eq!(light.heard("turn")[1].1["value"], 0);
+}
+
+#[tokio::test]
+async fn on_with_a_colour_takes_the_place_of_a_waiting_off() {
+    let (light, core) = with_an_off_waiting(8).await;
+    core.light(FIRST, json!({ "on": true, "color": "#FF4D1A" })).await.unwrap();
+    sleep(SLOW_TICK).await;
+    assert_eq!(light.changes(), ["turn", "turn", "colorwc"]);
+    assert_eq!(light.heard("turn")[1].1["value"], 1);
+    assert_eq!(light.heard("colorwc")[0].1["color"], json!({ "r": 255, "g": 77, "b": 26 }));
 }
 
 #[tokio::test]

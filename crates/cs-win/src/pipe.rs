@@ -1,4 +1,5 @@
-//! The plugin's own pipe, the guardian's, and who is at the other end of one.
+//! Pipes with a list of our own of who may open them: each plugin's, the window's when the core is a service, and the
+//! guardian's. And who is at the other end of one.
 
 use std::io;
 
@@ -23,17 +24,34 @@ pub fn make(account: &str, plugin: &Container) -> io::Result<(String, NamedPipeS
     // SAFETY: Windows fills our own bytes.
     unsafe { ProcessPrng(&mut random) }.ok().step("ProcessPrng")?;
     let name = text::pipe_name(random);
-    let pipe = create(&name, &text::pipe_security(account, &plugin.text()?))?;
+    let mut options = ServerOptions::new();
+    // "First" makes it fail if somebody else already has a pipe with this name.
+    options.first_pipe_instance(true).reject_remote_clients(true).max_instances(1);
+    let pipe = create(&name, &text::pipe_security(account, &plugin.text()?), &options)?;
     Ok((name, pipe))
 }
 
 /// The guardian's pipe. Only SYSTEM and `core`, the SID of the core's service in text form, can open it, only once, and
 /// only from this PC. Has to be called inside a Tokio runtime.
 pub fn guardian_pipe(name: &str, core: &str) -> io::Result<NamedPipeServer> {
-    create(name, &text::guardian_security(core))
+    let mut options = ServerOptions::new();
+    options.first_pipe_instance(true).reject_remote_clients(true).max_instances(1);
+    create(name, &text::guardian_security(core), &options)
 }
 
-fn create(name: &str, who: &str) -> io::Result<NamedPipeServer> {
+/// One end of the core's pipe for the window, when the core is a service. Windows' own list would let only the service
+/// and admins write to it. `first` fails when the name is taken. Has to be called inside a Tokio runtime.
+///
+/// The list lets in whoever is signed in at this PC, with every program of theirs. Which program it is, the core has
+/// to check with [`crate::caller`].
+pub fn window_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    let mut options = ServerOptions::new();
+    options.first_pipe_instance(first).reject_remote_clients(true);
+    create(name, &text::window_security(&account()?), &options)
+}
+
+/// `who` is the list, in Windows' short form (SDDL).
+pub(crate) fn create(name: &str, who: &str, options: &ServerOptions) -> io::Result<NamedPipeServer> {
     let who = HSTRING::from(who);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // SAFETY: the text lives through the call, and Windows writes a pointer to a variable of ours.
@@ -45,9 +63,6 @@ fn create(name: &str, who: &str) -> io::Result<NamedPipeServer> {
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: false.into(),
     };
-    let mut options = ServerOptions::new();
-    // "First" makes it fail if somebody else already has a pipe with this name.
-    options.first_pipe_instance(true).reject_remote_clients(true).max_instances(1);
     // SAFETY: a filled in SECURITY_ATTRIBUTES. It and the descriptor live through the call, and Windows keeps a copy.
     let pipe = unsafe { options.create_with_security_attributes_raw(name, (&raw mut security).cast()) };
     pipe.step("CreateNamedPipe")
@@ -108,6 +123,17 @@ mod tests {
     use super::*;
     use crate::container::forget;
     use tokio::net::windows::named_pipe::ClientOptions;
+
+    /// We are the account that made it, so we get in. Who else does is in the list's own test, in `text`.
+    #[tokio::test]
+    async fn the_window_pipe_has_more_ends_but_one_first() {
+        let name = format!(r"\\.\pipe\cs-win-test-window-{}", std::process::id());
+        let pipe = window_pipe(&name, true).unwrap();
+        assert!(window_pipe(&name, true).is_err(), "the name is taken");
+        let _next = window_pipe(&name, false).unwrap();
+        let _client = ClientOptions::new().open(&name).unwrap();
+        pipe.connect().await.unwrap();
+    }
 
     /// This test is the wrong process: the same user, so the pipe's list lets it in, but not the plugin.
     #[tokio::test]

@@ -14,9 +14,22 @@ pub fn pipe_security(account: &str, plugin: &str) -> String {
     format!("D:P(A;;FA;;;{account})(A;;{READ_AND_WRITE};;;{plugin})S:(ML;;NW;;;LW)")
 }
 
-/// Who may open the guardian's pipe: SYSTEM, which makes it, and the core's service. Both as in `pipe_security`.
+/// What a client of the core's pipe gets when it is a service: [`READ_AND_WRITE`] without the bit 4,
+/// `FILE_CREATE_PIPE_INSTANCE`. Adding an end to a pipe takes that bit, and with an end of its own a program could pose
+/// as the core.
+pub const CLIENT_ACCESS: u32 = 0x0012_019b;
+
+/// Who may open the core's pipe when it is a service: its own account and SYSTEM in full, and to read and write, admins
+/// and whoever is signed in at this PC (`IU`). No plugin: a box needs an entry of its own. The account is also named as
+/// the owner, which the window looks at.
+pub fn window_security(account: &str) -> String {
+    format!("O:{account}D:P(A;;FA;;;{account})(A;;FA;;;SY)(A;;{CLIENT_ACCESS:#x};;;BA)(A;;{CLIENT_ACCESS:#x};;;IU)")
+}
+
+/// Who may open the guardian's pipe: SYSTEM, which makes it, and the core's service, which can't add an end of its own.
+/// SYSTEM is also named as the owner, which the core looks at.
 pub fn guardian_security(core: &str) -> String {
-    format!("D:P(A;;FA;;;SY)(A;;{READ_AND_WRITE};;;{core})")
+    format!("O:SYD:P(A;;FA;;;SY)(A;;{CLIENT_ACCESS:#x};;;{core})")
 }
 
 pub fn pipe_name(random: [u8; 16]) -> String {
@@ -90,7 +103,14 @@ mod tests {
     #[test]
     fn only_two_may_open_the_pipe() {
         assert_eq!(pipe_security("S-1-5-21-1", "S-1-15-2-7"), "D:P(A;;FA;;;S-1-5-21-1)(A;;0x12019f;;;S-1-15-2-7)S:(ML;;NW;;;LW)");
-        assert_eq!(guardian_security("S-1-5-80-7"), "D:P(A;;FA;;;SY)(A;;0x12019f;;;S-1-5-80-7)");
+        assert_eq!(guardian_security("S-1-5-80-7"), "O:SYD:P(A;;FA;;;SY)(A;;0x12019b;;;S-1-5-80-7)");
+    }
+
+    #[test]
+    fn the_window_pipe_lets_in_nobody_from_outside_and_no_plugin() {
+        let list = window_security("S-1-5-80-1");
+        assert_eq!(list, "O:S-1-5-80-1D:P(A;;FA;;;S-1-5-80-1)(A;;FA;;;SY)(A;;0x12019b;;;BA)(A;;0x12019b;;;IU)");
+        assert_eq!(CLIENT_ACCESS & 4, 0, "no adding an end");
     }
 
     #[test]

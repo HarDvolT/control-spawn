@@ -1,5 +1,7 @@
 //! What the guardian gives orders to. The real ones aren't written. The tests have pretend ones.
 
+use std::time::Duration;
+
 use cs_fan_logic::CurveHeader;
 use cs_hw_nct67xx::{ChipId, Files, Folder, Found, HEADERS, HeaderRegs, Owner, VerifiedBoard};
 use cs_hw_sensors::Header;
@@ -155,8 +157,12 @@ pub struct GuardNews {
     pub generation: u32,
     /// Its process hasn't ended.
     pub alive: bool,
+    /// How many `waiting` lines it has said: it lives, and isn't ready.
+    pub waiting: u32,
     /// It said `ready`: it holds the baseline and the fan owner mutex.
     pub ready: bool,
+    /// How many `armed` lines it has answered.
+    pub armed: u32,
     /// The number of the last beat it answered.
     pub answered: Option<u64>,
 }
@@ -165,9 +171,11 @@ pub struct GuardNews {
 pub trait GuardLink {
     /// Starts a new one, ending any old one first. False: it couldn't be started.
     fn start(&mut self, generation: u32) -> bool;
-    /// Sent before the first fan write. False: it couldn't be sent.
-    fn armed(&mut self) -> bool;
-    fn beat(&mut self, number: u64);
+    /// Sends `armed T`, and no fan is written before the answer. `at` is [`Clock::awake`] as the line was made, never
+    /// when the pipe gets to it: it goes out in milliseconds. False: it couldn't be sent.
+    fn armed(&mut self, at: Duration) -> bool;
+    /// Sends `beat N T`. `at` is [`Clock::awake`] as the tick was finished.
+    fn beat(&mut self, number: u64, at: Duration);
     /// The fans were handed back and read back.
     fn released(&mut self);
     /// We are done. It checks the chip and exits.
@@ -176,15 +184,22 @@ pub trait GuardLink {
     fn end(&mut self);
 }
 
+/// The clock the lines to FanGuard are stamped with.
+pub trait Clock {
+    /// `QueryUnbiasedInterruptTime`: the same for every process, and it stops during sleep.
+    fn awake(&mut self) -> Duration;
+}
+
 /// Everything the guardian can touch.
 pub struct Ports<'a> {
     pub chip: &'a mut dyn Chip,
     pub store: &'a mut dyn Store,
     pub guard: &'a mut dyn GuardLink,
+    pub clock: &'a mut dyn Clock,
 }
 
 /// Runs one call of the guardian, with a limit on how long it keeps at a taken bus lock.
 pub(crate) fn one_call<T>(ports: &mut Ports, run: impl FnOnce(&mut Ports) -> T) -> T {
     let mut chip = Patience { chip: &mut *ports.chip, busy: 0 };
-    run(&mut Ports { chip: &mut chip, store: &mut *ports.store, guard: &mut *ports.guard })
+    run(&mut Ports { chip: &mut chip, store: &mut *ports.store, guard: &mut *ports.guard, clock: &mut *ports.clock })
 }

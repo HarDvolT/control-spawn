@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, Answers, Ask, Field, Filled, LightsLook, Plug, Snapshot};
+use cs_ipc::core::{self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightsLook, PartLook, Plug, Snapshot, Tried};
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::control::Moment;
-use cs_model::{DeviceId, PluginId, Rgb};
+use cs_model::{DeviceId, MOST_LIGHTS, PluginId, Rgb};
 use cs_plugin_host::runner::{Launcher, Order, Report, Runner};
 use cs_plugin_host::session::Ask as Wants;
 use cs_plugin_host::{Allowed, Ending, Event, State};
@@ -22,11 +22,13 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
+use crate::connectors::{At, Step, Tries};
 use crate::desk::Question;
+use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
 use crate::lights::Lights;
-use crate::service;
-use crate::store::{LONGEST_SECRET, Store};
+use crate::service::{self, Resizes, Rules};
+use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
 
@@ -84,14 +86,22 @@ pub struct Core {
     /// One thread for each plugin that may use a USB device or talk to OpenRGB. It ends when this end is dropped.
     desks: BTreeMap<(PluginId, Desk), std::sync::mpsc::Sender<Question>>,
     lights: Lights,
-    lights_on: bool,
-    look: LightsLook,
+    /// What the user chose for them, as it is kept.
+    chosen: SavedLights,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
-    /// Somebody else sets them, so we don't.
+    /// Somebody else sets them, or we may not, so we don't.
     waits: Option<String>,
     /// Read by the thread that talks to OpenRGB. Without it, no colour gets through.
     may_colour: Arc<AtomicBool>,
+    /// Set by that thread: OpenRGB is shown, but may not be told anything.
+    hidden: Arc<AtomicBool>,
+    /// What `hidden` was when we last looked around.
+    saw_hidden: bool,
+    /// When OpenRGB hears how many lights hang on a connector.
+    tries: Tries,
+    /// For each plugin that talks to OpenRGB: the one such message its thread lets through.
+    resizes: BTreeMap<PluginId, Arc<Resizes>>,
     ticker: Ticker,
     coloured: JoinSet<(DeviceId, bool)>,
     store: Option<Store>,
@@ -117,12 +127,15 @@ impl Core {
             openrgb: service::OPENRGB,
             desks: BTreeMap::new(),
             lights: Lights::default(),
-            lights_on: false,
-            look: LightsLook::default(),
+            chosen: SavedLights::default(),
             others_light: None,
             looks_around_at: Moment::ZERO,
             waits: None,
             may_colour: Arc::default(),
+            hidden: Arc::default(),
+            saw_hidden: false,
+            tries: Tries::default(),
+            resizes: BTreeMap::new(),
             ticker: Ticker::start(),
             coloured: JoinSet::new(),
             store: None,
@@ -148,12 +161,15 @@ impl Core {
         self.openrgb = address;
     }
 
+    /// Before the plugins, and only for tests: the PC's memory gets colours too.
+    pub fn colour_memory_too(&mut self) {
+        self.lights.memory_too = true;
+    }
+
     /// Before the plugins. Without it, nothing can be typed in for them.
     pub fn use_store(&mut self, store: Store) {
-        // A look from a newer version, or a broken file: the lights stay off, and the user picks again.
-        if let Some((on, look)) = store.lights().filter(|(_, look)| Lights::check(look).is_ok()) {
-            (self.lights_on, self.look) = (on, look);
-        }
+        self.chosen = store.lights();
+        self.lights.pump(self.chosen.pump_lights);
         self.store = Some(store);
     }
 
@@ -184,7 +200,13 @@ impl Core {
         }
         if let Some(LocalService::OpenRgb) = manifest.permissions.local_service {
             let (address, may, answers) = (self.openrgb, self.may_colour.clone(), orders.clone());
-            self.open_desk(&id, Desk::Service, move |questions| service::answer(address, &may, &questions, &answers));
+            let (hidden, memory_too) = (self.hidden.clone(), self.lights.memory_too);
+            let resizes = Arc::<Resizes>::default();
+            self.resizes.insert(id.clone(), resizes.clone());
+            self.open_desk(&id, Desk::Service, move |questions| {
+                let rules = Rules { colours: &may, resizes: &resizes, memory_too };
+                service::answer(address, &rules, &hidden, &questions, &answers);
+            });
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
         self.plugins.insert(id.clone(), orders);
@@ -212,14 +234,20 @@ impl Core {
         loop {
             self.send_changes();
             self.look_around();
-            if let Some(snapshot) = self.hub.news() {
+            self.set_connectors();
+            if let Some(mut snapshot) = self.hub.news() {
                 self.lights.are(&snapshot.devices);
+                // The hub only passes the lights on, and these follow from its devices.
+                if let Some(lights) = &mut snapshot.lights {
+                    lights.parts = self.lights.found();
+                    lights.left_alone = self.lights.left_alone();
+                }
                 self.snapshots.send_replace(Arc::new(snapshot));
             }
             self.send_colours();
             self.ticker.run(self.lights.moves());
             let now = self.now();
-            let looks_around = self.lights_on.then_some(self.looks_around_at);
+            let looks_around = self.chosen.on.then_some(self.looks_around_at);
             let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around];
             let wake = wake.into_iter().flatten().min().map(|at| self.since + at);
             tokio::select! {
@@ -245,10 +273,14 @@ impl Core {
     }
 
     fn look_around(&mut self) {
-        if !self.lights_on || self.now() < self.looks_around_at {
+        // It is set before the plugin hears about such a program, so this is noticed before its devices get a colour.
+        let hidden = self.hidden.load(Ordering::Relaxed);
+        if !self.chosen.on || (self.now() < self.looks_around_at && hidden == self.saw_hidden) {
             return;
         }
-        let waits = self.others_light.as_ref().and_then(|others| others());
+        self.saw_hidden = hidden;
+        let others = self.others_light.as_ref().and_then(|others| others());
+        let waits = others.or_else(|| hidden.then(|| service::HIDDEN.to_owned()));
         let shows = waits.is_none();
         self.looks_around_at = self.now() + if shows { LOOKS_CLOSELY_EVERY } else { LOOKS_AROUND_EVERY };
         if waits != self.waits || self.may_colour.load(Ordering::Relaxed) != shows {
@@ -257,28 +289,146 @@ impl Core {
         }
     }
 
-    /// After every change of the look, or of who sets the lights.
+    /// After every change of a look, or of who sets the lights.
     fn tell_lights(&mut self) {
-        let shows = self.lights_on && self.waits.is_none() && self.looks_around_at > Moment::ZERO;
+        let SavedLights { on, look, own, .. } = &self.chosen;
+        let shows = *on && self.waits.is_none() && self.looks_around_at > Moment::ZERO;
         self.may_colour.store(shows, Ordering::Relaxed);
         // Every look is checked before it gets here.
-        let _ = self.lights.show(shows.then_some(&self.look));
-        let waits = self.waits.clone().filter(|_| self.lights_on);
-        self.hub.lights(wire::Lights { on: self.lights_on, look: self.look.clone(), waits });
+        let _ = self.lights.own(own);
+        let _ = self.lights.show(shows.then_some(look));
+        let waits = self.waits.clone().filter(|_| *on);
+        // The parts are filled in when the news goes out, and the hub has the connectors from [`Core::set_connectors`].
+        let (look, own) = (look.clone(), own.clone());
+        let (parts, left_alone, connectors) = Default::default();
+        self.hub.lights(wire::Lights { on: *on, look, own, parts, left_alone, waits, connectors });
+    }
+
+    /// Has OpenRGB told how many lights hang on a connector, when that is due. See [`crate::connectors`].
+    fn set_connectors(&mut self) {
+        let before = self.chosen.connectors.clone();
+        loop {
+            let (hub, resizes) = (&self.hub, &self.resizes);
+            let see = |at: &At| hub.connector(&at.0, at.1).filter(|_| resizes.contains_key(at.0.plugin()));
+            let unused = |plugin: &PluginId| resizes.get(plugin).is_some_and(|resizes| resizes.take_back());
+            let may = self.may_colour.load(Ordering::Relaxed);
+            match self.tries.step(&mut self.chosen.connectors, see, may, unused) {
+                Step::Rest => break,
+                // So a plugin that is started again isn't told again.
+                Step::Over(plugin) => {
+                    self.order(&plugin, Order::Settings(self.settings_of(&plugin)));
+                }
+                Step::Try { at: (device, zone), lights, seen, ticket } => {
+                    // Kept before it goes out. If we end in between, it isn't sent a second time.
+                    if self.save_lights().is_err() {
+                        self.tries.not_sent(&mut self.chosen.connectors);
+                        if let Some(asked) = self.chosen.connectors.get_mut(&(device, zone)) {
+                            asked.state = Tried::Refused;
+                        }
+                        break;
+                    }
+                    let plugin = device.plugin();
+                    let Some(resizes) = self.resizes.get(plugin) else { break };
+                    resizes.allow(Resize {
+                        zone: zone.into(),
+                        lights: lights.into(),
+                        before: seen.lights.into(),
+                        most: seen.most.into(),
+                        others: seen.others as u32,
+                    });
+                    let mut settings = self.settings_of(plugin);
+                    let resize = json!({ "device": device.local(), "zone": zone, "lights": lights, "try": ticket });
+                    settings.insert("resize".into(), resize);
+                    if !self.order(plugin, Order::Settings(settings)) {
+                        resizes.take_back();
+                        self.tries.not_sent(&mut self.chosen.connectors);
+                        break;
+                    }
+                }
+            }
+        }
+        if self.chosen.connectors != before {
+            // If it can't be saved now, the next change saves it too.
+            let _ = self.save_lights();
+        }
+        let found = self.hub.connectors().filter(|(device, ..)| self.resizes.contains_key(device.plugin()));
+        let offered = found.filter_map(|(device, zone, lights)| {
+            let asked = self.chosen.connectors.get(&(device.clone(), zone)).copied();
+            (lights == 0 || asked.is_some()).then(|| wire::Connector { device: device.clone(), zone, asked })
+        });
+        let offered = offered.collect();
+        self.hub.offer(offered);
+    }
+
+    /// The user says how many lights hang on a connector.
+    fn set_connector(&mut self, ConnectorLights { device, zone, lights }: ConnectorLights) -> Result<(), RpcError> {
+        let wrong = |words: String| RpcError::new(rpc::code::INVALID_PARAMS, words);
+        let seen = self.hub.connector(&device, zone).filter(|_| self.resizes.contains_key(device.plugin()));
+        let seen = seen.ok_or_else(|| RpcError::new(code::OFFLINE, "That connector isn't there right now."))?;
+        if lights > seen.most {
+            return Err(wrong(format!("That connector takes {} lights at most.", seen.most)));
+        }
+        if usize::from(lights) + seen.others > MOST_LIGHTS {
+            return Err(wrong(format!("With its other lights, that is more than {MOST_LIGHTS} for one device.")));
+        }
+        let at = (device, zone);
+        // Saved twice: the first is still on its way.
+        let on_its_way = wire::Asked { lights, state: Tried::Trying };
+        if self.chosen.connectors.get(&at) != Some(&on_its_way) {
+            self.chosen.connectors.insert(at, wire::Asked { lights, state: Tried::Waiting });
+        }
+        self.save_lights()
+    }
+
+    fn settings_of(&self, plugin: &PluginId) -> Map<String, Value> {
+        self.store.as_ref().map(|store| store.settings(plugin)).unwrap_or_default()
+    }
+
+    fn save_lights(&self) -> Result<(), RpcError> {
+        match &self.store {
+            Some(store) => store.save_lights(&self.chosen).map_err(|why| not_kept("saved", &why)),
+            None => Ok(()),
+        }
     }
 
     fn set_lights(&mut self, on: bool, look: LightsLook) -> Result<(), RpcError> {
-        Lights::check(&look).map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why.to_string()))?;
-        if on && !self.lights_on {
+        checked(&look)?;
+        let switched = on && !self.chosen.on;
+        if switched {
             // Look before the first colour, not two seconds later.
             self.looks_around_at = Moment::ZERO;
         }
-        (self.lights_on, self.look) = (on, look);
-        self.tell_lights();
-        match &self.store {
-            Some(store) => store.save_lights(on, &self.look).map_err(|why| not_kept("saved", &why)),
-            None => Ok(()),
+        if on {
+            // A new look for the whole PC isn't one for a part with a look of its own.
+            self.lights.picked(|part| switched || part.is_none_or(|part| !self.chosen.own.contains_key(&part)));
         }
+        (self.chosen.on, self.chosen.look) = (on, look);
+        self.keep_lights()
+    }
+
+    fn set_every_part(&mut self, look: LightsLook) -> Result<(), RpcError> {
+        checked(&look)?;
+        self.chosen.look = look;
+        self.chosen.follow(None);
+        self.lights.picked(|_| true);
+        self.keep_lights()
+    }
+
+    /// Also for a part that isn't there: it may be back later.
+    fn set_part(&mut self, PartLook { part, look }: PartLook) -> Result<(), RpcError> {
+        look.as_ref().map(checked).transpose()?;
+        self.chosen.follow(Some(part));
+        if let Some(look) = look {
+            self.chosen.own.insert(part, look);
+        }
+        self.lights.picked(|of| of == Some(part));
+        self.keep_lights()
+    }
+
+    /// Shows what was chosen, and saves it.
+    fn keep_lights(&mut self) -> Result<(), RpcError> {
+        self.tell_lights();
+        self.save_lights()
     }
 
     fn send_colours(&mut self) {
@@ -357,6 +507,9 @@ impl Core {
             Ask::Hello { .. } => Ok(()),
             Ask::SetLight { device, set } => self.hub.set(&device, &set),
             Ask::SetLights { on, look } => self.set_lights(on, look),
+            Ask::SetEveryPart(every) => self.set_every_part(every.look),
+            Ask::SetPart(part) => self.set_part(part),
+            Ask::SetConnector(connector) => self.set_connector(connector),
             Ask::GiveBack { device } => self.hub.give_back(&device),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
@@ -497,6 +650,10 @@ fn would_follow<'a>(
         .find(|field| moves && field.kind == FieldKind::Secret && !answers.0.contains_key(&field.name) && kept(&field.name))
 }
 
+fn checked(look: &LightsLook) -> Result<(), RpcError> {
+    Lights::check(look).map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why.to_string()))
+}
+
 fn cannot() -> RpcError {
     RpcError::new(code::NOT_ALLOWED, "This version of the core can't do that yet.")
 }
@@ -508,7 +665,75 @@ fn not_kept(what: &str, why: &io::Error) -> RpcError {
 
 #[cfg(test)]
 mod tests {
+    use cs_ipc::core::LightPart;
+    use cs_model::PartKind;
+
     use super::*;
+    use crate::lights::FRAME;
+    use crate::lights::tests::{device, wear_out};
+
+    /// A core whose lights are on, and whose memory and board rest for a minute. Says when they were last tried.
+    fn resting() -> (Core, Moment) {
+        let (mut core, _) = Core::new();
+        core.colour_memory_too();
+        core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        core.look_around();
+        let last = wear_out(&mut core.lights);
+        assert_eq!(core.lights.next(last + Duration::from_secs(1)), None);
+        (core, last)
+    }
+
+    /// Who gets colours at this moment. None of them takes them.
+    fn tried(core: &mut Core, now: Moment) -> Vec<String> {
+        let mut who = Vec::new();
+        while let Some((id, _)) = core.lights.next(now) {
+            core.lights.done(&id, false, now);
+            who.push(id.local().to_owned());
+        }
+        who
+    }
+
+    #[test]
+    fn a_new_look_is_tried_without_the_rest_of_the_wait() {
+        let (mut core, last) = resting();
+        let part = |part| PartLook { part, look: Some(LightsLook::default()) };
+        let mut now = last + Duration::from_secs(1);
+        core.set_part(part(LightPart::Memory)).unwrap();
+        assert_eq!(tried(&mut core, now), ["memory"], "the board's look is the same");
+
+        // Picked again at once, it still keeps the usual spacing.
+        core.set_part(part(LightPart::Memory)).unwrap();
+        assert_eq!(tried(&mut core, now), [""; 0]);
+        now += FRAME * 2;
+        assert_eq!(tried(&mut core, now), ["memory"]);
+
+        now += FRAME * 2;
+        core.set_lights(true, LightsLook::default()).unwrap();
+        assert_eq!(tried(&mut core, now), ["board"], "the memory has a look of its own");
+
+        now += FRAME * 2;
+        core.set_every_part(LightsLook::default()).unwrap();
+        assert_eq!(tried(&mut core, now), ["board", "memory"]);
+    }
+
+    #[test]
+    fn switching_the_lights_on_tries_everything_again() {
+        let (mut core, last) = resting();
+        let switch_off_and_on = |core: &mut Core| {
+            core.set_lights(false, LightsLook::default()).unwrap();
+            core.set_lights(true, LightsLook::default()).unwrap();
+            core.look_around();
+        };
+        let now = last + Duration::from_secs(1);
+        switch_off_and_on(&mut core);
+        assert_eq!(tried(&mut core, now), ["board", "memory"]);
+
+        // Flicking the switch doesn't send more than usual.
+        switch_off_and_on(&mut core);
+        assert_eq!(tried(&mut core, now), [""; 0]);
+        assert_eq!(tried(&mut core, now + FRAME * 2), ["board", "memory"]);
+    }
 
     #[test]
     fn a_kept_password_does_not_follow_to_a_new_address() {

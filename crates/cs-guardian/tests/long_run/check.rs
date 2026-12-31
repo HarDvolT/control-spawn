@@ -13,10 +13,9 @@ use crate::pc::Pc;
 
 /// A guardian that drives or hands back, or a FanGuard whose job it is: fans.md, 5 s at the worst.
 const SOON: Ms = 5_000;
-/// A guardian that starts over: up to 30 s of waiting after an error, and then its new FanGuard must get ready.
-const LATER: Ms = 45_000;
-/// Late lines push every one of those back.
-const LAG: Ms = 5_000;
+/// A guardian that starts over, from when the chip takes writes again: 5 s of waiting while a fan is left wrong, and
+/// maybe 5 s more to find that a FanGuard hangs and another 5 s before the next.
+const LATER: Ms = 15_000;
 /// A step of the guardian is this old at most while it runs.
 const FRESH: Ms = 1_500;
 
@@ -35,12 +34,15 @@ impl Pc {
         let state = service.map(|s| s.guardian.state());
         let soon = matches!(state, Some(State::Driving | State::HandingBack))
             || rescuer.is_some_and(|g| service.is_none() || g.watchdog.state() == cs_fanguard::State::HandingBack);
-        let stuck = !soon && ((holder.is_some() && rescuer.is_none()) || now < self.guards.start_broken);
+        // A FanGuard that takes 8 s to start is one that hangs after 5: while they all do, none comes up.
+        let none_comes = now < self.guards.start_broken.max(self.guards.slow_start);
+        let stuck = !soon && ((holder.is_some() && rescuer.is_none()) || none_comes);
         if !self.chip.healthy() || (service.is_none() && rescuer.is_none()) || stuck {
             self.since = [None; 7];
             return Ok(());
         }
-        let allowed = if soon { SOON } else { LATER } + if now < self.guards.lag_until + LAG { LAG } else { 0 };
+        // Late lines get no allowance: each says when it was sent.
+        let allowed = if soon { SOON } else { LATER };
         let driving = state == Some(State::Driving);
         let wrong: [bool; 7] = std::array::from_fn(|header| {
             // What the chip changed by itself is nobody's to answer for, but a guardian that drives watches the pump.

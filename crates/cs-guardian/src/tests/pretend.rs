@@ -9,7 +9,7 @@ use cs_hw_nct67xx::{BootIdentity, ChipId, Folder, HeaderRegs, Owner, UnixMillis,
 use cs_hw_sensors::{Header, Reading, Sensor, Unknown, Value};
 
 use crate::{
-    Chip, ChipError, FanSetting, GpuKind, GpuTemp, GuardLink, GuardNews, Guardian, Handback, Input, Looked, Ports, Report,
+    Chip, ChipError, Clock, FanSetting, GpuKind, GpuTemp, GuardLink, GuardNews, Guardian, Handback, Input, Looked, Ports, Report,
     SaveFailed, Settings, State, Store, Stored,
 };
 
@@ -212,19 +212,33 @@ pub struct PretendGuard {
     pub alive: bool,
     /// It says `ready` as soon as it runs.
     pub gets_ready: bool,
+    /// Until then it says `waiting`, once a step.
+    pub says_waiting: bool,
+    /// It answers `armed`.
+    pub answers_armed: bool,
     pub answers: bool,
     pub last_beat: Option<u64>,
+    /// The times on the last `armed` and beat.
+    pub armed_at: Option<Duration>,
+    pub beat_at: Option<Duration>,
     pub refuses_armed: bool,
     pub refuses_start: bool,
+    waiting: u32,
+    armed: u32,
     log: Log,
 }
 
 impl PretendGuard {
-    fn news(&self) -> GuardNews {
+    fn news(&mut self) -> GuardNews {
+        if self.alive && !self.gets_ready && self.says_waiting {
+            self.waiting += 1;
+        }
         GuardNews {
             generation: self.generation,
             alive: self.alive,
+            waiting: self.waiting,
             ready: self.alive && self.gets_ready,
+            armed: self.armed,
             answered: self.last_beat.filter(|_| self.answers),
         }
     }
@@ -237,17 +251,22 @@ impl GuardLink for PretendGuard {
         }
         note(&self.log, "start");
         (self.generation, self.alive, self.last_beat) = (generation, true, None);
+        (self.waiting, self.armed) = (0, 0);
         true
     }
 
-    fn armed(&mut self) -> bool {
+    fn armed(&mut self, at: Duration) -> bool {
         note(&self.log, "armed");
+        self.armed_at = Some(at);
+        if self.answers_armed && !self.refuses_armed {
+            self.armed += 1;
+        }
         !self.refuses_armed
     }
 
-    fn beat(&mut self, number: u64) {
+    fn beat(&mut self, number: u64, at: Duration) {
         note(&self.log, "beat");
-        self.last_beat = Some(number);
+        (self.last_beat, self.beat_at) = (Some(number), Some(at));
     }
 
     fn released(&mut self) {
@@ -262,6 +281,19 @@ impl GuardLink for PretendGuard {
     fn end(&mut self) {
         note(&self.log, "end");
         self.alive = false;
+    }
+}
+
+/// The guardian's clock for its lines. Each look is noted, to see when the times are taken.
+struct PretendClock {
+    now: Duration,
+    log: Log,
+}
+
+impl Clock for PretendClock {
+    fn awake(&mut self) -> Duration {
+        note(&self.log, "time");
+        self.now
     }
 }
 
@@ -318,10 +350,16 @@ impl World {
                 generation: 0,
                 alive: false,
                 gets_ready: true,
+                says_waiting: true,
+                answers_armed: true,
                 answers: true,
                 last_beat: None,
+                armed_at: None,
+                beat_at: None,
                 refuses_armed: false,
                 refuses_start: false,
+                waiting: 0,
+                armed: 0,
                 log: log.clone(),
             },
             log,
@@ -385,6 +423,7 @@ impl World {
         self.now += Duration::from_secs(1);
         let readings = self.readings();
         let gpu = [GpuTemp { id: 0, kind: GpuKind::Core, celsius: self.gpu, at: self.now }];
+        let mut clock = PretendClock { now: self.now, log: self.log.clone() };
         let input = Input {
             now: self.now,
             wall: UnixMillis(START + 3_600_000),
@@ -395,7 +434,7 @@ impl World {
             guard: self.guard.news(),
         };
         let before = self.chip.calls;
-        let mut ports = Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard };
+        let mut ports = Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard, clock: &mut clock };
         let report = run(&mut self.guardian, &input, &mut ports);
         // Whatever happens, one step is never more work than this.
         assert!(self.chip.calls - before <= 40, "{} chip calls in a step", self.chip.calls - before);
@@ -411,11 +450,18 @@ impl World {
     }
 
     pub fn suspend(&mut self) {
-        self.guardian.suspend(&mut Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard });
+        let mut clock = PretendClock { now: self.now, log: self.log.clone() };
+        self.guardian.suspend(&mut Ports {
+            chip: &mut self.chip,
+            store: &mut self.store,
+            guard: &mut self.guard,
+            clock: &mut clock,
+        });
     }
 
     pub fn stop(&mut self) -> bool {
-        self.guardian.stop(&mut Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard })
+        let mut clock = PretendClock { now: self.now, log: self.log.clone() };
+        self.guardian.stop(&mut Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard, clock: &mut clock })
     }
 
     /// The guardian's process died and Windows started it again. FanGuard isn't pretended to have restored anything.

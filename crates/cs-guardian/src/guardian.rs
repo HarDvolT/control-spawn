@@ -6,6 +6,8 @@
 //! An earlier run's speeds are restored by the first probe that knows the board, and not before our FanGuard is `ready`.
 //! Restoring is a fan write, and only the holder of the fan owner mutex writes: FanGuard holds it from `ready`
 //! (fans.md: "An abandoned mutex counts as taken. Then rule 9 runs"). Without it another program may be driving.
+//!
+//! Before the first write of a restore or a drive, `armed` is sent and its answer waited for, in `WaitingForGuard`.
 
 use std::time::Duration;
 
@@ -15,20 +17,25 @@ use cs_fan_logic::{
 };
 use cs_hw_nct67xx::{Distrust, NotVerified, State as Files, judge, unconfirmed, verify};
 
-use crate::handback::{Handback, Held, NotWritten, give_back, holds, write};
+use crate::handback::{Handback, Held, NotWritten, give_back, holds, reads_right, write};
 use crate::input::{Input, rpm, speeds, temps};
 use crate::ports::one_call;
 use crate::{ChipError, FanSetting, GuardNews, Ports, Settings, StopSpeed, Stored};
 
 /// The clock moved further than this between two steps: the PC slept, or stood still. The same as in `cs-fan-logic`.
 const LONGEST_GAP: Duration = Duration::from_secs(5);
-/// FanGuard answers every beat. This long without an answer and it is stuck.
+/// FanGuard answers every `armed` and beat. This long without an answer and it is stuck.
 const GUARD_SILENT: Duration = Duration::from_secs(3);
-const GUARD_START: Duration = Duration::from_secs(30);
+/// Until `ready`, FanGuard says `waiting` about once a second. This long without a word and it hangs.
+const GUARD_HUNG: Duration = Duration::from_secs(5);
+/// So many FanGuards in a row that never got ready, and the user should be told.
+const GUARDS_FAILED: u32 = 3;
 /// Before looking again at something that rarely changes, such as the board.
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
 const SOON: Duration = Duration::from_secs(1);
 const LONGEST_BACKOFF: Duration = Duration::from_secs(30);
+/// The longest wait while speeds of ours may still be on the chip.
+const LONGEST_WITH_OURS: Duration = Duration::from_secs(5);
 /// Driving this long without trouble, and the next error waits 1 s again.
 const STEADY: Duration = Duration::from_secs(60);
 
@@ -91,6 +98,8 @@ pub struct Report {
     /// An earlier run's speeds may still be on the chip. Normal for a moment after a start. If it stays, the user must be
     /// told: "The fans may be stuck at an old speed. Restart the PC."
     pub earlier_speeds: bool,
+    /// Three FanGuards in a row ended, were ended or wouldn't start, before one was ready. The user should be told.
+    pub guard_keeps_failing: bool,
 }
 
 /// Where to go once the chip is handed back.
@@ -116,11 +125,24 @@ struct Drive {
 #[derive(Debug)]
 enum Phase {
     Probing,
-    ReadOnly { why: Reason, retry: Option<Duration> },
-    Waiting { to: Handback, mark: Option<Vec<u8>>, since: Duration },
+    ReadOnly {
+        why: Reason,
+        retry: Option<Duration>,
+    },
+    /// For `ready`, and once `armed` is sent for its answer.
+    Waiting {
+        to: Handback,
+        mark: Option<Vec<u8>>,
+    },
     Driving(Box<Drive>),
-    HandingBack { to: Handback, then: Then },
-    Backoff { delay: Duration, until: Duration },
+    HandingBack {
+        to: Handback,
+        then: Then,
+    },
+    Backoff {
+        delay: Duration,
+        until: Duration,
+    },
 }
 
 #[derive(Debug)]
@@ -138,8 +160,18 @@ pub struct Guardian {
     /// The number of the running FanGuard.
     guard: Option<u32>,
     generation: u32,
-    /// `armed` was sent and `released` wasn't.
-    armed: bool,
+    /// `armed` was sent and `released` wasn't: when it was sent, on the clock of `now`.
+    armed: Option<Duration>,
+    /// `armed` lines sent to the running FanGuard.
+    asked: u32,
+    /// Its `waiting` lines seen so far.
+    waits_seen: u32,
+    /// When it last said one, or the wait for it began.
+    spoke: Duration,
+    /// It said `ready`.
+    was_ready: bool,
+    /// FanGuards in a row that were gone before they said `ready`.
+    unready: u32,
     beat: u64,
     answered: u64,
     /// When the guard last answered a new beat, or got one with none outstanding.
@@ -165,7 +197,12 @@ impl Guardian {
             restart_needed: false,
             guard: None,
             generation: 0,
-            armed: false,
+            armed: None,
+            asked: 0,
+            waits_seen: 0,
+            spoke: Duration::ZERO,
+            was_ready: false,
+            unready: 0,
             beat: 0,
             answered: 0,
             heard: Duration::ZERO,
@@ -203,11 +240,14 @@ impl Guardian {
         (self.now, self.stepped) = (input.now, true);
         (self.safety, self.fault) = (None, None);
         let pending = matches!(self.phase, Phase::HandingBack { .. });
+        let drove = matches!(self.phase, Phase::Driving(_));
         if jumped {
             self.wake(ports);
         }
         self.check_guard(input, ports);
         match std::mem::replace(&mut self.phase, Phase::Probing) {
+            // One handback a step. A wake that has just done one may find another to do, with other values in the files.
+            Phase::Probing if drove => {}
             Phase::Probing => self.probe(input, ports),
             Phase::ReadOnly { why, retry } => {
                 if retry.is_some_and(|at| input.now >= at) {
@@ -216,9 +256,9 @@ impl Guardian {
                     self.phase = Phase::ReadOnly { why, retry };
                 }
             }
-            Phase::Waiting { to, mark, since } => self.wait(to, mark, since, input, ports),
+            Phase::Waiting { to, mark } => self.wait(to, mark, input, ports),
             Phase::Driving(drive) => self.drive(drive, input, ports),
-            // One handback a step: what a wake or a lost guard has just tried waits for the next.
+            // What a wake or a lost guard has just tried waits for the next step too.
             Phase::HandingBack { to, then } if pending => self.hand_back(to, then, ports),
             just_tried @ Phase::HandingBack { .. } => self.phase = just_tried,
             Phase::Backoff { delay, until } => {
@@ -236,6 +276,7 @@ impl Guardian {
             stalled: self.watch_stalls(input),
             restart_needed: self.restart_needed,
             earlier_speeds: !self.observe && self.restore_due && self.found == Some(true),
+            guard_keeps_failing: self.unready >= GUARDS_FAILED,
         }
     }
 
@@ -344,6 +385,8 @@ impl Guardian {
                 self.phase = Phase::HandingBack { to, then };
             }
             stopped @ Phase::ReadOnly { why: Reason::Stopped, .. } => self.phase = stopped,
+            // Armed to drive, and nothing written yet. After a sleep FanGuard expects `released`.
+            Phase::Waiting { .. } if !self.restore_due => self.disarm(ports),
             _ => {}
         }
         self.restore_due = true;
@@ -351,11 +394,21 @@ impl Guardian {
 
     fn check_guard(&mut self, input: &Input, ports: &mut Ports) {
         let news = input.guard;
-        if !self.guard.is_some_and(|running| news.generation == running && !news.alive) {
+        if self.guard != Some(news.generation) {
             return;
         }
-        (self.guard, self.armed) = (None, false);
+        if news.ready {
+            (self.was_ready, self.unready) = (true, 0);
+        }
+        if news.alive {
+            return;
+        }
+        if !self.was_ready {
+            self.count_unready();
+        }
+        (self.guard, self.armed) = (None, None);
         self.fault = Some(Fault::GuardLost);
+        self.may_have_written();
         match std::mem::replace(&mut self.phase, Phase::Probing) {
             Phase::Driving(drive) => self.hand_back(drive.to, Then::Backoff, ports),
             Phase::Waiting { .. } => self.back_off(),
@@ -363,13 +416,19 @@ impl Guardian {
         }
     }
 
+    /// Nobody else can hand back speeds of ours while we wait, so that wait is short.
+    fn at_most(&self, wait: Duration) -> Duration {
+        let ours = !self.observe && self.restore_due && self.found != Some(false);
+        if ours { wait.min(LONGEST_WITH_OURS) } else { wait }
+    }
+
     fn read_only(&mut self, why: Reason, again: Duration) {
-        self.phase = Phase::ReadOnly { why, retry: Some(self.now.saturating_add(again)) };
+        self.phase = Phase::ReadOnly { why, retry: Some(self.now.saturating_add(self.at_most(again))) };
     }
 
     fn back_off(&mut self) {
-        let delay = self.backoff;
-        self.backoff = (delay * 2).min(LONGEST_BACKOFF);
+        let delay = self.at_most(self.backoff);
+        self.backoff = (self.backoff * 2).min(LONGEST_BACKOFF);
         self.phase = Phase::Backoff { delay, until: self.now.saturating_add(delay) };
     }
 
@@ -388,26 +447,68 @@ impl Guardian {
         if self.guard.is_none() {
             self.generation = self.generation.wrapping_add(1);
             if !ports.guard.start(self.generation) {
+                self.count_unready();
                 return self.fail(Fault::GuardNotReady);
             }
             self.guard = Some(self.generation);
+            (self.asked, self.waits_seen, self.was_ready) = (0, 0, false);
         }
-        self.phase = Phase::Waiting { to, mark, since: self.now };
+        // Also for one that runs already: a sleep in between is no silence of its.
+        self.spoke = self.now;
+        self.phase = Phase::Waiting { to, mark };
+    }
+
+    fn count_unready(&mut self) {
+        self.unready = self.unready.saturating_add(1);
+    }
+
+    /// Sends `armed`. False: it couldn't be, and that FanGuard is ended.
+    fn arm(&mut self, ports: &mut Ports) -> bool {
+        let at = ports.clock.awake();
+        if !ports.guard.armed(at) {
+            self.end_guard(ports);
+            self.fail(Fault::GuardNotReady);
+            return false;
+        }
+        self.armed = Some(self.now);
+        self.asked = self.asked.wrapping_add(1);
+        true
+    }
+
+    /// Has our FanGuard answered the last `armed`?
+    fn answered_armed(&self, news: GuardNews) -> bool {
+        self.armed.is_some() && self.guard_holds(news) && news.armed >= self.asked
+    }
+
+    /// Only with nothing of ours on the chip: FanGuard may stop counting.
+    fn disarm(&mut self, ports: &mut Ports) {
+        if self.armed.take().is_some() {
+            ports.guard.released();
+        }
+    }
+
+    /// FanGuard hands back before it is ready, and one that ends in the middle of that leaves the chip half written. So
+    /// look at it again, and soon.
+    fn may_have_written(&mut self) {
+        self.restore_due = true;
+        // What is known to be there stays known, for the user's warning.
+        if self.found == Some(false) {
+            self.found = None;
+        }
+        let soon = self.now.saturating_add(LONGEST_WITH_OURS);
+        if let Phase::ReadOnly { retry: Some(at), .. } | Phase::Backoff { until: at, .. } = &mut self.phase {
+            *at = (*at).min(soon);
+        }
     }
 
     fn end_guard(&mut self, ports: &mut Ports) {
         ports.guard.end();
-        (self.guard, self.armed) = (None, false);
+        (self.guard, self.armed) = (None, None);
     }
 
     fn hand_back(&mut self, to: Handback, then: Then, ports: &mut Ports) {
         if give_back(ports.chip, &to) {
-            (self.restore_due, self.found) = (false, Some(false));
-            if self.armed {
-                ports.guard.released();
-                self.armed = false;
-            }
-            self.settle(then, ports);
+            self.handed_back(then, ports);
         } else {
             // What led here says more, when there is something.
             self.fault = self.fault.or(Some(Fault::NotHandedBack));
@@ -415,8 +516,14 @@ impl Guardian {
         }
     }
 
+    fn handed_back(&mut self, then: Then, ports: &mut Ports) {
+        (self.restore_due, self.found) = (false, Some(false));
+        self.settle(then, ports);
+    }
+
     /// The chip holds nothing of ours here, or there never was anything.
     fn settle(&mut self, then: Then, ports: &mut Ports) {
+        self.disarm(ports);
         match then {
             Then::Probe => self.phase = Phase::Probing,
             Then::Backoff => self.back_off(),
@@ -487,8 +594,25 @@ impl Guardian {
             if !self.guard_holds(input.guard) {
                 return self.await_guard(to, None, ports);
             }
+            // Mostly FanGuard has handed the chip back already. If not, these are fan writes too, and some can get lost.
+            // Should we hang after that, FanGuard has to finish it, and it counts our silence only while armed.
+            let right = reads_right(ports.chip, &to);
+            if !right {
+                if self.armed.is_none() && !self.arm(ports) {
+                    return;
+                }
+                if !self.answered_armed(input.guard) {
+                    self.phase = Phase::Waiting { to, mark: None };
+                    return;
+                }
+            }
             let leaving = self.leaving.take();
-            self.hand_back(to, leaving.unwrap_or(Then::Probe), ports);
+            let then = leaving.unwrap_or(Then::Probe);
+            if right {
+                self.handed_back(then, ports);
+            } else {
+                self.hand_back(to, then, ports);
+            }
             if self.restore_due || leaving.is_some() {
                 return;
             }
@@ -539,13 +663,30 @@ impl Guardian {
         self.await_guard(to, mark, ports);
     }
 
-    fn wait(&mut self, to: Handback, mark: Option<Vec<u8>>, since: Duration, input: &Input, ports: &mut Ports) {
-        if !self.guard_holds(input.guard) {
-            if input.now.saturating_sub(since) >= GUARD_START {
+    fn wait(&mut self, to: Handback, mark: Option<Vec<u8>>, input: &Input, ports: &mut Ports) {
+        let news = input.guard;
+        if !self.guard_holds(news) {
+            if self.guard == Some(news.generation) && news.waiting != self.waits_seen {
+                (self.waits_seen, self.spoke) = (news.waiting, input.now);
+            }
+            // One that says `waiting` may be at a chip that takes no writes, or behind an older FanGuard: left alone.
+            if input.now.saturating_sub(self.spoke) >= GUARD_HUNG {
                 self.end_guard(ports);
+                self.may_have_written();
+                self.count_unready();
                 return self.fail(Fault::GuardNotReady);
             }
-            self.phase = Phase::Waiting { to, mark, since };
+            self.phase = Phase::Waiting { to, mark };
+            return;
+        }
+        if let Some(sent) = self.armed
+            && !self.answered_armed(news)
+        {
+            if input.now.saturating_sub(sent) >= GUARD_SILENT {
+                self.end_guard(ports);
+                return self.fail(Fault::GuardSilent);
+            }
+            self.phase = Phase::Waiting { to, mark };
             return;
         }
         // It was waited for to restore: judge the files afresh, and do that.
@@ -555,22 +696,26 @@ impl Guardian {
         // Fresh: the readings of the probe may be half a minute old.
         let mut logic = match self.logic_state(input) {
             Ok(logic) => logic,
-            Err(NotArmed(kind)) => return self.read_only(Reason::NoReading(kind), SOON),
+            Err(NotArmed(kind)) => {
+                self.disarm(ports);
+                return self.read_only(Reason::NoReading(kind), SOON);
+            }
         };
         for header in CurveHeader::ALL {
             // A damaged value means full speed for that fan.
             let _ = logic.set_stops_below(header, self.settings.stops[header.index()].percent());
         }
-        if let Some(mark) = &mark
-            && ports.store.save_mark(mark).is_err()
-        {
-            return self.fail(Fault::SaveFailed);
+        if self.armed.is_none() {
+            if let Some(mark) = &mark
+                && ports.store.save_mark(mark).is_err()
+            {
+                return self.fail(Fault::SaveFailed);
+            }
+            if self.arm(ports) {
+                self.phase = Phase::Waiting { to, mark: None };
+            }
+            return;
         }
-        if !ports.guard.armed() {
-            self.end_guard(ports);
-            return self.fail(Fault::GuardNotReady);
-        }
-        self.armed = true;
         (self.answered, self.heard) = (self.beat, input.now);
         let drive = Drive { logic, to, driven: [false; 6], held: None, since: input.now };
         self.drive(Box::new(drive), input, ports);
@@ -620,7 +765,8 @@ impl Guardian {
                         self.heard = input.now;
                     }
                     self.beat += 1;
-                    ports.guard.beat(self.beat);
+                    // Read now, with the tick written and read back.
+                    ports.guard.beat(self.beat, ports.clock.awake());
                 }
                 if input.now.saturating_sub(drive.since) >= STEADY {
                     self.backoff = SOON;

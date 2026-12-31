@@ -21,7 +21,8 @@
         "properties": {
           "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
           "lights": { "type": "integer", "minimum": 0, "maximum": 1024, "description": "0 for a connector when nobody said yet how many lights hang on it" },
-          "most": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "Only for a connector, where the user has to say how many lights hang on it: the most it can have" }
+          "most": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "Only for a connector, where the user has to say how many lights hang on it: the most it can have" },
+          "tried": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "The `try` of core's last request to set this connector's lights (settings `resize`), once the plugin has tried it and read the list again. `lights` then says whether it was taken" }
         }
       }
     }

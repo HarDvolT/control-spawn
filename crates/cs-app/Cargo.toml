@@ -25,11 +25,15 @@ path = "src/main.rs"
 [dependencies]
 cs-ipc.workspace = true
 cs-model.workspace = true
+cs-rules.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 serde.workspace = true
 serde_json.workspace = true
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "accessibility"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+cs-win = { path = "../cs-win" }
 
 [dev-dependencies]
 cs-core = { path = "../cs-core" }

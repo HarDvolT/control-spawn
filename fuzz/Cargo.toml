@@ -26,7 +26,6 @@ unwrap_used = "warn"
 
 [dependencies]
 mihome = { path = "../plugins/mihome" }
-controlspawn-openrgb = { path = "../plugins/openrgb" }
 cs-device-protocols = { path = "../crates/cs-device-protocols" }
 cs-ipc = { path = "../crates/cs-ipc" }
 cs-model = { path = "../crates/cs-model" }
@@ -35,6 +34,7 @@ cs-plugin-protocol = { path = "../crates/cs-plugin-protocol" }
 cs-plugin-sdk = { path = "../crates/cs-plugin-sdk" }
 libfuzzer-sys = "0.4.13"
 md-5 = "0.11.0"
+openrgb = { path = "../plugins/openrgb" }
 serde_json = "1.0.157"
 tokio = { version = "1.55.1", default-features = false, features = ["io-util", "macros", "rt", "time"] }
 zlt = { path = "../plugins/zlt" }
