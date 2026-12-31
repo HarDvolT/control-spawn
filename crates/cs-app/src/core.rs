@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot};
+use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot, Started};
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::Message;
 use cs_model::{LightSet, LightState};
@@ -24,6 +24,8 @@ pub enum News {
         rule: Rule,
         refused: Option<String>,
     },
+    /// A scene was started. What it left alone is in here.
+    Started(Started),
     Gone,
     /// It said no to the hello: it speaks another version.
     Differs,
@@ -92,6 +94,11 @@ pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut
     }
 }
 
+enum Waits {
+    Rule(Rule),
+    Scene,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
     Closed,
@@ -109,8 +116,8 @@ where
     let mut number = 0;
     let mut waiting = vec![Ask::Hello { protocol: PROTOCOL_VERSION }];
     let mut send_at = Instant::now();
-    // The rules that wait for their answer, by the number of the request.
-    let mut saving: Vec<(u64, Rule)> = Vec::new();
+    // What waits for an answer that says more than yes, by the number of the request.
+    let mut waits: Vec<(u64, Waits)> = Vec::new();
     loop {
         tokio::select! {
             got = reader.read(&mut chunk) => {
@@ -125,13 +132,12 @@ where
                         // The hello is always the first request.
                         Message::Reply { id: 1, result: Err(_) } => return Ok(End::Differs),
                         Message::Reply { id, result } => {
-                            let refused = result.err().map(|error| error.message);
-                            match saving.iter().position(|(number, _)| *number == id) {
-                                Some(at) => News::Saved { rule: saving.swap_remove(at).1, refused },
-                                None => match refused {
-                                    Some(why) => News::Refused(why),
-                                    None => continue,
-                                },
+                            let asked = waits.iter().position(|(number, _)| *number == id).map(|at| waits.swap_remove(at).1);
+                            match (asked, result.map_err(|error| error.message)) {
+                                (Some(Waits::Rule(rule)), result) => News::Saved { rule, refused: result.err() },
+                                (_, Err(why)) => News::Refused(why),
+                                (Some(Waits::Scene), Ok(started)) => News::Started(serde_json::from_value(started)?),
+                                (None, Ok(_)) => continue,
                             }
                         }
                         // A newer core may say more than we know.
@@ -149,8 +155,10 @@ where
             () = sleep_until(send_at), if !waiting.is_empty() => {
                 for ask in waiting.drain(..) {
                     number += 1;
-                    if let Ask::SaveRule(save) = &ask {
-                        saving.push((number, save.rule.clone()));
+                    match &ask {
+                        Ask::SaveRule(save) => waits.push((number, Waits::Rule(save.rule.clone()))),
+                        Ask::StartScene(_) => waits.push((number, Waits::Scene)),
+                        _ => {}
                     }
                     writer.write_all(&line::encode(&ask.into_request(number)).map_err(io::Error::other)?).await?;
                 }
@@ -202,7 +210,7 @@ async fn open() -> io::Result<tokio::io::DuplexStream> {
 
 #[cfg(test)]
 mod tests {
-    use cs_ipc::core::{EveryPart, LightPart, Lights, LightsLook, PartLook};
+    use cs_ipc::core::{EveryPart, LightPart, Lights, LightsLook, PartLook, SceneName, Skipped};
     use serde_json::json;
 
     use super::*;
@@ -264,7 +272,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_saved_rule_gets_its_own_answer() {
+    async fn a_saved_rule_and_a_scene_get_their_own_answers() {
         let rule = |id: &str| -> Rule {
             let rule = json!({ "id": id, "enabled": true, "when": "pcLocked", "do": { "scene": "Night" }, "then": "stay" });
             serde_json::from_value(rule).unwrap()
@@ -274,14 +282,21 @@ mod tests {
         for id in ["yes", "no"] {
             ask.send(Ask::SaveRule(cs_ipc::core::RuleSave { rule: rule(id) })).unwrap();
         }
-        // Answers the hello and the two rules once all three are there.
+        ask.send(Ask::FindDevices {}).unwrap();
+        for name in ["Night", "Gone"] {
+            ask.send(Ask::StartScene(SceneName { name: name.into() })).unwrap();
+        }
+        // Answers the hello and the rest once all are there. Not in their order: a scene can take longer.
         let core = async move {
             let (reader, mut writer) = tokio::io::split(theirs);
             let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(reader));
-            for _ in 0..3 {
+            for _ in 0..6 {
                 lines.next_line().await.unwrap().unwrap();
             }
-            for answer in [r#""id":1,"result":{}"#, r#""id":2,"result":{}"#, r#""id":3,"error":{"code":1,"message":"No."}"#] {
+            let left = r#""id":5,"result":{"skipped":[{"what":"lights","why":"Not now."}]}"#;
+            let gone = r#""id":6,"error":{"code":1,"message":"Gone."}"#;
+            let no = r#""id":3,"error":{"code":1,"message":"No."}"#;
+            for answer in [r#""id":1,"result":{}"#, r#""id":4,"result":{}"#, left, r#""id":2,"result":{}"#, no, gone] {
                 writer.write_all(format!("{{\"jsonrpc\":\"2.0\",{answer}}}\n").as_bytes()).await.unwrap();
             }
             // Kept open, so the window's end doesn't close first.
@@ -290,14 +305,15 @@ mod tests {
         let mut heard = Vec::new();
         let window = talk(ours, &mut asks, |news| {
             heard.push(news);
-            heard.len() < 2
+            heard.len() < 4
         });
         tokio::select! {
             end = window => assert_eq!(end.unwrap(), End::NobodyLeft),
             () = core => {}
         }
         let saved = |id, refused: Option<&str>| News::Saved { rule: rule(id), refused: refused.map(str::to_owned) };
-        assert_eq!(heard, [saved("yes", None), saved("no", Some("No."))]);
+        let started = News::Started(Started { skipped: vec![Skipped::Lights { why: "Not now.".into() }] });
+        assert_eq!(heard, [started, saved("yes", None), saved("no", Some("No.")), News::Refused("Gone.".into())]);
     }
 
     /// With the real core on the other end.

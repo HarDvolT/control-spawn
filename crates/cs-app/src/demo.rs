@@ -8,6 +8,7 @@ use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
 use crate::health::{CoreLink, Service};
 use crate::history::{self, History, Reading, WEEK};
+use crate::scenes;
 use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
@@ -42,14 +43,10 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
         "loading" => return Some(nothing(Service::Loading)),
         "no-service" => return Some(State { core_link: CoreLink::Gone, ..nothing(Service::Absent) }),
         "no-guardian" => {
-            let mut alone = State { core: pc.core, ..nothing(Service::Absent) };
-            crate::lighting::use_core(&mut alone);
-            return Some(alone);
+            return Some(alone(State { core: pc.core, ..nothing(Service::Absent) }, scene));
         }
         "service-version" => {
-            let mut alone = State { core: pc.core, ..nothing(Service::Differs) };
-            crate::lighting::use_core(&mut alone);
-            return Some(alone);
+            return Some(alone(State { core: pc.core, ..nothing(Service::Differs) }, scene));
         }
         "empty" => {
             pc.fans = Vec::new();
@@ -88,6 +85,27 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
     Some(pc)
 }
 
+/// The new core without today's service. The scenes are the core's own then.
+fn alone(mut pc: State, scene: &str) -> State {
+    if let Some(core) = &mut pc.core {
+        core.scenes = SCENES.map(|name| core::Scene { name: name.into(), ..core::Scene::default() }).to_vec();
+    }
+    start(&mut pc, scene);
+    pc
+}
+
+/// A scene of the pretend core: its lights get the colour that the scene has with today's service.
+fn start(pc: &mut State, scene: &str) {
+    if let Some(lights) = pc.core.as_mut().and_then(|core| core.lights.as_mut()) {
+        let (color, brightness, ..) = shows(scene);
+        lights.look.color = color.parse().unwrap_or(lights.look.color);
+        lights.look.brightness = brightness;
+        lights.own.clear();
+        lights.from_scene = core::FromScene { all: Some(scene.into()), parts: Default::default() };
+    }
+    crate::lighting::use_core(pc);
+}
+
 fn full_speed(pc: &mut State) {
     for fan in &mut pc.fans {
         fan.percent = Some(100.0);
@@ -107,13 +125,18 @@ fn stop_the_plug(pc: &mut State) {
     }
 }
 
-pub fn state(scene: &str) -> State {
-    let (color, brightness, mode, rpm) = match scene {
+/// The colour of a scene, how bright, its fan mode and how fast its fans turn.
+fn shows(scene: &str) -> (&'static str, f64, &'static str, f64) {
+    match scene {
         "Work" => ("#FFE9CF", 1.0, "Silent", 940.0),
         "Movie" => ("#7A4DFF", 1.0, "Silent", 910.0),
         "Night" => ("#2A55E0", 0.6, "Silent", 890.0),
         _ => ("#FF5A1F", 1.0, "Standard", 1268.0),
-    };
+    }
+}
+
+pub fn state(scene: &str) -> State {
+    let (color, brightness, mode, rpm) = shows(scene);
     // The built-in curves, and what they ask for at the pretend processor temperature below.
     let (percents, percent) = match mode {
         "Silent" => ([20.0, 22.0, 25.0, 27.5, 30.0, 42.0, 55.0, 100.0], 24.4),
@@ -222,6 +245,11 @@ pub fn readings(pc: &State, keeps: i64) -> History {
 /// Another scene of the same pretend PC. What plugins have stays as it is, so a plug that was turned off stays off,
 /// and what is wrong with the PC stays wrong.
 pub fn choose(before: &State, scene: &str) -> State {
+    if scenes::list(before).of_core {
+        let mut after = before.clone();
+        start(&mut after, scene);
+        return after;
+    }
     let mut after = state(scene);
     (after.core, after.core_link) = (before.core.clone(), before.core_link);
     if before.health != after.health {
@@ -410,7 +438,7 @@ fn plugins() -> Snapshot {
     Snapshot {
         devices: mouse.into_iter().chain(router).chain(plug).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
-        // The window has no scene buttons yet.
+        // The pretend PC has scenes of its own, except when it has nothing but the core.
         scenes: Vec::new(),
         // The pretend PC has rules of its own.
         rules: Vec::new(),
@@ -531,6 +559,18 @@ mod tests {
         assert!(day.path.is_empty() && day.empty.contains("one hour"), "{}", day.empty);
         let hotspot = history::page(&short, Reading::Hotspot, history::Range::HalfHour).chart;
         assert!(hotspot.empty.contains("no history of this reading"), "{}", hotspot.empty);
+    }
+
+    #[test]
+    fn the_core_alone_has_scenes_that_only_change_its_lights() {
+        for what in ["no-guardian", "service-version"] {
+            let before = in_state(what, "Gaming").unwrap();
+            let night = choose(&before, "Night");
+            assert_eq!((scenes::list(&before).on, scenes::list(&night).on), (Some("Gaming"), Some("Night")));
+            assert_eq!(night, in_state(what, "Night").unwrap());
+            assert_ne!(night.lighting, before.lighting);
+            assert_eq!((&night.service, night.core.unwrap().devices), (&before.service, before.core.unwrap().devices));
+        }
     }
 
     #[test]
