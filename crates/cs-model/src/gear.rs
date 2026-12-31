@@ -1,4 +1,5 @@
-//! `battery@1`, `pointer@1`, `network@1` and `appliance@1`: what a mouse, a router or a fryer says about itself. Only readings so far.
+//! `battery@1`, `pointer@1`, `network@1`, `appliance@1` and `switch@1`: what a mouse, a router, a fryer or a plug says
+//! about itself. Only readings: the one command, `switch.off`, has nothing to carry but the device.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -19,6 +20,8 @@ pub enum BadGear {
     Signal,
     #[error("a kitchen thing goes up to 400 degrees and runs for two days at most")]
     Cooking,
+    #[error("a plug draws up to 100000 watts and is -50 to 200 degrees warm")]
+    Plug,
 }
 
 /// Unknown is absent, never 0: a made-up empty battery would send people looking for a cable.
@@ -224,6 +227,53 @@ impl TryFrom<RawAppliance> for Appliance {
     type Error = BadGear;
     fn try_from(raw: RawAppliance) -> Result<Self, BadGear> {
         Ok(Self { turn_food: raw.turn_food, ..Self::new(raw.phase, raw.set_to_celsius, raw.minutes_left)? })
+    }
+}
+
+/// What a plug says. There is no type for what it should be: nothing turns one on, and off is a single press.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawSwitch")]
+pub struct Switch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watts: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    celsius: Option<i16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSwitch {
+    #[serde(default)]
+    on: Option<bool>,
+    #[serde(default)]
+    watts: Option<u32>,
+    #[serde(default)]
+    celsius: Option<i16>,
+}
+
+impl Switch {
+    pub fn new(on: Option<bool>, watts: Option<u32>, celsius: Option<i16>) -> Result<Self, BadGear> {
+        if watts.is_some_and(|w| w > 100_000) || celsius.is_some_and(|c| !(-50..=200).contains(&c)) {
+            return Err(BadGear::Plug);
+        }
+        Ok(Self { on, watts, celsius })
+    }
+    /// What it draws now.
+    pub fn watts(self) -> Option<u32> {
+        self.watts
+    }
+    /// How hot the plug itself is.
+    pub fn celsius(self) -> Option<i16> {
+        self.celsius
+    }
+}
+
+impl TryFrom<RawSwitch> for Switch {
+    type Error = BadGear;
+    fn try_from(raw: RawSwitch) -> Result<Self, BadGear> {
+        Self::new(raw.on, raw.watts, raw.celsius)
     }
 }
 

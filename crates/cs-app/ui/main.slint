@@ -81,6 +81,8 @@ export component MainWindow inherits Window {
     callback colour-lamp(color);
     callback turn-lamp(float);
     callback match-lamp(bool);
+    callback ask-off();
+    callback turn-off(bool);
     in property <[PluginRow]> plugins;
     in property <bool> core; // it answers
     callback turn-plugin(int, bool);
@@ -110,7 +112,7 @@ export component MainWindow inherits Window {
     changed closer => { Stage.closer = root.closer; }
     private property <bool> low: root.height < 860px;
     private property <bool> narrow: root.width < 1240px;
-    // The new core knows nothing about fans and temperatures.
+    // Fans and temperatures come from today's service only.
     private property <bool> known: root.link == Link.live || root.link == Link.pretend || (root.link == Link.core && root.page != 0 && root.page != 2);
 
     Image {
@@ -168,6 +170,8 @@ export component MainWindow inherits Window {
         hue(h) => { root.turn-lamp(h); }
         match(on) => { root.match-lamp(on); }
         open-page(i) => { root.page = i; }
+        ask-off() => { root.ask-off(); }
+        turn-off(yes) => { root.turn-off(yes); }
     }
 
     if root.page == 2 && root.known: CoolingPage {
@@ -299,7 +303,7 @@ export component MainWindow inherits Window {
                             if row.icon != "lamp": Image {
                                 width: 21px;
                                 height: 21px;
-                                source: row.icon == "fryer" ? @image-url("icons/fryer.svg") : @image-url("icons/router.svg");
+                                source: row.icon == "fryer" ? @image-url("icons/fryer.svg") : row.icon == "plug" ? @image-url("icons/plug.svg") : @image-url("icons/router.svg");
                                 colorize: Look.text;
                             }
                         }

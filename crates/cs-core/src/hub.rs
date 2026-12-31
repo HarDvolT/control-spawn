@@ -9,7 +9,7 @@ use std::time::Duration;
 use cs_ipc::core::{self as wire, By, Health, PluginState, Snapshot};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
-use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones};
+use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};
 use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::HealthState;
@@ -48,6 +48,7 @@ struct Known {
     pointer: Option<Pointer>,
     network: Option<Network>,
     appliance: Option<Appliance>,
+    switch: Option<Switch>,
     zones: Option<Zones>,
     /// What the lamp says it shows.
     shows: LightState,
@@ -122,6 +123,19 @@ impl Hub {
         Ok(())
     }
 
+    /// The name of a plug that can be told to go off now. The hub keeps no wish for a plug, so nothing is ever sent
+    /// later or again, and no scene or rule reaches one.
+    pub fn plug(&self, device: &DeviceId) -> Result<&str, RpcError> {
+        let Some(known) = self.devices.get(device) else { return Err(gone()) };
+        if !known.capabilities.contains(&CapabilityKind::Switch) {
+            return Err(RpcError::new(code::NOT_ALLOWED, "This device is no plug."));
+        }
+        if !matches!(known.health, Health::Online | Health::Slow) {
+            return Err(RpcError::new(code::OFFLINE, "That plug isn't answering."));
+        }
+        Ok(&known.name)
+    }
+
     pub fn control(&mut self) -> &mut Control {
         self.changed = true;
         &mut self.control
@@ -188,6 +202,7 @@ impl Hub {
                     pointer: None,
                     network: None,
                     appliance: None,
+                    switch: None,
                     zones: None,
                     shows: LightState::default(),
                     told: LightState::default(),
@@ -232,6 +247,10 @@ impl Hub {
             Event::Appliance { device, state } => {
                 let Some(known) = self.devices.get_mut(&device) else { return };
                 known.appliance = Some(state);
+            }
+            Event::Switch { device, state } => {
+                let Some(known) = self.devices.get_mut(&device) else { return };
+                known.switch = Some(state);
             }
             Event::Zones { device, state } => {
                 let Some(known) = self.devices.get_mut(&device) else { return };
@@ -305,6 +324,7 @@ impl Hub {
                 pointer: known.pointer,
                 network: known.network.clone(),
                 appliance: known.appliance,
+                switch: known.switch,
                 zones: known.zones.clone(),
             }
         });

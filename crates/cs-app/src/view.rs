@@ -41,6 +41,7 @@ pub enum Icon {
     Fryer,
     Router,
     Mouse,
+    Plug,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
