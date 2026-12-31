@@ -1,15 +1,39 @@
+import { ScrollView } from "std-widgets.slint";
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Button, Slider, Switch } from "parts.slint";
 import { ColourPicker } from "lighting.slint";
 import { EmptyCard, EmptyRow } from "health.slint";
+import { InternetPanel, InternetRow, LineRow } from "internet.slint";
+
+export { InternetRow, LineRow }
 
 // A thing in the room. Its place is in the picture's own 1440 by 1040, and without a width it has none.
 export struct DeviceRow { name: string, value: string, trouble: bool, dim: bool, x: float, y: float, width: float, height: float }
-export struct LineRow { name: string, value: string }
 export struct PanelRow {
     name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
     pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
     can-match: bool, can-turn-off: bool, asks: bool, dim: bool, can-retry: bool,
+}
+
+// Five bars, as a phone shows its signal.
+component Signal inherits HorizontalLayout {
+    in property <int> bars;
+    in property <length> tall;
+    in property <length> thick;
+    alignment: start;
+    spacing: root.thick * 0.4;
+    height: root.tall;
+    accessible-role: text;
+    accessible-label: "Signal, " + root.bars + " of 5";
+    for i in 5: VerticalLayout {
+        alignment: end;
+        Rectangle {
+            width: root.thick;
+            height: root.tall * (0.28 + 0.18 * i);
+            border-radius: root.thick / 4;
+            background: i < root.bars ? Look.text : #FFFFFF2E;
+        }
+    }
 }
 
 // The thing itself is the button, with its name above it.
@@ -84,7 +108,16 @@ export component DevicesPage inherits Rectangle {
     callback open-page(int);
     callback ask-off();
     callback turn-off(bool); // the answer to the question
+    in property <InternetRow> internet;
+    callback keep-pinging(bool);
+    callback ping-target(bool);
+    callback speed-test();
+    callback speed-answer(bool);
+    callback speed-stop();
 
+    // Where the keyboard is in the panel. See `held` in internet.slint.
+    private property <int> held;
+    changed picked => { root.held = 0; }
 
     // A click on the floor puts the panel away.
     TouchArea { clicked => { root.pick(-1); } }
@@ -129,9 +162,45 @@ export component DevicesPage inherits Rectangle {
         width: 340px;
         height: root.height - self.y - 28px;
         TouchArea { }
-        VerticalLayout {
-            padding: root.low ? 20px : 28px;
-            spacing: root.low ? 10px : 20px;
+        // With the ping and the speed test under it, the router's panel is longer than a low window.
+        scroll := ScrollView {
+        x: 0px;
+        y: 8px;
+        // Keeps the bar clear of the round corners.
+        width: parent.width - 4px;
+        height: parent.height - 16px;
+        content-width: self.visible-width;
+        content-height: body.height;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        // Another thing starts at its top.
+        property <int> which: root.picked;
+        changed which => { self.content-y = 0px; }
+        property <length> before;
+        property <length> above; // of what is to be seen, over the top of the view
+        // Scrolls no further than it takes to see this, and says whether it moved.
+        function bring(top: length, tall: length) -> bool {
+            self.before = self.content-y;
+            self.above = top - self.absolute-position.y - 8px;
+            self.content-y = max(min(0px, self.visible-height - body.height), min(0px, self.content-y - (self.above < 0px ? self.above : max(0px, min(self.above + tall + 16px - self.visible-height, self.above)))));
+            return self.content-y != self.before;
+        }
+        function keyed(on: bool, top: length, tall: length) {
+            root.held = on ? 1 : 0;
+            if (on) { self.bring(top, tall); }
+        }
+        body := VerticalLayout {
+            // Without a place of its own Slint centres it.
+            x: 0px;
+            y: 0px;
+            width: 336px;
+            height: max(scroll.visible-height, self.preferred-height);
+            padding: root.low || root.internet.shown ? 20px : 28px;
+            // The view is already in from the glass's edge.
+            padding-right: root.low || root.internet.shown ? 16px : 24px;
+            padding-top: root.low || root.internet.shown ? 12px : 20px;
+            padding-bottom: root.low || root.internet.shown ? 12px : 20px;
+            // The router's panel has the most to say, so it draws closer together.
+            spacing: root.internet.shown ? 8px : root.low ? 10px : 20px;
             HorizontalLayout {
                 spacing: 12px;
                 VerticalLayout {
@@ -140,33 +209,33 @@ export component DevicesPage inherits Rectangle {
                     // A plugin's reason can be a whole sentence.
                     Label { text: root.panel.says; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
                 }
-                if root.panel.lamp: Switch { name: root.panel.name; on: root.panel.on; flipped(on) => { root.power(on); } }
-            }
-            if root.panel.bars >= 0: HorizontalLayout {
-                opacity: root.panel.dim ? 0.55 : 1;
-                alignment: start;
-                spacing: 9px;
-                height: root.low ? 60px : 110px;
-                accessible-role: text;
-                accessible-label: "Signal, " + root.panel.bars + " of 5";
-                for i in 5: VerticalLayout {
-                    alignment: end;
-                    Rectangle {
-                        width: 22px;
-                        height: (root.low ? 60px : 100px) * (0.28 + 0.18 * i);
-                        border-radius: 5px;
-                        background: i < root.panel.bars ? Look.text : #FFFFFF2E;
-                    }
+                if root.panel.lamp: Switch {
+                    name: root.panel.name;
+                    on: root.panel.on;
+                    flipped(on) => { root.power(on); }
+                    keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
                 }
+                // Beside the name there, not on a row of their own.
+                if root.internet.shown && root.panel.bars >= 0: VerticalLayout {
+                    width: 66px;
+                    alignment: center;
+                    Signal { opacity: root.panel.dim ? 0.55 : 1; bars: root.panel.bars; tall: 36px; thick: 10px; }
+                }
+            }
+            if !root.internet.shown && root.panel.bars >= 0: Signal {
+                opacity: root.panel.dim ? 0.55 : 1;
+                bars: root.panel.bars;
+                tall: root.low ? 60px : 100px;
+                thick: 22px;
             }
             if root.panel.big != "": HorizontalLayout {
                 opacity: root.panel.dim ? 0.55 : 1;
                 alignment: start;
                 spacing: 8px;
-                Label { text: root.panel.big; font-size: 56px; font-weight: 300; letter-spacing: -2px; }
+                Label { text: root.panel.big; font-size: root.internet.shown ? 40px : 56px; font-weight: 300; letter-spacing: -2px; }
                 VerticalLayout {
                     alignment: end;
-                    padding-bottom: 12px;
+                    padding-bottom: root.internet.shown ? 8px : 12px;
                     Label { text: root.panel.unit; font-size: 18px; color: Look.muted; }
                 }
             }
@@ -181,6 +250,7 @@ export component DevicesPage inherits Rectangle {
                     says: round(root.panel.brightness * 100) + "%";
                     value: root.panel.brightness;
                     moved(v) => { root.brightness(v); }
+                    keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
                 }
             }
             if root.panel.lamp && root.panel.can-match: HorizontalLayout {
@@ -190,7 +260,12 @@ export component DevicesPage inherits Rectangle {
                     Label { text: "Match the PC"; font-weight: 500; }
                     if !root.low: Label { text: "Same colour as the case lights"; font-size: 14px; color: Look.muted; }
                 }
-                Switch { name: "Match the PC"; on: root.panel.matches; flipped(on) => { root.match(on); } }
+                Switch {
+                    name: "Match the PC";
+                    on: root.panel.matches;
+                    flipped(on) => { root.match(on); }
+                    keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
+                }
             }
             if root.panel.lamp: ColourPicker {
                 vertical-stretch: 0;
@@ -200,23 +275,66 @@ export component DevicesPage inherits Rectangle {
                 hue: root.panel.hue;
                 picked(c) => { root.colour(c); }
                 turned(h) => { root.hue(h); }
+                keyed(on, top, tall) => { scroll.keyed(on, top, tall); }
             }
-            for line in root.panel.lines: HorizontalLayout {
-                opacity: root.panel.dim ? 0.55 : 1;
-                Label { text: line.name; font-size: 16px; color: Look.muted; horizontal-stretch: 1; }
-                Label { text: line.value; font-size: 16px; font-weight: 500; }
+            if root.panel.lines.length > 0: VerticalLayout {
+                vertical-stretch: 0;
+                spacing: root.internet.shown ? 0px : root.low ? 10px : 20px;
+                for line in root.panel.lines: HorizontalLayout {
+                    opacity: root.panel.dim ? 0.55 : 1;
+                    Label { text: line.name; font-size: root.internet.shown ? 14px : 16px; color: Look.muted; horizontal-stretch: 1; }
+                    Label { text: line.value; font-size: root.internet.shown ? 14px : 16px; font-weight: 500; }
+                }
+            }
+            if root.internet.shown: InternetPanel {
+                line: root.internet;
+                view: scroll.visible-height;
+                held <=> root.held;
+                reveal(top, tall) => { return scroll.bring(top, tall); }
+                keep(on) => { root.keep-pinging(on); }
+                target(google) => { root.ping-target(google); }
+                test() => { root.speed-test(); }
+                answer(yes) => { root.speed-answer(yes); }
+                stop() => { root.speed-stop(); }
             }
             Rectangle { vertical-stretch: 1; min-height: 0px; }
             if root.panel.note != "": Label { text: root.panel.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
-            if root.panel.pc: Button { text: "Readings and history"; clicked => { root.open-page(6); } }
-            if root.panel.pc: Button { text: "Open Lighting"; clicked => { root.open-page(3); } }
-            if root.panel.can-retry: Button { text: "Retry"; main: true; clicked => { root.retry(); } }
-            if root.panel.can-turn-off && !root.panel.asks: Button { text: "Turn off"; clicked => { root.ask-off(); } }
+            if root.panel.pc: Button {
+                text: "Readings and history";
+                clicked => { root.open-page(6); }
+                keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
+            }
+            if root.panel.pc: Button {
+                text: "Open Lighting";
+                clicked => { root.open-page(3); }
+                keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
+            }
+            if root.panel.can-retry: Button {
+                text: "Retry";
+                main: true;
+                clicked => { root.retry(); }
+                keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
+            }
+            if root.panel.can-turn-off && !root.panel.asks: Button {
+                text: "Turn off";
+                clicked => { root.ask-off(); }
+                keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
+            }
             if root.panel.asks: Label { text: "Turn it off? You can only turn it on at the plug or in its own app."; font-size: 16px; wrap: word-wrap; overflow: clip; }
             // Cancel is where the first button was, so a double click turns nothing off.
-            if root.panel.asks: Button { text: "Turn off"; main: true; clicked => { root.turn-off(true); } }
-            if root.panel.asks: Button { text: "Cancel"; clicked => { root.turn-off(false); } }
+            if root.panel.asks: Button {
+                text: "Turn off";
+                main: true;
+                clicked => { root.turn-off(true); }
+                keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
+            }
+            if root.panel.asks: Button {
+                text: "Cancel";
+                clicked => { root.turn-off(false); }
+                keyed(on) => { scroll.keyed(on, self.absolute-position.y, self.height); }
+            }
             Label { text: root.panel.source; font-size: 14px; color: Look.muted; }
+        }
         }
     }
 

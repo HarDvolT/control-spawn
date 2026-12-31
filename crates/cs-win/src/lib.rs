@@ -12,7 +12,8 @@
 //! program.
 //!
 //! [`guardian_pipe`] makes the pipe between the guardian and the core, and each asks who is at the other end.
-//! [`session`] reads what the user's rules go by: the programs, the lock and the time.
+//! [`session`] reads what the user's rules go by: the programs, the lock and the time. [`internet`] sends the core's
+//! pings and says whether the connection is metered.
 //!
 //! On other systems the crate is empty.
 
@@ -24,6 +25,8 @@ mod container;
 mod folder;
 #[cfg(windows)]
 pub mod hid;
+#[cfg(windows)]
+pub mod internet;
 #[cfg(windows)]
 mod job;
 // Plain text and files, so these two are tested on every system.

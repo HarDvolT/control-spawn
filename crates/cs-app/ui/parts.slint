@@ -27,6 +27,7 @@ export component Tab inherits Rectangle {
     in property <string> text;
     in property <bool> current;
     callback chosen();
+    callback keyed(bool); // the keyboard came or went
     height: 44px;
     border-radius: 12px;
     background: root.current ? Look.fill : touch.has-hover ? #FFFFFF0F : transparent;
@@ -50,6 +51,7 @@ export component Tab inherits Rectangle {
             if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
             reject
         }
+        changed has-focus => { root.keyed(self.has-focus); }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
     if focus.has-focus: Rectangle { border-radius: 12px; border-width: 2px; border-color: #fff; }
@@ -104,6 +106,7 @@ export component Button inherits Rectangle {
     in property <bool> main;
     callback clicked();
     callback escaped();
+    callback keyed(bool); // the keyboard came or went
     public function take-focus() { focus.focus(); }
     height: 44px;
     border-radius: 14px;
@@ -129,6 +132,7 @@ export component Button inherits Rectangle {
             if (event.text == Key.Escape) { root.escaped(); return accept; }
             reject
         }
+        changed has-focus => { root.keyed(self.has-focus); }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     // The main button is white, so its ring is dark.
@@ -208,6 +212,7 @@ export component Slider inherits Rectangle {
     in property <brush> track;
     in property <bool> has-track; // a track of its own colours, without the filled part
     callback moved(float);
+    callback keyed(bool); // the keyboard came or went
     height: 44px;
     vertical-stretch: 0;
     accessible-role: slider;
@@ -252,6 +257,7 @@ export component Slider inherits Rectangle {
             if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.go(root.value - root.step); return accept; }
             reject
         }
+        changed has-focus => { root.keyed(self.has-focus); }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -265,6 +271,7 @@ export component Switch inherits Rectangle {
     in property <string> name;
     in property <bool> on;
     callback flipped(bool);
+    callback keyed(bool); // the keyboard came or went
     width: 52px;
     height: 44px;
     accessible-role: switch;
@@ -293,6 +300,7 @@ export component Switch inherits Rectangle {
             if (event.text == Key.Return || event.text == " ") { root.flipped(!root.on); return accept; }
             reject
         }
+        changed has-focus => { root.keyed(self.has-focus); }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.flipped(!root.on); } }
 }

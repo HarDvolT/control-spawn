@@ -30,6 +30,7 @@ use crate::connectors::{At, Step, Tries};
 use crate::desk::Question;
 use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
+use crate::internet::{self, Heard, Internet, Means};
 use crate::lights::Lights;
 use crate::scenes::{Refused, SavedScenes};
 use crate::service::{self, Resizes, Rules};
@@ -64,6 +65,17 @@ pub type Answer = oneshot::Sender<Result<Value, RpcError>>;
 pub struct Door {
     asks: mpsc::Sender<(Ask, Answer)>,
     snapshots: watch::Receiver<Arc<Snapshot>>,
+    looks: Arc<watch::Sender<usize>>,
+}
+
+/// A window shows the ping for as long as this is kept.
+#[derive(Debug)]
+pub struct Looking(Arc<watch::Sender<usize>>);
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        self.0.send_modify(|windows| *windows -= 1);
+    }
 }
 
 impl Door {
@@ -79,6 +91,11 @@ impl Door {
         let (answer, answered) = oneshot::channel();
         self.asks.send((ask, answer)).await.map_err(|_| closing())?;
         answered.await.map_err(|_| closing())?
+    }
+
+    pub fn look(&self) -> Looking {
+        self.looks.send_modify(|windows| *windows += 1);
+        Looking(self.looks.clone())
     }
 
     /// The newest snapshot, and a sign for each newer one. Who is slow misses the ones between.
@@ -135,6 +152,12 @@ pub struct Core {
     asks: mpsc::Receiver<(Ask, Answer)>,
     snapshots: watch::Sender<Arc<Snapshot>>,
     on_the_way: JoinSet<(Change, Went)>,
+    /// The ping and the speed test. None until [`Core::use_internet`].
+    internet: Option<Internet>,
+    for_internet: mpsc::Sender<Heard>,
+    internet_news: mpsc::Receiver<Heard>,
+    /// How many windows show the ping.
+    looks: watch::Receiver<usize>,
     since: Instant,
 }
 
@@ -143,6 +166,8 @@ impl Core {
         let (for_plugins, reports) = mpsc::channel(REPORTS);
         let (for_door, asks) = mpsc::channel(ASKS);
         let (snapshots, for_windows) = watch::channel(Arc::default());
+        let (for_internet, internet_news) = mpsc::channel(REPORTS);
+        let (look, looks) = watch::channel(0);
         let core = Self {
             hub: Hub::default(),
             plugins: BTreeMap::new(),
@@ -174,9 +199,26 @@ impl Core {
             asks,
             snapshots,
             on_the_way: JoinSet::new(),
+            internet: None,
+            for_internet,
+            internet_news,
+            looks,
             since: Instant::now(),
         };
-        (core, Door { asks: for_door, snapshots: for_windows })
+        (core, Door { asks: for_door, snapshots: for_windows, looks: Arc::new(look) })
+    }
+
+    /// Without it, there is no ping and no speed test.
+    pub fn use_internet(&mut self, means: Means) {
+        self.internet = Some(Internet::new(means, self.for_internet.clone()));
+    }
+
+    /// Starts or stops the ping as the windows ask, and passes on how the line is.
+    fn watch_line(&mut self) {
+        if let Some(internet) = &mut self.internet {
+            internet.looked(*self.looks.borrow_and_update() > 0);
+            self.hub.internet(internet.view());
+        }
     }
 
     /// Before the plugins. Without it, they are told that there is no USB.
@@ -275,6 +317,7 @@ impl Core {
             self.look_around();
             self.set_connectors();
             self.offer_undo(self.now());
+            self.watch_line();
             // Any use of a file can add one.
             self.hub.notes(self.store.as_ref().map(Store::notes).unwrap_or_default());
             if let Some(mut snapshot) = self.hub.news() {
@@ -298,6 +341,14 @@ impl Core {
                 // Never None: we hold a sender ourselves.
                 Some((plugin, report)) = self.reports.recv() => self.heard(&plugin, report),
                 Some((ask, answer)) = self.asks.recv() => self.asked(ask, answer),
+                // Never None either.
+                Some(news) = self.internet_news.recv() => {
+                    if let Some(internet) = &mut self.internet {
+                        internet.heard(news);
+                    }
+                }
+                // Fails once every door is gone, and then nobody looks any more.
+                Ok(()) = self.looks.changed() => {}
                 Some(Ok((change, went))) = self.on_the_way.join_next() => self.hub.done(&change, &went, self.since.elapsed()),
                 Some(Ok((device, well))) = self.coloured.join_next() => self.lights.done(&device, well, self.since.elapsed()),
                 () = self.ticker.tick() => {}
@@ -307,6 +358,8 @@ impl Core {
         // Without orders a runner ends its plugin and then itself. It must be able to say so until the end.
         self.plugins.clear();
         self.desks.clear();
+        // A speed test that runs is stopped.
+        self.internet = None;
         self.reports.close();
         let _ = timeout(PLUGINS_END_WITHIN, async { while self.runners.join_next().await.is_some() {} }).await;
     }
@@ -731,8 +784,16 @@ impl Core {
             Ask::PutSceneFirst(scene) => self.change_scenes(|scenes| scenes.put_first(&scene.name)),
             Ask::SaveRule(save) => self.save_rule(save),
             Ask::DeleteRule(rule) => self.delete_rule(&rule.id),
-            // The connection said hello for itself.
-            Ask::Hello { .. } => Ok(()),
+            // The connection said these for itself.
+            Ask::Hello { .. } | Ask::ShowInternet { .. } => Ok(()),
+            Ask::KeepPinging { on } => self.line().map(|internet| internet.keep(on)),
+            Ask::SetPingTarget { target } => self.line().map(|internet| internet.target(target)),
+            // The only way a speed test starts.
+            Ask::StartSpeedTest { metered } => match &self.internet {
+                Some(internet) => return internet.test(metered, answer),
+                None => Err(internet::without()),
+            },
+            Ask::StopSpeedTest {} => self.line().map(|internet| internet.stop_test()),
             Ask::SetLight { device, set } => self.set_lamp(&device, &set, self.now()),
             Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::SetEveryPart(every) => self.set_every_look(every, self.now()),
@@ -760,6 +821,10 @@ impl Core {
         };
         // Whoever asked may have gone.
         let _ = answer.send(result.map(|()| json!({})));
+    }
+
+    fn line(&mut self) -> Result<&mut Internet, RpcError> {
+        self.internet.as_mut().ok_or_else(internet::without)
     }
 
     /// Sends it once. Nothing is noted, so nothing sends it again, whatever happens.

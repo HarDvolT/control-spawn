@@ -1,6 +1,6 @@
 # cs-internet
 
-The live ping and the speed test of `src/ControlSpawn.Router` (`PingMonitor.cs`, `SpeedTest.cs`), in Rust. This crate decides and counts. It has no socket, thread or clock of its own, and nothing uses it yet.
+The live ping and the speed test of `src/ControlSpawn.Router` (`PingMonitor.cs`, `SpeedTest.cs`), in Rust. This crate decides and counts. It has no socket, thread or clock of its own. The core brings them (`cs-core/src/internet.rs`), and the window shows the numbers in the router's panel on the Devices page.
 
 ## What it does
 
@@ -14,7 +14,7 @@ There is no result when an answer is longer than asked for, a ping request fails
 
 ## What the real network has to hold to
 
-`speed::Network` has no real implementation. The planned client is `reqwest` ([crates-and-ci.md](../../docs/rust/crates-and-ci.md)). The one that is written must:
+The real `speed::Network` is `cs-core/src/https.rs`, on `reqwest` ([crates-and-ci.md](../../docs/rust/crates-and-ci.md)) with Windows' own TLS. It has to:
 
 - **Ask only what `Ask::url` says.** The address is fixed in the code. No setting, message or answer may change it.
 - **Use https only,** with the usual certificate checks on.
@@ -29,23 +29,24 @@ There is no result when an answer is longer than asked for, a ping request fails
 - **Put no name or version of ours in the headers.**
 - **Send fixed bytes in the ping.** The same every time, with nothing about the PC or the user in them. This goes for the echo below too.
 
-## What `ping::Ping` needs from cs-win
+## The echo
 
-One call: send an echo to an IPv4 address with `IcmpSendEcho`, without admin rights, and wait at most the given time. It returns the round trip as a `Duration` only when the reply's status is success and it came from the address that was asked. Anything else is `None`. The call blocks, so core runs `tick` off its async threads. Windows reports whole milliseconds, so under 1 ms reads as 0, as in C#.
+`cs-win/src/internet.rs` sends it with `IcmpSendEcho`, without admin rights. It gives the round trip only when the reply's status is success and it came from the address that was asked. The call blocks, so core pings on a thread of its own. Windows reports whole milliseconds, so under 1 ms reads as 0, as in C#. Both targets are IPv4, so there is no IPv6 echo.
 
-## For the part that joins it to core later
+## How the core uses it
 
-- **The live ping must not just run.** A new `Monitor` is due at once, and would use roughly 300 MB a month if it always ran (an estimate). So ping only while a page or widget shows it, or behind a switch (`set_paused`).
-- **Show `speed::DATA_WARNING` before every test,** and ask again when Windows calls the connection metered.
-- **Say on the page who sees the internet address:** the companies behind 1.1.1.1, 8.8.8.8 and speed.cloudflare.com.
+- **The live ping doesn't just run.** It would use roughly 300 MB a month if it always did (an estimate). It runs while a window shows the router's panel (the window says so, and a window that goes away counts as not showing it), or while the user switched "Keep measuring" on. The switch isn't saved: a core that starts again has it off.
+- **A speed test starts only on `speed.start`,** which the window sends after the user pressed for one and agreed to `speed::DATA_WARNING`. On a connection that Windows calls metered it takes a second yes, and the core refuses a start without it. When Windows can't say, it counts as not metered.
+- **The page says who sees the internet address:** the companies behind 1.1.1.1, 8.8.8.8 and speed.cloudflare.com.
 
 ## What is missing
 
-- The real network, the `IcmpSendEcho` call, and joining both to core: its clock, commands and state.
-- The time of day of a result. Core adds it.
+- A widget: the Rust app has none yet.
+- A place for a PC whose router Control Spawn doesn't know. The numbers are in the router's panel only.
+- A chart of the pings.
 - Reading `ping.exe` output (`ParsePing`): only C# tests use it.
 - The "spike detective" (`Spikes.cs`), which says what may have caused a spike. The plan drops it.
 
 ## What was not tried
 
-Nothing here has sent a ping or a byte to any network. All tests use a pretend server and a pretend clock. So it is not known how close the speeds come to what the C# app shows on the same line, or whether uploads counted by a real client run ahead of what has left the PC.
+No test asks the internet: the speed test runs against a pretend server on 127.0.0.1 over plain HTTP, and the echo only goes to 127.0.0.1. So the TLS connection to the real server was never made, and it is not known how close the speeds come to what the C# app shows on the same line. An upload's bytes are counted when the client takes them, a little before they leave the PC. Comparing with the C# app costs up to 200 MB a test, so only the owner may start that.

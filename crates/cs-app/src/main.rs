@@ -2,9 +2,11 @@
 //! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>`, `--plug`,
 //! `--reading`, `--range`, `--history` and `--size` choose what that is, and `--check` says in words if today's service
 //! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
+//! `--router` opens the router's, with the ping and the speed test, and `--ask-speed` presses "Speed test" in it.
 //! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
 //! `no-core`, `core-waits`, `setup-cut-off`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`,
-//! `service-version`, `plugin-stopped` or `damaged-files`.
+//! `service-version`, `plugin-stopped`, `damaged-files`, `ping-lost`, `offline`, `speed-running`, `speed-done`,
+//! `speed-stopped` or `metered`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
@@ -28,6 +30,7 @@ use cs_app::demo;
 use cs_app::devices::{self, Device, LampChange, Which};
 use cs_app::health::{self, Action, CoreLink, DEVICES, LIGHTING, Service, YOUR_PC};
 use cs_app::history::{self, History, RANGES, Range, Reading};
+use cs_app::internet::{self, Question};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PART_NAMES, PARTS};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
@@ -42,7 +45,7 @@ use cs_app::start;
 use cs_app::state::{Clock, State};
 use cs_app::undo::{self, Undo};
 use cs_app::view::{self, Home, Icon, Mood};
-use cs_ipc::core::{Ask, ClosedNote, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
+use cs_ipc::core::{Ask, ClosedNote, Filled, PingTarget, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
 use cs_model::DeviceId;
 use cs_rules::{Rule, RuleId};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
@@ -54,8 +57,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, LineRow, Link,
-    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow, SearchRow,
+    BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, InternetRow, LineRow,
+    Link, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow, SearchRow,
     Stage, TempRow,
 };
 
@@ -87,6 +90,8 @@ fn main() -> ExitCode {
             scenes: after("--scenes").and_then(|p| p.parse().ok()).unwrap_or(0),
             edit_scene: after("--edit-scene").and_then(|p| p.parse().ok()),
             plug: has("--plug"),
+            router: has("--router"),
+            ask_speed: has("--ask-speed"),
             history: after("--history"),
             state: after("--state"),
             undo: after("--undo"),
@@ -170,6 +175,10 @@ struct Pretend {
     scenes: u8,
     edit_scene: Option<i32>,
     plug: bool,
+    /// Opens the router's panel, with its ping and speed test.
+    router: bool,
+    /// And presses "Speed test" there.
+    ask_speed: bool,
     /// `hour` or `none`. Without it there is a made-up week.
     history: Option<String>,
     /// What goes wrong, by one of [`demo::STATES`].
@@ -190,8 +199,9 @@ fn open(
     let window = MainWindow::new()?;
     // The plug is in the room, whatever else was asked for. Set before anything is drawn, so the picture waits for it.
     let plug = pretend.as_ref().is_some_and(|p| p.plug);
-    window.set_page(if plug { DEVICES } else { page });
-    window.set_desk(desk && !plug);
+    let router = pretend.as_ref().is_some_and(|p| p.router);
+    window.set_page(if plug || router { DEVICES } else { page });
+    window.set_desk(desk && !plug && !router);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
@@ -203,6 +213,9 @@ fn open(
         asks,
         pretends: AtomicBool::default(),
         asking: Mutex::default(),
+        speed: Mutex::default(),
+        line_open: AtomicBool::default(),
+        line_told: AtomicBool::default(),
         chart: Mutex::new(chart),
         lights: lights(window.as_weak())?,
         hits: Mutex::default(),
@@ -228,6 +241,7 @@ fn open(
     listen_to_undo(&window, &shown);
     listen_to_lighting(&window, &shown);
     listen_to_devices(&window, &shown);
+    listen_to_line(&window, &shown);
     listen_to_plugins(&window, &shown);
     listen_to_rules(&window, &shown);
     listen_to_scenes(&window, &shown);
@@ -236,7 +250,16 @@ fn open(
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
     if let Some(Pretend {
-        form, rules: count, rule, scenes: more, edit_scene, history: kept, state: wrong, undo: change, ..
+        form,
+        rules: count,
+        rule,
+        scenes: more,
+        edit_scene,
+        ask_speed,
+        history: kept,
+        state: wrong,
+        undo: change,
+        ..
     }) = pretend
     {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
@@ -274,11 +297,15 @@ fn open(
         if let Some(row) = edit_scene {
             window.invoke_change_scene(row);
         }
-        if plug {
-            let at = devices::all(&shown.state()).iter().position(|d| d.row.icon == Icon::Plug);
+        if plug || router {
+            let icon = if plug { Icon::Plug } else { Icon::Router };
+            let at = devices::all(&shown.state()).iter().position(|d| d.row.icon == icon);
             if let Some(at) = at.and_then(|at| i32::try_from(at).ok()) {
                 window.invoke_pick_device(at);
             }
+        }
+        if ask_speed {
+            window.invoke_speed_test();
         }
         if let Some(change) = change {
             make_a_change(&window, &shown, &change)?;
@@ -288,6 +315,14 @@ fn open(
         follow(window.as_weak(), shown.clone(), asked)?;
     }
     listen_to_trouble(&window, &shown, &core);
+    // A window that is minimised shows no ping, and nothing tells us when that happens.
+    let looker = slint::Timer::default();
+    let (weak, for_looker) = (window.as_weak(), shown.clone());
+    looker.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
+        if let Some(window) = weak.upgrade() {
+            for_looker.tell_line(&window);
+        }
+    });
     window.on_pretend({
         let (window, shown) = (window.as_weak(), shown.clone());
         move || {
@@ -349,6 +384,12 @@ struct Shown {
     pretends: AtomicBool,
     /// The plug that "Turn it off?" is asked about. By its id: the list can change while the question is open.
     asking: Mutex<Option<DeviceId>>,
+    /// What is asked before a speed test.
+    speed: Mutex<Question>,
+    /// The panel with the ping is open.
+    line_open: AtomicBool,
+    /// What the core was last told about that.
+    line_told: AtomicBool,
     /// What the chart on "Your PC" is about, and how far back it goes.
     chart: Mutex<(Reading, Range)>,
     lights: mpsc::Sender<Wish>,
@@ -604,6 +645,36 @@ impl Shown {
             asking.is_some()
         };
         put_devices(window, all, asks);
+        self.put_line(window, all);
+    }
+
+    /// The ping and the speed test of the picked panel, if it has them. A question stays only while they can be used.
+    fn put_line(&self, window: &MainWindow, all: &[Device]) {
+        let open = window.get_page() == DEVICES && !window.get_desk();
+        let picked = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i));
+        let line = picked.and_then(|device| device.panel.line.as_ref()).filter(|_| open);
+        self.line_open.store(line.is_some(), Ordering::Relaxed);
+        let question = {
+            let mut question = self.speed();
+            if !line.is_some_and(|line| line.controls && !line.running) {
+                *question = Question::None;
+            }
+            *question
+        };
+        window.set_internet(line.map(|line| internet_row(line, question)).unwrap_or_default());
+        self.tell_line(window);
+    }
+
+    /// Tells the core when the ping comes into view, or goes out of it. The core pings only while somebody looks.
+    fn tell_line(&self, window: &MainWindow) {
+        let shows = self.line_open.load(Ordering::Relaxed) && !window.window().is_minimized();
+        if !self.pretends() && self.line_told.swap(shows, Ordering::Relaxed) != shows {
+            self.ask(Ask::ShowInternet { shows });
+        }
+    }
+
+    fn speed(&self) -> MutexGuard<'_, Question> {
+        self.speed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn pretend(&self, window: &MainWindow, scene: &str) {
@@ -619,6 +690,10 @@ impl Shown {
     fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>, link: CoreLink) {
         *self.core() = core;
         *self.core_link() = link;
+        if link != CoreLink::Fine {
+            // The next connection knows nothing of what this one was told.
+            self.line_told.store(false, Ordering::Relaxed);
+        }
         self.put_undo(window);
         if self.pretends() {
             return;
@@ -1171,6 +1246,89 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
     on_window(window, MainWindow::on_match_lamp, shown, |window, shown, matches: bool| {
         change(window, shown, LampChange { matches_pc: Some(matches), ..LampChange::default() });
     });
+}
+
+/// The ping and the speed test under the router. This is the only place in the window that asks for a test, and only
+/// after the user has pressed for one and said yes to what it costs.
+fn listen_to_line(window: &MainWindow, shown: &Arc<Shown>) {
+    fn redraw(window: &MainWindow, shown: &Shown) {
+        shown.put_devices(window, &half(window, &shown.state()));
+    }
+    /// The switch and the two addresses.
+    fn set(window: &MainWindow, shown: &Shown, ask: Ask) {
+        if !shown.pretends() {
+            return shown.ask(ask);
+        }
+        let mut state = shown.state().clone();
+        demo::change_internet(&mut state, &ask);
+        shown.show(window, state);
+    }
+    fn pretend_only(window: &MainWindow) {
+        window.set_hint("This is a pretend PC: nothing was sent.".into());
+    }
+    on_window(window, MainWindow::on_keep_pinging, shown, |window, shown, on: bool| {
+        set(window, shown, Ask::KeepPinging { on });
+    });
+    on_window(window, MainWindow::on_ping_target, shown, |window, shown, google: bool| {
+        let target = if google { PingTarget::Google } else { PingTarget::Cloudflare };
+        set(window, shown, Ask::SetPingTarget { target });
+    });
+    let (weak, for_test) = (window.as_weak(), shown.clone());
+    window.on_speed_test(move || {
+        if let Some(window) = weak.upgrade() {
+            *for_test.speed() = Question::Data;
+            redraw(&window, &for_test);
+        }
+    });
+    on_window(window, MainWindow::on_speed_answer, shown, |window, shown, yes: bool| {
+        let asked = std::mem::take(&mut *shown.speed());
+        let metered = shown.state().core.as_ref().and_then(|core| core.internet.as_ref()).is_some_and(|line| line.metered);
+        let (next, start) = if yes { asked.yes(metered) } else { (Question::None, None) };
+        *shown.speed() = next;
+        redraw(window, shown);
+        match start {
+            Some(_) if shown.pretends() => pretend_only(window),
+            Some(metered) => shown.ask(Ask::StartSpeedTest { metered }),
+            None => {}
+        }
+    });
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_speed_stop(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if shown.pretends() {
+            return pretend_only(&window);
+        }
+        shown.ask(Ask::StopSpeedTest {});
+    });
+}
+
+fn internet_row(line: &internet::Block, question: Question) -> InternetRow {
+    let rows = |lines: &[(&str, String)]| {
+        let rows = lines.iter().map(|(name, value)| LineRow { name: (*name).into(), value: value.into() });
+        ModelRc::new(rows.collect::<VecModel<_>>())
+    };
+    InternetRow {
+        shown: true,
+        ping_words: line.ping_words.into(),
+        now: (&line.ping_now).into(),
+        stats: ModelRc::new(line.ping_lines.iter().map(Into::into).collect::<VecModel<slint::SharedString>>()),
+        google: line.google,
+        keeps: line.keeps,
+        words: (&line.words).into(),
+        results: rows(&line.results),
+        running: line.running,
+        tested: line.tested,
+        metered: line.metered_note.into(),
+        fraction: line.fraction as f32,
+        controls: line.controls,
+        asks: match question {
+            Question::None => 0,
+            Question::Data => 1,
+            Question::Metered => 2,
+        },
+        question: question.words().into(),
+        who: internet::WHO_SEES.into(),
+    }
 }
 
 /// The Rules page. The core keeps the rules, and the pretend PC has its own.

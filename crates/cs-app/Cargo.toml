@@ -23,6 +23,7 @@ name = "controlspawn"
 path = "src/main.rs"
 
 [dependencies]
+cs-internet = { path = "../cs-internet" }
 cs-ipc.workspace = true
 cs-model.workspace = true
 cs-rules.workspace = true

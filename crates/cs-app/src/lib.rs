@@ -2,8 +2,8 @@
 //!
 //! [`service`] listens to the C# service, [`state`] reads what it says, [`view`] turns that into words, [`lighting`]
 //! knows which light shows what, and [`scene`] colours the picture of the PC. [`cooling`] words the temperatures and
-//! fans, [`history`] the readings over time, and [`rules`] the user's rules. [`core`] talks to the new core, which runs
-//! the plugins. [`health`] words what can go wrong. [`search`] is what Ctrl+K finds, and [`undo`] takes a change back.
+//! fans, [`history`] the readings over time, [`internet`] the ping and the speed test, and [`rules`] the user's rules.
+//! [`core`] talks to the new core, which runs the plugins. [`health`] words what can go wrong. [`search`] is what Ctrl+K finds, and [`undo`] takes a change back.
 //! Only `main.rs` knows the window itself.
 //!
 //! It asks today's service for nothing but the state. That service answers any other program than today's app only that
@@ -15,6 +15,7 @@ pub mod demo;
 pub mod devices;
 pub mod health;
 pub mod history;
+pub mod internet;
 pub mod lighting;
 #[cfg(test)]
 mod nothing;

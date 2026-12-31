@@ -7,14 +7,17 @@
 //! [`saving`] lists the lights that may save every change. [`lights`] draws what the lights of the PC show, and
 //! [`connectors`] says when OpenRGB hears how many hang on one. [`scenes`] holds the scenes, and says which ones can be
 //! used. [`rules`] holds the user's rules and what tells them about the PC, and [`core`] runs them. [`words`] notes what
-//! happened with OpenRGB.
+//! happened with OpenRGB. [`internet`] runs the live ping and the speed test, and `https` is the test's network.
 
 pub mod connectors;
 pub mod core;
 pub mod desk;
 pub mod guard;
 pub mod guardian;
+#[cfg(windows)]
+pub mod https;
 pub mod hub;
+pub mod internet;
 pub mod lights;
 pub mod places;
 pub mod plugins;

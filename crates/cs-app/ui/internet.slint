@@ -1,0 +1,204 @@
+import { Look } from "tokens.slint";
+import { Label, Tab, Button, Switch } from "parts.slint";
+
+export struct LineRow { name: string, value: string }
+// The ping and the speed test. `asks` is 0 for no question, 1 about the data, 2 about a metered connection.
+export struct InternetRow {
+    shown: bool, ping-words: string, now: string, stats: [string], google: bool, keeps: bool,
+    words: string, results: [LineRow], running: bool, tested: bool, metered: string, fraction: float,
+    controls: bool, asks: int, question: string, who: string,
+}
+
+export component InternetPanel inherits VerticalLayout {
+    in property <InternetRow> line;
+    in property <length> view; // how much of the panel around this can be seen
+    // Where the keyboard is in that panel: 0 elsewhere, 1 on what stays, 2 on the speed test, whose buttons come and go.
+    in-out property <int> held;
+    // Scrolls the panel so that this can be seen, and says whether it had to.
+    callback reveal(length, length) -> bool;
+    callback keep(bool);
+    callback target(bool); // true for 8.8.8.8
+    callback test();
+    callback answer(bool);
+    callback stop();
+    spacing: 8px;
+
+    function keyed-at(on: bool, group: int, top: length, tall: length) {
+        root.held = on ? group : 0;
+        if (on) { root.reveal(top, tall); }
+    }
+
+    // A question, a test that runs and its end come into view by themselves. A moment later, when all has its place.
+    private property <int> stage: root.line.asks != 0 ? root.line.asks : root.line.running ? 3 : root.line.tested ? 4 : 0;
+    private property <string> news: root.line.running || root.line.asks != 0 ? "" : root.line.words;
+    private property <bool> look: true;
+    changed stage => { root.look = true; }
+    changed news => { root.look = true; }
+    changed view => { root.look = true; }
+    Timer {
+        interval: 50ms;
+        running: root.look;
+        triggered => {
+            root.look = false;
+            // What the keyboard is on may have left the view.
+            if (root.stage != 0) {
+                if (root.reveal(speed.absolute-position.y, speed.height) && root.held == 1) { land.focus(); }
+            }
+            // The button it was on may be gone.
+            if (root.held == 2) { land.focus(); }
+        }
+    }
+    // A double click may not say yes: the panel can scroll between its two clicks.
+    private property <bool> armed;
+    private property <int> asked: root.line.asks;
+    changed asked => { root.armed = false; }
+    Timer { interval: 600ms; running: root.line.asks != 0 && !root.armed; triggered => { root.armed = true; } }
+
+    HorizontalLayout {
+        spacing: 4px;
+        Label { text: "Ping"; font-size: 18px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+        if root.line.controls: Tab {
+            text: "1.1.1.1";
+            current: !root.line.google;
+            chosen => { root.target(false); }
+            keyed(on) => { root.keyed-at(on, 1, self.absolute-position.y, self.height); }
+        }
+        if root.line.controls: Tab {
+            text: "8.8.8.8";
+            current: root.line.google;
+            chosen => { root.target(true); }
+            keyed(on) => { root.keyed-at(on, 1, self.absolute-position.y, self.height); }
+        }
+    }
+    if root.line.ping-words != "": Label { text: root.line.ping-words; color: Look.muted; }
+    if root.line.now != "": VerticalLayout {
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            accessible-role: text;
+            accessible-label: "Ping now, " + root.line.now;
+            Label { text: root.line.now; font-size: 40px; font-weight: 300; letter-spacing: -1px; }
+            VerticalLayout {
+                alignment: end;
+                padding-bottom: 8px;
+                Label { text: "now"; color: Look.muted; }
+            }
+        }
+        for words in root.line.stats: Label { text: words; color: Look.soft; }
+    }
+    if root.line.controls: HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Label { text: "Keep measuring"; font-weight: 500; }
+            Label { text: "Also while this is closed"; font-size: 14px; color: Look.muted; }
+        }
+        Switch {
+            name: "Keep measuring";
+            on: root.line.keeps;
+            flipped(on) => { root.keep(on); }
+            keyed(on) => { root.keyed-at(on, 1, self.absolute-position.y, self.height); }
+        }
+    }
+
+    speed := Rectangle {
+        height: test-column.preferred-height;
+        // Where the keyboard waits when a button went or came: in view, and one Tab before the next button.
+        land := FocusScope {
+            focus-on-tab-navigation: false;
+            focus-on-click: false;
+            key-pressed(event) => {
+                if (event.text == Key.Escape && root.line.asks != 0) { root.answer(false); return accept; }
+                reject
+            }
+            changed has-focus => { root.held = self.has-focus ? 2 : 0; }
+        }
+        test-column := VerticalLayout {
+            spacing: 8px;
+            Label { text: "Speed test"; font-size: 18px; font-weight: 500; }
+            if root.line.metered != "" && root.line.controls && !root.line.running && root.line.asks != 2: Label {
+                text: root.line.metered;
+                font-size: 14px;
+                color: Look.warn;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+            if root.line.controls && root.line.running: Button {
+                text: "Stop";
+                clicked => { root.stop(); }
+                keyed(on) => { root.keyed-at(on, 2, self.absolute-position.y, self.height); }
+            }
+            if root.line.controls && !root.line.running && root.line.asks == 0: Button {
+                text: "Speed test";
+                clicked => { root.test(); }
+                keyed(on) => { root.keyed-at(on, 2, self.absolute-position.y, self.height); }
+            }
+            // Cancel is where the button was, so a double click starts nothing. The last result makes room.
+            if root.line.asks != 0: Button {
+                text: "Cancel";
+                clicked => { root.answer(false); }
+                escaped => { root.answer(false); }
+                keyed(on) => { root.keyed-at(on, 2, self.absolute-position.y, self.height); }
+            }
+            if root.line.asks == 1: Label { text: root.line.question; font-size: 16px; wrap: word-wrap; overflow: clip; }
+            if root.line.asks == 1: Button {
+                text: "Start the test";
+                main: true;
+                clicked => { if (root.armed) { root.answer(true); } }
+                escaped => { root.answer(false); }
+                keyed(on) => { root.keyed-at(on, 2, self.absolute-position.y, self.height); }
+            }
+            // Elsewhere than the first yes, so the same double click can't give this one.
+            if root.line.asks == 2: Button {
+                text: "Use metered data";
+                main: true;
+                clicked => { if (root.armed) { root.answer(true); } }
+                escaped => { root.answer(false); }
+                keyed(on) => { root.keyed-at(on, 2, self.absolute-position.y, self.height); }
+            }
+            if root.line.asks == 2: Label { text: root.line.question; font-size: 16px; wrap: word-wrap; overflow: clip; }
+
+            if root.line.asks == 0: Label { text: root.line.words; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            // Two to a row, so a whole result takes three.
+            if root.line.asks == 0 && root.line.results.length > 0: Rectangle {
+                height: floor((root.line.results.length + 1) / 2) * 22px;
+                for fact[i] in root.line.results: HorizontalLayout {
+                    x: mod(i, 2) * (parent.width / 2 + 4px);
+                    y: floor(i / 2) * 22px;
+                    width: parent.width / 2 - 4px;
+                    height: 20px;
+                    alignment: start;
+                    spacing: 5px;
+                    Label { text: fact.name; font-size: 14px; color: Look.muted; }
+                    Label { text: fact.value; font-size: 14px; font-weight: 500; min-width: self.preferred-width; }
+                }
+            }
+            if root.line.running: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: #FFFFFF38;
+                accessible-role: progress-indicator;
+                accessible-label: "Speed test";
+                accessible-value: round(root.line.fraction * 100) + "%";
+                Rectangle {
+                    x: 0;
+                    width: parent.width * root.line.fraction;
+                    border-radius: 3px;
+                    background: #fff;
+                }
+            }
+        }
+        if land.has-focus: Rectangle {
+            x: -6px;
+            y: -4px;
+            width: parent.width + 12px;
+            height: parent.height + 8px;
+            border-radius: 12px;
+            border-width: 2px;
+            border-color: #fff;
+        }
+    }
+
+    Label { text: root.line.who; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+}

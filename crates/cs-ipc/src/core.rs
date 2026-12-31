@@ -47,6 +47,94 @@ pub struct Snapshot {
     /// What the user should know once, in whole sentences. Each stays until [`Ask::CloseNote`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// The PC's own line. Nothing from a core that can't measure it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internet: Option<Internet>,
+}
+
+/// The live ping and the speed test.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Internet {
+    pub ping: LivePing,
+    pub speed: Speed,
+    /// Windows said so when it was last asked: then a speed test needs a second yes.
+    #[serde(default)]
+    pub metered: bool,
+}
+
+/// Where the pings go. Only these two.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PingTarget {
+    /// 1.1.1.1
+    #[default]
+    Cloudflare,
+    /// 8.8.8.8
+    Google,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LivePing {
+    pub target: PingTarget,
+    /// The user switched it on, so it also runs while no window shows it.
+    pub keeps: bool,
+    pub running: bool,
+    /// Of the last minute. None before the first ping, and while it doesn't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pings: Option<Pings>,
+}
+
+/// What the pings add up to, in milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Pings {
+    /// The newest one. None: it got no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jitter_ms: Option<f64>,
+    pub sent: u32,
+    pub lost: u32,
+    pub spikes: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeedPhase {
+    Ping,
+    Download,
+    Upload,
+}
+
+/// The speed test: the one that runs, or how the last one ended.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Speed {
+    /// None since the core started.
+    #[default]
+    Never,
+    Running {
+        phase: SpeedPhase,
+        /// Milliseconds for the ping, Mbit/s for the rest.
+        value: f64,
+        /// Of this phase, 0 to 1.
+        fraction: f64,
+    },
+    Done {
+        ping_ms: f64,
+        jitter_ms: f64,
+        down_mbps: f64,
+        up_mbps: f64,
+        used_bytes: u64,
+        /// The time of day it ended, such as "14:05".
+        at: String,
+    },
+    /// There is no result, also when the user stopped it.
+    Failed { words: String, used_bytes: u64 },
 }
 
 /// The user's last change of a lamp or of the PC's lights, or the scene they picked, as long as it can be taken back.
@@ -569,6 +657,19 @@ pub enum Ask {
     TurnPlugin { plugin: PluginId, on: bool },
     #[serde(rename = "plugin.setUp")]
     SetUpPlugin { plugin: PluginId, answers: Answers },
+    /// Whether this window shows the ping now. It counts for this connection only, and ends with it.
+    #[serde(rename = "internet.show")]
+    ShowInternet { shows: bool },
+    /// Ping also while no window shows it.
+    #[serde(rename = "ping.keep")]
+    KeepPinging { on: bool },
+    #[serde(rename = "ping.target")]
+    SetPingTarget { target: PingTarget },
+    /// Only when the user pressed for it. `metered` says that they also agreed to use a metered connection.
+    #[serde(rename = "speed.start")]
+    StartSpeedTest { metered: bool },
+    #[serde(rename = "speed.stop")]
+    StopSpeedTest {},
 }
 
 /// Which change. Anything more is refused.
@@ -629,7 +730,7 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 19] = [
+        const METHODS: [&str; 24] = [
             "hello",
             "rule.save",
             "rule.delete",
@@ -649,6 +750,11 @@ impl Ask {
             "devices.find",
             "plugin.turn",
             "plugin.setUp",
+            "internet.show",
+            "ping.keep",
+            "ping.target",
+            "speed.start",
+            "speed.stop",
         ];
         if !METHODS.contains(&method) {
             return Err(RpcError::new(code::METHOD_NOT_FOUND, "The core doesn't know that request."));
@@ -713,6 +819,17 @@ mod tests {
                 },
                 r#"{"jsonrpc":"2.0","id":3,"method":"plugin.setUp","params":{"answers":{"key":"geheim"},"plugin":"com.example.lamp"}}"#,
             ),
+            (Ask::ShowInternet { shows: true }, r#"{"jsonrpc":"2.0","id":3,"method":"internet.show","params":{"shows":true}}"#),
+            (Ask::KeepPinging { on: false }, r#"{"jsonrpc":"2.0","id":3,"method":"ping.keep","params":{"on":false}}"#),
+            (
+                Ask::SetPingTarget { target: PingTarget::Google },
+                r#"{"jsonrpc":"2.0","id":3,"method":"ping.target","params":{"target":"google"}}"#,
+            ),
+            (
+                Ask::StartSpeedTest { metered: false },
+                r#"{"jsonrpc":"2.0","id":3,"method":"speed.start","params":{"metered":false}}"#,
+            ),
+            (Ask::StopSpeedTest {}, r#"{"jsonrpc":"2.0","id":3,"method":"speed.stop","params":{}}"#),
         ] {
             assert!(!format!("{ask:?}").contains("geheim"));
             assert_eq!(serde_json::to_string(&ask.clone().into_request(3)).unwrap(), line);
@@ -961,6 +1078,22 @@ mod tests {
         assert!(from.parts.is_empty() && from.all.is_some());
         from.rename("C", None);
         assert!(from.is_empty());
+    }
+
+    #[test]
+    fn the_line_of_the_pc_reads_back() {
+        for speed in [
+            r#"{"state":"never"}"#,
+            r#"{"state":"running","phase":"download","value":81.5,"fraction":0.5}"#,
+            r#"{"state":"done","pingMs":21.0,"jitterMs":2.0,"downMbps":212.0,"upMbps":34.0,"usedBytes":5,"at":"14:05"}"#,
+            r#"{"state":"failed","words":"Stopped.","usedBytes":5}"#,
+        ] {
+            let ping =
+                r#"{"target":"cloudflare","keeps":false,"running":true,"pings":{"lastMs":21.0,"sent":3,"lost":1,"spikes":0}}"#;
+            let line = format!(r#"{{"devices":[],"plugins":[],"internet":{{"ping":{ping},"speed":{speed},"metered":false}}}}"#);
+            let snapshot: Snapshot = serde_json::from_str(&line).unwrap();
+            assert_eq!(serde_json::to_string(&snapshot).unwrap(), line);
+        }
     }
 
     #[test]

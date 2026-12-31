@@ -16,6 +16,7 @@ name = "controlspawn-core"
 path = "src/main.rs"
 
 [dependencies]
+cs-internet = { path = "../cs-internet" }
 cs-ipc.workspace = true
 cs-lighting.workspace = true
 cs-model.workspace = true
@@ -30,7 +31,10 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 
 [target.'cfg(windows)'.dependencies]
 cs-win = { path = "../cs-win" }
+# For the speed test. `native-tls` is Windows' own TLS, with its usual certificate checks, and brings no C code to build.
+reqwest = { version = "0.13.6", default-features = false, features = ["native-tls", "stream"] }
 tokio = { workspace = true, features = ["signal"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
 
 [dev-dependencies]
 cs-plugin-sdk.workspace = true

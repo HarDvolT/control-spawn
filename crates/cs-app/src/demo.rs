@@ -14,7 +14,7 @@ use crate::state::*;
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
 /// What can go wrong, by the names `--state` takes.
-pub const STATES: [&str; 16] = [
+pub const STATES: [&str; 22] = [
     "loading",
     "empty",
     "old",
@@ -31,7 +31,35 @@ pub const STATES: [&str; 16] = [
     "service-version",
     "plugin-stopped",
     "damaged-files",
+    "ping-lost",
+    "offline",
+    "speed-running",
+    "speed-done",
+    "speed-stopped",
+    "metered",
 ];
+
+/// The line of the pretend PC with one thing about it changed.
+fn change_line(pc: &mut State, change: impl FnOnce(&mut core::Internet)) {
+    if let Some(internet) = pc.core.as_mut().and_then(|core| core.internet.as_mut()) {
+        change(internet);
+    }
+}
+
+fn pretend_line() -> core::Internet {
+    let pings = core::Pings { last_ms: Some(21.0), average_ms: Some(24.0), jitter_ms: Some(3.0), sent: 60, lost: 0, spikes: 1 };
+    let ping = core::LivePing { running: true, pings: Some(pings), ..core::LivePing::default() };
+    core::Internet { ping, ..core::Internet::default() }
+}
+
+/// What the switch and the two addresses do on the pretend PC.
+pub fn change_internet(state: &mut State, ask: &Ask) {
+    change_line(state, |internet| match ask {
+        Ask::KeepPinging { on } => internet.ping.keeps = *on,
+        Ask::SetPingTarget { target } => internet.ping.target = *target,
+        _ => {}
+    });
+}
 
 /// As the core says it.
 const DAMAGED: [&str; 2] = [
@@ -89,6 +117,30 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             Arc::make_mut(&mut pc.history).add(END + 60, now);
         }
         "plugin-stopped" => stop_the_plug(&mut pc),
+        "ping-lost" => change_line(&mut pc, |line| {
+            line.ping.pings = Some(core::Pings { sent: 60, lost: 60, ..core::Pings::default() });
+        }),
+        "offline" => change_line(&mut pc, |line| {
+            line.ping.pings = Some(core::Pings { sent: 60, lost: 60, ..core::Pings::default() });
+            line.speed = core::Speed::Failed { words: "No connection.".into(), used_bytes: 0 };
+        }),
+        "speed-running" => change_line(&mut pc, |line| {
+            line.speed = core::Speed::Running { phase: core::SpeedPhase::Download, value: 212.0, fraction: 0.4 };
+        }),
+        "speed-done" => change_line(&mut pc, |line| {
+            line.speed = core::Speed::Done {
+                ping_ms: 24.0,
+                jitter_ms: 3.0,
+                down_mbps: 212.0,
+                up_mbps: 34.0,
+                used_bytes: 183_000_000,
+                at: "14:05".into(),
+            };
+        }),
+        "speed-stopped" => change_line(&mut pc, |line| {
+            line.speed = core::Speed::Failed { words: "Stopped.".into(), used_bytes: 41_000_000 };
+        }),
+        "metered" => change_line(&mut pc, |line| line.metered = true),
         "damaged-files" => {
             if let Some(core) = &mut pc.core {
                 core.notes = DAMAGED.map(String::from).to_vec();
@@ -498,6 +550,7 @@ fn plugins() -> Snapshot {
         }),
         undo: None,
         notes: Vec::new(),
+        internet: Some(pretend_line()),
     }
 }
 

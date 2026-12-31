@@ -4,6 +4,7 @@ use cs_ipc::core as wire;
 use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Phase, Place, PluginId};
 
 use crate::health::{self, Service};
+use crate::internet;
 use crate::lighting;
 use crate::room::Thing;
 use crate::scene::Rgb;
@@ -36,6 +37,8 @@ pub struct Panel {
     pub plug: Option<DeviceId>,
     /// The stopped plugin that "Retry" turns on again.
     pub retry: Option<PluginId>,
+    /// The ping and the speed test, on the router's panel.
+    pub line: Option<internet::Block>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +71,7 @@ pub fn all(state: &State) -> Vec<Device> {
 fn finish(mut shown: Device, state: &State) -> Device {
     if state.read_only.is_some() {
         (shown.panel.lamp, shown.panel.plug, shown.panel.retry) = (None, None, None);
+        shown.panel.line.iter_mut().for_each(|line| line.controls = false);
         shown.panel.note = "Controls are off here. The message above says why.";
     }
     // Plugins have a pipe of their own, and theirs stay as they are.
@@ -137,7 +141,7 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
             None => device,
         }
     });
-    let router = the_router(state);
+    let router = the_router(state).map(|router| with_line(router, state));
     let all = lamps.chain(appliances(state)).chain(router).chain(plugs(state));
     all.map(|device| finish(device, state)).collect()
 }
@@ -237,6 +241,20 @@ fn plugin_appliance(device: &wire::Device) -> Device {
         warning,
     };
     hold_back(appliance(&shown, PLUGIN), device, NOT_SUPPORTED.into())
+}
+
+/// The core measures the line itself, whatever the router says, so this is there also while the router doesn't answer.
+fn with_line(mut shown: Device, state: &State) -> Device {
+    shown.panel.line = state.core.as_ref().and_then(|core| core.internet.as_ref()).map(internet::block);
+    if shown.panel.line.is_some() {
+        // Today's service has a ping of its own. Two that differ would only puzzle.
+        shown.panel.lines.retain(|(name, _)| *name != "Response time");
+    }
+    // At the top too: the speed test can be below the edge of a low window.
+    if shown.panel.line.as_ref().is_some_and(|line| !line.metered_note.is_empty()) {
+        shown.panel.says.push_str(" · metered");
+    }
+    shown
 }
 
 /// Through the plugin when that reads it, or when nobody else does.
@@ -696,6 +714,27 @@ mod tests {
         assert_eq!((ours.row.value.as_str(), ours.panel.says.as_str()), ("Needs setup", "Type in its password."));
         state.core = None;
         assert!(router(&state).is_none());
+    }
+
+    #[test]
+    fn the_router_s_panel_has_the_line_of_the_pc() {
+        let router = |name: &str| {
+            let state = demo::in_state(name, "Gaming").unwrap();
+            in_the_room(&state).into_iter().find(|d| d.thing == Thing::Router).unwrap().panel
+        };
+        let mut state = demo::state("Gaming");
+        state.core.as_mut().unwrap().devices.retain(|d| d.network.is_none());
+        let todays = |state: &State| in_the_room(state).into_iter().find(|d| d.thing == Thing::Router).unwrap().panel;
+        let names = |panel: &Panel| panel.lines.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        assert!(todays(&state).line.is_some() && !names(&todays(&state)).contains(&"Response time"));
+        state.core.as_mut().unwrap().internet = None;
+        assert!(todays(&state).line.is_none() && names(&todays(&state)).contains(&"Response time"));
+
+        assert!(router("read-only").line.is_some_and(|line| !line.controls));
+        assert!(router("speed-running").line.is_some_and(|line| line.running));
+        let words = |name| router(name).line.unwrap().words;
+        assert_eq!((words("speed-stopped"), words("offline")), ("Stopped.".into(), "No connection.".into()));
+        assert!(router("metered").says.ends_with(" · metered") && !router("speed-done").says.contains("metered"));
     }
 
     #[test]
