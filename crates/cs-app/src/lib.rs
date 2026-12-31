@@ -20,6 +20,7 @@ pub mod lighting;
 mod nothing;
 pub mod plugins;
 pub mod room;
+pub mod rule_form;
 pub mod rules;
 pub mod scene;
 pub mod search;
