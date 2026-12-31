@@ -736,7 +736,8 @@ async fn an_effect_arrives_steadily_from_the_box() {
     let folder = root.join("com.controlspawn.openrgb");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::copy(program, folder.join("openrgb.exe")).unwrap();
-    let boxed = cs_win::Boxed::new(&manifest(), &folder, &root.join("log.txt")).unwrap();
+    let as_it_is = std::sync::Arc::new(|line: &str| line.to_owned());
+    let boxed = cs_win::Boxed::new(&manifest(), &folder, &root.join("log.txt"), as_it_is).unwrap();
     measure("plugin in its box", boxed).await;
 }
 

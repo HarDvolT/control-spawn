@@ -104,7 +104,10 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
             };
             let own = data.join("plugins").join(manifest.id.as_str());
             std::fs::create_dir_all(&own)?;
-            let boxed = Boxed::new(&manifest, &found.folder, &own.join("log.txt"))?;
+            // What it prints is cleaned like a line of our own log.
+            let hides = logs.clone();
+            let clean = Arc::new(move |line: &str| hides.clean(line));
+            let boxed = Boxed::new(&manifest, &found.folder, &own.join("log.txt"), clean)?;
             logs.say(format!("{} {} starts", manifest.name, manifest.version));
             core.add_plugin(&manifest, boxed, own.display().to_string());
         }

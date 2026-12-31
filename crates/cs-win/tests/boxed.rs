@@ -6,6 +6,7 @@
 
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -71,7 +72,8 @@ impl Setup {
     }
 
     fn boxed(&self) -> Boxed {
-        Boxed::new(&self.manifest, &self.root.join(self.manifest.id.as_str()), &self.root.join("plugin.log")).unwrap()
+        let (folder, log) = (self.root.join(self.manifest.id.as_str()), self.root.join("plugin.log"));
+        Boxed::new(&self.manifest, &folder, &log, Arc::new(|line: &str| line.to_owned())).unwrap()
     }
 
     fn printed(&self) -> String {

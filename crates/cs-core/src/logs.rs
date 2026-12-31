@@ -187,7 +187,18 @@ fn without_telling_words(line: &str) -> String {
         let word = piece.strip_suffix(between).unwrap_or(piece);
         let end = &piece[word.len()..];
         let bare = word.trim_end_matches(['.', '!', '?']);
-        if tells(bare) {
+        if is_code_place(bare) {
+            // Each name of the path by itself. The whole often looks like a key, and then a panic doesn't say where.
+            for part in word.split_inclusive(['/', '\\']) {
+                let name = part.strip_suffix(['/', '\\']).unwrap_or(part);
+                if tells(name) {
+                    out += HIDDEN;
+                    out += &part[name.len()..];
+                } else {
+                    out += part;
+                }
+            }
+        } else if tells(bare) {
             out += HIDDEN;
             out += &word[bare.len()..];
         } else {
@@ -196,6 +207,13 @@ fn without_telling_words(line: &str) -> String {
         out += end;
     }
     out
+}
+
+/// `src\lib.rs:7:9`, as a panic says it. Not a web address that ends like that.
+fn is_code_place(word: &str) -> bool {
+    let mut parts = word.trim_end_matches(':').rsplitn(3, ':');
+    let number = |part: Option<&str>| part.is_some_and(|part| part.parse::<u32>().is_ok());
+    number(parts.next()) && number(parts.next()) && parts.next().is_some_and(|file| file.ends_with(".rs") && !file.contains("//"))
 }
 
 fn tells(word: &str) -> bool {
@@ -602,5 +620,22 @@ mod tests {
             assert_eq!(logs.clean(harmless), harmless);
         }
         assert_eq!(logs.clean("It isn't at C:\\Users\\Somebody Made Up\\a.exe\r\n"), "It isn't at C:\\Users\\...\\a.exe  ");
+    }
+
+    #[test]
+    fn a_panic_still_says_where() {
+        let logs = Logs::default();
+        let own = "thread 'main' panicked at src/made_up/version2/main.rs:12:5:";
+        assert_eq!(logs.clean(own), own);
+        // A crate from the registry: only the folder that looks like a key goes, and the user's name.
+        let theirs =
+            r"panicked at C:\Users\somebody\.cargo\registry\src\index.crates.io-0123456789abcdef\demo-1.2.3\src\lib.rs:7:9:";
+        let kept = r"panicked at C:\Users\...\.cargo\registry\src\[hidden]\demo-1.2.3\src\lib.rs:7:9:";
+        assert_eq!(logs.clean(theirs), kept);
+        // Looking like code hides nothing else.
+        assert_eq!(logs.clean("at http://router.example/a.rs:1:2"), "at [hidden]");
+        assert_eq!(logs.clean("at 192.0.2.17/a.rs:1:2"), "at [hidden]/a.rs:1:2");
+        logs.hide(&plugin("a"), "made_up_word");
+        assert_eq!(logs.clean("at src/made_up_word.rs:1:2"), "at src/[hidden].rs:1:2");
     }
 }
