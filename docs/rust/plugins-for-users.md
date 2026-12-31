@@ -22,11 +22,12 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 - Keys and passwords stay on this PC, locked with your Windows account. Another program that runs as you could still open them. Addresses aren't secret and are kept as plain text.
 - **Find devices** on the Plugins page looks again at once. **Set up** is there only when a plugin needs something from you.
 - An address has to be the numbers of your home network, such as `192.168.0.20`. Your router's list of devices shows it. A router can give a device a new number after a while. Then type that one in, or give the device a fixed address in the router.
-- If nothing is ever found, a VPN, a second network or a network that Windows calls "Public" can be the cause.
+- If nothing is ever found, a VPN, a second network or a network that Windows calls "Public" can be the cause. Set only your own home network to "Private" in Windows, never one in a café or hotel.
+- "It failed too often, so it was turned off." means that a plugin kept crashing. Turn it on again on the Plugins page. If it happens again, tell us.
 
 ## Govee
 
-**What it does.** On or off, brightness, colour and white tone of Govee lights. Only lights that offer **LAN** in the Govee Home app work. Switch LAN on there first.
+**What it does.** On or off, brightness, colour and white tone of Govee lights. Only lights that offer **LAN** in the Govee Home app work. Switch LAN on there first. From then on, every device on your home network can control the light.
 
 **On purpose:** Govee's ceiling fans with a light are only shown, never changed, because "turn off" might also move the fan. A light whose model can't be read is treated the same.
 
@@ -35,6 +36,7 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 | "No answer. Is it switched on, and is LAN on for it in the Govee Home app?" | Check both |
 | "Can't listen on UDP port 4002, where Govee lights answer. Is another program for them running?" | Close other programs for Govee lights. It tries again by itself |
 | "Another light answers at its address now." | Press Find devices |
+| "Only read, never changed: it is a ceiling fan, or it can't be told apart from one." | Nothing. That is on purpose |
 
 ## Logitech
 
@@ -54,13 +56,14 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 
 **On purpose:** nothing here can start, stop or heat the fryer.
 
-**What you type in.** Every device has a key of its own: 32 characters, 0 to 9 and a to f. Paste one and press Save. The plugin finds out which device it opens. Then do the next one. The plugin can't fetch the keys for you.
+**What you type in.** Every device has a key of its own: 32 characters, 0 to 9 and a to f. Paste one and press Save. The plugin finds out which device it opens. Then do the next one. The plugin can't fetch the keys for you. **A key works like a password.** Don't post it or send it to anyone.
 
 | On the screen | What to do |
 |---|---|
 | "That isn't a key. A key has 32 characters, 0 to 9 and a to f." | Copy it again, without spaces |
 | "No device took that key. Is the device switched on, and is the key from the same Mi Home account?" | Check both, then paste it again |
 | "It doesn't take its key any more. That happens when it was added to Mi Home again. Paste the new key on the Plugins page." | Get the new key and paste it |
+| "The key is right, but Control Spawn can't use this device yet" and its name | Nothing. This kind of device isn't built yet |
 | "No answer. Is it switched on at the wall?" | Switch it on |
 
 ## Nanoleaf
@@ -83,11 +86,13 @@ If you choose the colour it had before an effect, nothing happens. Choose anothe
 
 **What it does.** Finds the lights of the board, memory, graphics card and more through **OpenRGB**, a separate program that has to run on this PC. The colours come from the Lighting page.
 
+**In OpenRGB itself**, open the "SDK Server" tab, use the host `127.0.0.1` and press "Start Server". Some other guides say `0.0.0.0`. Don't use that: it opens your lights to the whole network.
+
 **On purpose:** nothing is ever saved in a device, because that can wear out its memory. A device that can only show colours by saving them is left alone. Colours are sent only when you switch that on, and never while today's app runs.
 
 | On the screen | What to do |
 |---|---|
-| "OpenRGB isn't running on this PC." | Start OpenRGB |
+| "OpenRGB isn't running on this PC." | Start OpenRGB. Then open its "SDK Server" tab and press "Start Server" |
 | "OpenRGB doesn't find it any more." | Look for the device in OpenRGB's own window |
 | "This version can't show lights of this size." | Nothing yet |
 
@@ -97,7 +102,7 @@ It was also tried with the real OpenRGB program, but only on Linux and with pret
 
 **What it does.** Shows if a Shelly plug, relay or dimmer (Gen2 or newer) is on, its power and its temperature. You can turn it off.
 
-**On purpose:** it can never turn anything on, because a plug may have a heater on it. **The Shelly itself still can**, through its own timers, schedules, button or app. Check those yourself.
+**On purpose:** it can never turn anything on, because a plug may have a heater on it. **The Shelly itself still can:** when power comes back after a cut, and through its own timers, schedules, scripts, button or app. Check those settings yourself, above all with a heater on it.
 
 **What you type in.** The address of the Shelly.
 
@@ -106,9 +111,14 @@ It was also tried with the real OpenRGB program, but only on Linux and with pret
 | "No answer. Does it have power, and is the address right?" | Check both |
 | "It answers, but not like a Shelly. Is that the right address?" | It is another device's address |
 | "Another device answers at this address now. If that is right, press Save." | Press Save only if you swapped the Shelly |
-| "It has a password on. Logging in isn't built yet, so it can't be read or turned off." | It can't be used with a password yet |
+| "It has a password on. Logging in isn't built yet, so it can't be read or turned off." | It can't be used here yet. Don't take the password off for this, and never on a plug with a heater |
 | "This Shelly is too old. Gen2 or newer is needed." | It can't be used |
 | "It took the command, but says it is still on." | **Go there and turn it off by hand** |
+| "It took the command, but didn't say whether it is off." | **Go there and check by hand** |
+| "It didn't take the command" and a reason | **Go there and check by hand** |
+| "It didn't answer." | **Go there and check by hand** |
+| "Another device answers at its address now, so nothing was sent to it." | **Go there and check by hand** |
+| "It isn't connected right now, so nothing was sent." | **Go there and check by hand** |
 
 ## WLED
 
@@ -126,7 +136,7 @@ While an effect runs, the app still shows the last plain colour. Choosing that s
 
 ## Yeelight
 
-**What it does.** On or off, brightness, colour and white tone of Yeelight lamps. Switch **LAN Control** on in the Yeelight app first.
+**What it does.** On or off, brightness, colour and white tone of Yeelight lamps. Switch **LAN Control** on in the Yeelight app first. From then on, every device on your home network can control the lamp.
 
 | On the screen | What to do |
 |---|---|
@@ -143,6 +153,7 @@ The first time, the plugin trusts the router it meets and remembers it. If anoth
 
 | On the screen | What to do |
 |---|---|
+| "That address can't be right. It looks like 192.168.0.1." | Type only the address, such as `192.168.0.1` |
 | "The router refused the password. Check it before you try again: too many wrong ones can lock it." | Check it on the router's own page first, and close that page again |
 | "The router doesn't answer. Check its address, and that this PC is on its network." | Check both |
 | "It answers, but not like a ZLT X17M. Is that the right address?" | It is another device's address |
