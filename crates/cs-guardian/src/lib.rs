@@ -5,6 +5,9 @@
 //! the fan chip, the two shared files, FanGuard and the clock its lines are stamped with. It has no driver call, thread,
 //! clock or file access of its own.
 //!
+//! [`listen`] talks to the core on a thread of its own. [`FanSide`] is how what it asks reaches the guardian, once a
+//! step, without the fan thread ever waiting.
+//!
 //! - **The pump can't be slowed.** [`Chip`] takes no speed for header 7. It gets [`Chip::pump_full`], or a [`Handback`],
 //!   which only this crate can make.
 //! - **No write on an unverified board.** Every write takes a `VerifiedBoard`, itself or inside a [`Handback`].
@@ -19,7 +22,9 @@
 mod guardian;
 mod handback;
 mod input;
+mod pipe;
 mod ports;
+mod remote;
 mod settings;
 
 #[cfg(test)]
@@ -28,5 +33,7 @@ mod tests;
 pub use guardian::{Fault, Guardian, Reason, Report, State};
 pub use handback::Handback;
 pub use input::{GpuKind, GpuTemp, Input};
+pub use pipe::{CoreService, Pipe, listen};
 pub use ports::{Chip, ChipError, Clock, GuardLink, GuardNews, Looked, Ports, SaveFailed, Store, Stored};
+pub use remote::{FanSide, Groups, HeaderPicture, Picture, PipeSide, Shows, link};
 pub use settings::{FanSetting, Settings, StopSpeed};

@@ -3,7 +3,7 @@ import { Look } from "tokens.slint";
 import { Label, Glass, Button } from "parts.slint";
 
 export struct BannerRow { title: string, words: string, details: string, action: string, bad: bool }
-export struct CardRow { title: string, words: string, more: string, details: string, start: bool }
+export struct CardRow { title: string, words: string, more: string, details: string, start: bool, lights: bool }
 // A button that is empty means there is nothing to say.
 export struct EmptyRow { title: string, words: string, button: string, page: int }
 
@@ -45,6 +45,39 @@ export component EmptyCard inherits Glass {
         HorizontalLayout {
             alignment: start;
             Button { text: root.empty.button; main: true; clicked => { root.act(); } }
+        }
+    }
+}
+
+// What the core has to say once, over everything else until it is closed.
+export component Notes inherits Rectangle {
+    in property <[string]> notes;
+    callback close();
+    background: #0C0E16B3;
+    TouchArea { }
+    Glass {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(560px, root.width - 64px);
+        height: min(body.preferred-height, root.height - 64px);
+        border-radius: 20px;
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Label { text: "Some of your settings couldn't be read"; font-size: 20px; font-weight: 500; wrap: word-wrap; overflow: clip; }
+            for note in root.notes: Label {
+                text: note;
+                color: Look.soft;
+                wrap: word-wrap;
+                overflow: clip;
+                accessible-role: text;
+                accessible-label: note;
+                accessible-live-region: AccessibleLiveness.polite;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button { text: "OK"; main: true; clicked => { root.close(); } escaped => { root.close(); } init => { self.take-focus(); } }
+            }
         }
     }
 }

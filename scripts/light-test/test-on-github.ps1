@@ -11,6 +11,10 @@ $openRgb = Join-Path $root 'openrgb\OpenRGB.exe'
 $data = Join-Path $env:ProgramData 'Control Spawn'
 $heard = Join-Path $root 'openrgb\arguments.txt'
 $slow = Join-Path $root 'openrgb\slow.txt'
+$none = Join-Path $root 'openrgb\none.txt'
+$ids = Join-Path $root 'openrgb\ids.txt'
+$report = Join-Path $Preview 'light-test-report\report.txt'
+$userData = Join-Path $env:LOCALAPPDATA 'Control Spawn'
 $profiles = @("$env:SystemRoot\System32\config\systemprofile\AppData\Roaming\OpenRGB", "$env:APPDATA\OpenRGB")
 foreach ($folder in 'service', 'openrgb', 'app') { New-Item -ItemType Directory (Join-Path $root $folder) | Out-Null }
 
@@ -25,17 +29,113 @@ class Today : System.ServiceProcess.ServiceBase {
     protected override void OnStop() { System.Threading.Thread.Sleep(2000); }
 }
 '@
+# The pretend OpenRGB has no lights for 5 seconds and then three parts, and with none.txt never any. It writes a log as
+# the real one does, and puts words where the core would.
 Add-Type -OutputType ConsoleApplication -OutputAssembly $openRgb -TypeDefinition @'
+using System;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
+
 class Lights {
+    static string here = AppDomain.CurrentDomain.BaseDirectory;
+    static System.Diagnostics.Stopwatch since;
+
     static void Main(string[] arguments) {
-        string here = System.AppDomain.CurrentDomain.BaseDirectory;
         if (arguments.Length == 4) {
-            System.IO.File.WriteAllText(here + "arguments.txt", string.Join("|", arguments) + "|" + System.IO.File.ReadAllText(arguments[3] + @"\OpenRGB.json"));
-            if (System.IO.File.Exists(here + "slow.txt")) System.Threading.Thread.Sleep(60000);
+            File.WriteAllText(here + "arguments.txt", string.Join("|", arguments) + "|" + File.ReadAllText(arguments[3] + @"\OpenRGB.json"));
+            Directory.CreateDirectory(arguments[3] + @"\logs");
+            File.WriteAllLines(arguments[3] + @"\logs\OpenRGB_made_up.log", new string[] {
+                "PawnIO module initialization aborted (code=-2147023728)",
+                "[HIDDetector] VID_0000 serial SERIAL-MADE-UP-1234",
+                @"Opened \\?\hid#made-up" });
+            string core = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + @"\Control Spawn\core";
+            Directory.CreateDirectory(core);
+            File.AppendAllText(core + @"\last-words.txt", "PRETEND CORE WORDS\r\n");
+            if (File.Exists(here + "slow.txt")) System.Threading.Thread.Sleep(60000);
         }
-        try { new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 6742).Start(); }
-        catch (System.Net.Sockets.SocketException) { return; }
-        System.Threading.Thread.Sleep(-1);
+        TcpListener door = new TcpListener(System.Net.IPAddress.Loopback, 6742);
+        try { door.Start(); } catch (SocketException) { return; }
+        since = System.Diagnostics.Stopwatch.StartNew();
+        while (true) {
+            TcpClient client = door.AcceptTcpClient();
+            System.Threading.Thread thread = new System.Threading.Thread(delegate() { Talk(client); });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+    }
+
+    static void Talk(TcpClient client) {
+        try {
+            BinaryReader reader = new BinaryReader(client.GetStream());
+            string heard = "";
+            bool script = false;
+            while (true) {
+                byte[] head = reader.ReadBytes(16);
+                if (head.Length < 16) return;
+                uint device = BitConverter.ToUInt32(head, 4), id = BitConverter.ToUInt32(head, 8);
+                byte[] data = reader.ReadBytes(BitConverter.ToInt32(head, 12));
+                heard += id + " ";
+                if (id == 50) script = Encoding.ASCII.GetString(data).StartsWith("Control Spawn light test");
+                if (script) File.WriteAllText(here + "ids.txt", heard);
+                byte[] answer;
+                if (id == 40) answer = BitConverter.GetBytes(3u);
+                else if (id == 0) answer = BitConverter.GetBytes(since.Elapsed.TotalSeconds < 5 || File.Exists(here + "none.txt") ? 0u : 3u);
+                else if (id == 1) answer = Part(device);
+                else continue;
+                MemoryStream message = new MemoryStream();
+                BinaryWriter writer = new BinaryWriter(message);
+                writer.Write(Encoding.ASCII.GetBytes("ORGB"));
+                writer.Write(device);
+                writer.Write(id);
+                writer.Write(answer.Length);
+                writer.Write(answer);
+                client.GetStream().Write(message.ToArray(), 0, (int)message.Length);
+            }
+        } catch (Exception) { } // a thread that throws would end the whole pretend
+    }
+
+    static void Text(BinaryWriter writer, string text) {
+        writer.Write((ushort)(text.Length + 1));
+        writer.Write(Encoding.ASCII.GetBytes(text));
+        writer.Write((byte)0);
+    }
+
+    static void Zone(BinaryWriter writer, string name, uint most, uint lights) {
+        Text(writer, name);
+        writer.Write(1);
+        writer.Write(0u);
+        writer.Write(most);
+        writer.Write(lights);
+        writer.Write((ushort)0);
+    }
+
+    // Protocol 3. The kind is the number of the part: board, memory, graphics card.
+    static byte[] Part(uint device) {
+        MemoryStream body = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(body);
+        writer.Write(device);
+        Text(writer, new string[] { "Pretend board", "Pretend memory", "Pretend card" }[device]);
+        // Maker, description, version, serial number and place.
+        foreach (string text in new string[] { "Nobody", "", "", "SERIAL-MADE-UP-1234", @"HID: \\?\hid#made-up" }) Text(writer, text);
+        // One mode, and it is on.
+        writer.Write((ushort)1);
+        writer.Write(0);
+        Text(writer, "Direct");
+        foreach (uint value in new uint[] { 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }) writer.Write(value);
+        writer.Write((ushort)0);
+        ushort lights = (ushort)(device == 0 ? 2 : 10);
+        writer.Write((ushort)(device == 0 ? 2 : 1));
+        if (device == 0) { Zone(writer, "Sign", 2, 2); Zone(writer, "Connector 1", 120, 0); }
+        else Zone(writer, "All", 10, 10);
+        writer.Write(lights);
+        for (uint light = 0; light < lights; light++) { Text(writer, "LED"); writer.Write(light); }
+        writer.Write(lights);
+        for (uint light = 0; light < lights; light++) writer.Write(0u);
+        MemoryStream whole = new MemoryStream();
+        new BinaryWriter(whole).Write((uint)body.Length + 4);
+        body.WriteTo(whole);
+        return whole.ToArray();
     }
 }
 '@
@@ -74,7 +174,7 @@ function Wait-Said($Test, [string]$Pattern) {
         $script:pending = $null
         if ($null -eq $said) { throw "It ended without: $Pattern" }
         Write-Host "    | $said"
-        if ($said -match 'not for the screen') { throw 'It shows a secret.' }
+        if ($said -match 'not for the screen|SERIAL-MADE-UP|hid#') { throw 'It shows a secret, a serial number or a place.' }
         if ($said -match $Pattern) { return }
     }
 }
@@ -118,8 +218,14 @@ try {
     Assert ((Get-Status) -eq 'Stopped') 'the service is stopped at the question'
     Assert ([bool](Get-Process -Id $old -ErrorAction SilentlyContinue)) 'and its OpenRGB still runs'
     Send-Line $test 'y'
+    Wait-Said $test 'OpenRGB found 3 parts'
+    Wait-Said $test 'Motherboard, Pretend board: Sign = 2, Connector 1 = 0'
+    Wait-Said $test 'RAM, Pretend memory: All = 10'
+    Wait-Said $test 'GPU, Pretend card: All = 10'
     Wait-Said $test 'Ready\. Go to Lighting'
     Wait-Said $test 'order of the connectors: 48, 36\.'
+    $sent = @((Get-Content $ids -Raw).Trim() -split ' ')
+    Assert (!($sent | Where-Object { $_ -notin '40', '50', '0', '1' })) "the script only asked: $sent"
     Assert (!(Get-Process -Id $old -ErrorAction SilentlyContinue)) 'today''s OpenRGB is gone'
     $arguments = Get-Content $heard -Raw
     Write-Host "    $arguments"
@@ -131,6 +237,32 @@ try {
     Send-Line $test ''
     Complete-Test $test
     Assert (@(Get-Helper).Count -eq 0) 'the helper is gone too'
+    $text = Get-Content $report -Raw
+    Assert ($text.IndexOf('Motherboard, Pretend board') -ge 0) 'the report has what OpenRGB said when asked'
+    Assert ($text.IndexOf('Motherboard, Pretend board') -lt $text.IndexOf('OpenRGB''s own log')) 'and that comes first'
+    Assert ($text -match 'PRETEND CORE WORDS') 'and what the core noted'
+    Assert ($text -match 'aborted \(code=-2147023728\)') 'and OpenRGB''s log'
+    Assert ($text -notmatch 'SERIAL-MADE-UP|hid#') 'without serial numbers and places'
+
+    Write-Host 'An OpenRGB that never has lights'
+    Set-Content $none ''
+    $test = Start-UntilQuestion
+    Send-Line $test 'y'
+    Wait-Said $test 'OpenRGB found no lights'
+    Complete-Test $test
+    Assert ((Get-Content $report -Raw) -match 'OpenRGB found no lights') 'and the report says it'
+
+    Write-Host 'Enter while OpenRGB is asked'
+    $test = Start-UntilQuestion
+    Send-Line $test 'y'
+    Wait-Said $test 'Asking OpenRGB'
+    Start-Sleep 3
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    Send-Line $test ''
+    Wait-Said $test 'You pressed Enter'
+    Assert ($wait.Elapsed.TotalSeconds -lt 20) "it took $([int]$wait.Elapsed.TotalSeconds) seconds"
+    Complete-Test $test
+    Remove-Item $none
 
     Write-Host 'A fan that does not turn'
     $test = Start-UntilQuestion
@@ -168,9 +300,12 @@ try {
     Complete-Test $test
     Assert ($wait.Elapsed.TotalSeconds -lt 30) "it took $([int]$wait.Elapsed.TotalSeconds) seconds"
 
-    Write-Host 'A helper that is gone'
+    Write-Host 'A helper that is gone, and connectors that nobody counted'
+    Set-Content (Join-Path $data 'settings.json') '{ "zoneSizes": { "board": { "2": 120, "1": 120 } } }'
     $test = Start-UntilQuestion
     Send-Line $test 'y'
+    Wait-Said $test 'order of the connectors: not counted, not counted\.'
+    Wait-Said $test 'type 48 and 36'
     Wait-Said $test 'when you are done'
     Assert (@(Get-Helper).Count -eq 1) 'there is one helper'
     Stop-Process -Id (@(Get-Helper)[0].ProcessId) -Force
@@ -178,12 +313,14 @@ try {
     Complete-Test $test
 
     Write-Host 'A window that is closed in the middle'
+    Remove-Item (Split-Path $report) -Recurse -Force
     $test = Start-UntilQuestion
     Send-Line $test 'y'
     Wait-Said $test 'when you are done'
     $test.Kill()
     Wait-Until 60 { (Get-Status) -eq 'Running' -and !(Get-Helper) } 'the helper starts the service'
     Assert-Back
+    Assert ((Get-Content $report -Raw) -match 'Pretend board') 'and writes the report'
 
     Write-Host 'A window that stands still'
     $test = Start-UntilQuestion '-Limit 60'
@@ -199,4 +336,5 @@ finally {
     Get-Process OpenRGB -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep 2
     Remove-Item (@($root, $data) + $profiles) -Recurse -Force
+    Remove-Item $userData -Recurse -Force -ErrorAction SilentlyContinue
 }

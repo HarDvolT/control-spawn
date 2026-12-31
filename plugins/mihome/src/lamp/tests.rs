@@ -130,18 +130,19 @@ fn a_late_answer_to_an_old_question_does_not_lose_the_change() {
 }
 
 #[test]
-fn an_unplugged_lamp_goes_offline_and_gets_the_last_wish_when_it_is_back() {
+fn an_unplugged_lamp_goes_offline_and_gets_nothing_from_before_when_it_is_back() {
     let mut room = ready(&[]);
     room.theirs.plugged_in = false;
     room.ours.set(bright(40));
     room.run_until(MS(120_000));
-    room.ours.set(bright(30));
     assert_eq!(room.statuses(), [Status::Online, OFFLINE]);
     room.theirs.plugged_in = true;
     room.theirs.asked.clear();
     room.run_for(MS(36_000));
-    assert_eq!((room.statuses().last(), room.theirs.bright), (Some(&Status::Online), 30));
-    assert_eq!(room.theirs.methods()[..2], ["get_prop", "set_bright"], "it reads before it writes");
+    assert_eq!((room.statuses().last(), room.theirs.bright), (Some(&Status::Online), 100));
+    assert!(!room.theirs.methods().contains(&"set_bright"));
+    let shown = room.events.iter().filter(|(_, e)| matches!(e, Event::Shows(_))).count();
+    assert_eq!(shown, 2, "it shows the same as before, and says so again");
 }
 
 #[test]
@@ -230,12 +231,19 @@ proptest! {
         wishes in prop::collection::vec((0u64..4000, 1u8..=100), 1..40),
     ) {
         let mut room = room(&moods);
+        let mut at_the_last = 0;
         for (wait, percent) in &wishes {
+            at_the_last = room.events.len();
             room.ours.set(bright(*percent));
             room.run_for(MS(*wait));
         }
         room.run_for(MS(900_000));
-        prop_assert_eq!(room.theirs.bright, u64::from(wishes[wishes.len() - 1].1));
+        // A lamp that was gone then, or went after, drops the wish. Sending it again is the core's choice.
+        let (before, after) = room.events.split_at(at_the_last);
+        let state = before.iter().rev().find_map(|(_, e)| if let Event::Status(s) = e { Some(*s) } else { None });
+        let gone = state.is_some_and(|s| s != Status::Online)
+            || after.iter().any(|(_, e)| matches!(e, Event::Status(s) if *s != Status::Online));
+        prop_assert!(gone || room.theirs.bright == u64::from(wishes[wishes.len() - 1].1));
         prop_assert!(room.most_in_a_minute() <= 60);
         prop_assert!(room.theirs.asked.windows(2).all(|pair| pair[1].0 - pair[0].0 >= MS(1000)));
     }

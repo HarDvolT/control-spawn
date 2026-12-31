@@ -213,7 +213,37 @@ fn a_silent_bulb_goes_offline_and_is_looked_for_after_2_5_10_and_30_seconds() {
     assert_eq!(room.events.last(), Some(&(MS(12_000), Event::Offline)));
     room.reachable = true;
     room.run_until(MS(331_000));
-    assert_eq!(room.events.last().map(|(_, e)| e), Some(&Event::Online));
+    let events = &room.events;
+    assert!(matches!(events[..], [.., (_, Event::Online), (_, Event::Shows(_))]), "{events:?}");
+}
+
+#[test]
+fn a_bulb_that_was_gone_says_what_it_shows_again_and_gets_nothing_from_before() {
+    let mut room = Room::new(&[]);
+    room.run_until(MS(1_000));
+    room.reachable = false;
+    room.set(bright(40));
+    room.run_until(MS(60_000));
+    room.reachable = true;
+    room.run_until(MS(120_000));
+    assert_eq!((room.count(&Event::Online), room.count(&Event::Offline)), (2, 1));
+    let shown: Vec<_> = room.events.iter().filter_map(|(_, e)| if let Event::Shows(s) = e { Some(s) } else { None }).collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(shown[0], shown[1]);
+    assert_eq!(room.bright, 100, "the change from before it was gone");
+}
+
+#[test]
+fn a_change_that_arrives_after_the_bulb_was_lost_is_forgotten() {
+    let mut room = Room::new(&[]);
+    room.run_until(MS(1_000));
+    room.reachable = false;
+    room.run_until(MS(60_000));
+    assert_eq!(room.count(&Event::Offline), 1);
+    room.set(bright(40));
+    room.reachable = true;
+    room.run_until(MS(120_000));
+    assert_eq!((room.count(&Event::Online), room.bright), (2, 100));
 }
 
 #[test]
@@ -264,6 +294,18 @@ fn a_change_from_the_phone_shows_at_once() {
 }
 
 #[test]
+fn what_the_bulb_says_unasked_waits_until_it_counts_as_there() {
+    let mut lamp = Lamp::default();
+    lamp.next(MS(0));
+    lamp.connected(MS(0));
+    lamp.next(MS(0));
+    let unasked = b"{\"method\":\"props\",\"params\":{\"power\":\"on\"}}\r\n";
+    assert_eq!(lamp.received(unasked, MS(10)), vec![]);
+    let events = lamp.received(b"{\"id\":1,\"result\":[\"on\",\"1\",\"1\",\"4000\",\"1\"]}\r\n", MS(20));
+    assert!(matches!(events[..], [Event::Online, Event::Shows(_)]), "{events:?}");
+}
+
+#[test]
 fn a_line_without_an_end_closes_the_connection() {
     let mut lamp = Lamp::default();
     lamp.next(MS(0));
@@ -284,12 +326,18 @@ proptest! {
         wishes in prop::collection::vec((0u64..4000, 1u8..=100), 1..60),
     ) {
         let mut room = Room::new(&moods);
+        let mut at_the_last = 0;
         for (wait, percent) in &wishes {
+            at_the_last = room.events.len();
             room.set(bright(*percent));
             room.run_until(room.now + MS(*wait));
         }
         room.run_until(room.now + MS(1_500_000));
-        prop_assert_eq!(room.bright, u64::from(wishes[wishes.len() - 1].1));
+        // A bulb that was gone then, or went after, drops the wish. Sending it again is the core's choice.
+        let (before, after) = room.events.split_at(at_the_last);
+        let state = before.iter().rev().find(|(_, e)| matches!(e, Event::Online | Event::Offline));
+        let gone = state.is_some_and(|(_, e)| *e == Event::Offline) || after.iter().any(|(_, e)| *e == Event::Offline);
+        prop_assert!(gone || room.bright == u64::from(wishes[wishes.len() - 1].1));
         for (i, (start, _)) in room.asked.iter().enumerate() {
             let in_a_minute = room.asked[i..].iter().filter(|(t, _)| *t < *start + MS(60_000)).count();
             prop_assert!(in_a_minute <= 60);

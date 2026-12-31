@@ -92,6 +92,8 @@ We ship OpenRGB 1.1 today (`build/dependencies.json`), and our client speaks up 
 
 Decision for stage 4: use the background service that [OpenRGB 1.0 and later](https://codeberg.org/OpenRGB/OpenRGB/releases) can install itself. Its notes say it listens on localhost only since 1.0rc3 hotfix 1. Not tested by us (spike C4). If C4 fails, setup adds a scheduled task that starts the bundled copy as SYSTEM. The guardian never starts it. It is optional: it comes and goes with the OpenRGB plugin, which is the only thing that talks to it ([lighting.md](lighting.md#4-the-openrgb-plugin)). Until stage 4, the C# service starts OpenRGB as today.
 
+**The core's last words.** The core notes in `last-words.txt`, in its data folder, which program listens on OpenRGB's port (proven, hidden, or why not), when the OpenRGB plugin started, how many devices that told of, and each refusal. No names of devices, no addresses, no keys, and a user's name in a path is left out. It stays under 1 MB and never leaves the PC by itself. The light test copies it into its report.
+
 ### What lives in the app
 
 Screen and sound capture, notifications and the tray need the user's desktop, so they live in the app and never in a service. The app sends colours and sound levels to core, never pixels or audio. That stream has its own limit of 30 messages a second, outside the command limit. Music and Screen effects stop when the app isn't running. Capture moves in stage 4, together with lighting.
@@ -138,6 +140,14 @@ pub trait Module: Send {
 - A rule that will "go back when it ends" sets aside what was there, changes by hand included, and brings it back at the end. A change made while the rule runs stays after it ends. Both match today (`src/ControlSpawn.Service/CommandProcessor.Automations.cs:45`, `:81`).
 - **Give back** drops the user's request, and the one below shows. It works for the fan mode too: core sends the guardian the mode of the scene below.
 - A change in Mi Home counts as by hand (`Outside`).
+- **What a lamp says when it comes back counts.** It comes back after it was offline, needed setting up or was unsupported (only online and slow count as there), also because its plugin started again or the PC slept. Core only has its own time, so a sleep counts as away.
+  - Nothing that was waiting is sent before the lamp has said what it shows. Until then the window shows what it last said. A click or a scene made after it is back is sent at once.
+  - A field that is as it was is left alone, and whoever had it keeps it.
+  - A field that is different was changed by somebody, so it counts as by hand. That includes a lamp that lost its power and forgot its colour: picking the scene again sets it.
+  - The one exception: a wish by a person, a scene or a rule that the lamp never confirmed, and that is at most 60 s old when the lamp speaks, is sent. An older one is dropped.
+  - A lamp that was away when its rule ended, or while core was stopped, gets back what it had before the rule once it has spoken, and only in the fields that still show what the rule had set. Another value came from somebody else, so it stays.
+  - The plugin host passes on the first state after an absence even if it is the same as before. A plugin that doesn't say it again leaves the core waiting: what was waiting stays unsent.
+  - Every plugin with a light forgets a change it still held when a lamp counts as gone, so that only the core decides. The plugin kit can't do this or the line above for a plugin: it sees neither what waits inside it nor how old its picture of a lamp is.
 - As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
 
 **Scenes** store requests, plus one fan mode that core sends to the guardian. Until Rust drives the fans, a scene has no fan mode. All six of today's scenes stay and show everywhere: page, tray, search and widgets.
@@ -387,7 +397,7 @@ The real one is in `plugins/yeelight`. Two things changed from the first sketch.
 
 - Upgrade: the new version is copied to `incoming`. Then the service stops, `current` becomes `previous`, and `incoming` becomes `current`. If the core doesn't answer a `hello` within 60 s, the service is pointed back at `previous`.
 - A setup that lost power half way: the next one keeps `previous` when `current` is gone, or still carries the mark `unchecked`, which goes when a version passed its check. A version is renamed before it is deleted, so neither folder is ever half there.
-- **While setup works, the service is disabled.** Windows starts a core that failed again after 5, 15 or 60 s, and that must not fall between the steps. A setup, "Go back" or uninstall that ends with an error puts it back on automatic. After a power cut, a killed setup or a closed "Go back" window it stays disabled until setup or "Go back" runs again. The window has to say "Run setup again" then, before other people get the installer.
+- **While setup works, the service is disabled.** Windows starts a core that failed again after 5, 15 or 60 s, and that must not fall between the steps. A setup, "Go back" or uninstall that ends with an error puts it back on automatic. After a power cut, a killed setup or a closed "Go back" window it stays disabled until setup or "Go back" runs again. While no core answers, the window reads every few seconds whether the service is disabled, which a normal user may, and then says to run setup again or "Go back", and to wait if setup is still working.
 - "Go back" points the service and the Start menu at `previous`. The next upgrade keeps whichever version ran.
 - **An unpacked preview that is open** has the pipe the service needs. Setup says "Close the other preview first", before it changes anything, or after the new core failed its check if it was opened meanwhile. The window starts no core where the service is installed, and says that it waits for it.
 - A data folder that was there before is locked and emptied where it stands. No link in it is followed, and it is never deleted and made again.

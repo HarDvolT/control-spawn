@@ -7,15 +7,61 @@ import { LightingPage, EffectRow, FoundRow, LookRow, ConnectorRow } from "lighti
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 import { CoolingPage, TempRow, FanRow } from "cooling.slint";
-import { RulesPage, RuleRow } from "rules.slint";
+import { RulesPage, RuleRow, RuleFormRow } from "rules.slint";
+import { ScenesPage, SceneRow, SceneFormRow } from "scenes.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
+<<<<<<< HEAD
 import { Banner, EmptyCard, Bone, BannerRow, CardRow, EmptyRow } from "health.slint";
 import { AlertsPage, AlertRow, KindRow } from "alerts.slint";
 
 export { AlertRow, KindRow, Stage,EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
+=======
+import { Banner, EmptyCard, Bone, Notes, BannerRow, CardRow, EmptyRow } from "health.slint";
+
+export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
+>>>>>>> origin/main
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
+
+// As many as fit. The rest are on the page with all of them.
+component SceneButtons inherits Rectangle {
+    in property <[string]> names;
+    in property <int> on: -1;
+    in property <bool> locked;
+    in property <bool> narrow;
+    in property <bool> can-edit;
+    in property <int> all; // how many there are, also those without a button
+    callback chosen(int);
+    callback edit();
+    private property <length> least: root.narrow ? 100px : 120px;
+    private property <length> room: root.width - (root.can-edit ? 84px : 0px);
+    private property <int> count: min(root.names.length, max(1, floor((root.room + 6px) / (root.least + 6px))));
+    private property <length> cell: (root.room - (root.count - 1) * 6px) / max(1, root.count);
+    for name[i] in root.names: Option {
+        visible: i < root.count;
+        x: i * (root.cell + 6px);
+        width: root.cell;
+        text: name;
+        on: root.on == i;
+        off: root.locked;
+        icon: name == "Gaming" ? @image-url("icons/game.svg") : name == "Work" ? @image-url("icons/work.svg") : name == "Movie" ? @image-url("icons/film.svg") : name == "Night" ? @image-url("icons/moon.svg") : @image-url("icons/light.svg");
+        chosen => { root.chosen(i); }
+    }
+    if root.names.length == 0: Label { x: 0px; height: 100%; text: "No scenes yet"; color: Look.muted; vertical-alignment: center; }
+    if root.can-edit && root.all <= root.count: IconButton {
+        x: root.width - self.width;
+        name: "Your scenes, new and change";
+        icon: @image-url("icons/edit.svg");
+        clicked => { root.edit(); }
+    }
+    if root.can-edit && root.all > root.count: Button {
+        x: root.width - self.width;
+        width: 76px;
+        text: "All " + root.all;
+        clicked => { root.edit(); }
+    }
+}
 
 export component MainWindow inherits Window {
     title: "Control Spawn preview";
@@ -78,6 +124,8 @@ export component MainWindow inherits Window {
     callback search-typed(string);
     callback search-step(int);
     callback search-run(int);
+    in property <[string]> notes; // what the core has to say once
+    callback close-notes();
     in property <string> undo; // the line that says what can be taken back, or empty
     callback take-back();
     callback undo-tick();
@@ -147,6 +195,37 @@ export component MainWindow inherits Window {
     in property <string> rules-words;
     in property <string> rules-count;
     in property <string> rules-empty;
+    in property <bool> rules-can-add;
+    in property <bool> rule-editing;
+    in property <RuleFormRow> rule-form;
+    in property <bool> can-edit-scenes;
+    in property <[SceneRow]> scene-rows;
+    in property <bool> scene-editing;
+    in property <SceneFormRow> scene-form;
+    in property <[string]> scene-lights;
+    in property <[string]> scene-lamps;
+    callback start-scene(int);
+    callback scene-first(int);
+    callback change-scene(int);
+    callback scene-named(string);
+    callback scene-picked(int, int);
+    callback save-scene();
+    callback cancel-scene();
+    callback delete-scene(bool);
+    callback ask-delete-scene();
+    in property <[string]> rule-scenes;
+    in property <[string]> rule-lamps;
+    callback flip-rule(int, bool);
+    callback change-rule(int);
+    callback rule-picked(int, int);
+    callback rule-typed(int, string);
+    callback rule-dimmed(float);
+    callback save-rule();
+    callback cancel-rule();
+    callback delete-rule(bool);
+    callback ask-delete-rule();
+    callback ask-delete-row(int);
+    callback delete-row(bool);
     // Page 6, "Your PC", has no tab: it is opened from Overview and from the PC on the Devices page.
     in property <[ReadingRow]> readings;
     in property <int> reading;
@@ -299,6 +378,23 @@ export component MainWindow inherits Window {
         count: root.rules-count;
         empty: root.rules-empty;
         rules: root.rules;
+        locked: root.read-only;
+        can-add: root.rules-can-add;
+        flipped(i, on) => { root.flip-rule(i, on); }
+        change(i) => { root.change-rule(i); root.rest-keys(); }
+        editing: root.rule-editing;
+        form: root.rule-form;
+        scenes: root.rule-scenes;
+        lamps: root.rule-lamps;
+        picked(kind, i) => { root.rule-picked(kind, i); }
+        typed(kind, text) => { root.rule-typed(kind, text); }
+        dimmed(to) => { root.rule-dimmed(to); }
+        save => { root.save-rule(); if (!root.rule-editing) { root.rest-keys(); } }
+        cancel => { root.cancel-rule(); root.rest-keys(); }
+        delete(yes) => { root.delete-rule(yes); root.rest-keys(); }
+        ask-delete => { root.ask-delete-rule(); root.rest-keys(); }
+        ask-delete-row(i) => { root.ask-delete-row(i); root.rest-keys(); }
+        delete-row(yes) => { root.delete-row(yes); root.rest-keys(); }
     }
 
     if root.page == 5 && root.known: PluginsPage {
@@ -321,6 +417,31 @@ export component MainWindow inherits Window {
         typed(i, text) => { root.form-fields[i].text = text; }
         save => { root.save-form(); }
         cancel => { root.form = -1; root.form-fields = []; }
+    }
+
+    if root.page == 7 && root.known: ScenesPage {
+        y: 0px;
+        width: 100%;
+        // Makes room for the line of the undo below it.
+        height: root.height - (root.undo != "" ? 56px : 0px);
+        low: root.low;
+        top: root.top;
+        can-edit: root.can-edit-scenes;
+        scenes: root.scene-rows;
+        editing: root.scene-editing;
+        form: root.scene-form;
+        lights: root.scene-lights;
+        lamps: root.scene-lamps;
+        open-page(i) => { root.go-to(i); }
+        begin(i) => { root.start-scene(i); }
+        put-first(i) => { root.scene-first(i); }
+        change(i) => { root.change-scene(i); if (i >= 0) { root.rest-keys(); } }
+        named(text) => { root.scene-named(text); }
+        picked(half, i) => { root.scene-picked(half, i); }
+        save => { root.save-scene(); if (!root.scene-editing) { root.rest-keys(); } }
+        cancel => { root.cancel-scene(); root.rest-keys(); }
+        delete(yes) => { root.delete-scene(yes); root.rest-keys(); }
+        ask-delete => { root.ask-delete-scene(); root.rest-keys(); }
     }
 
     if root.page == 6 && root.known: YourPcPage {
@@ -481,20 +602,16 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 padding: 16px;
                 spacing: root.narrow ? 14px : 24px;
-                HorizontalLayout {
+                SceneButtons {
                     horizontal-stretch: 1;
-                    spacing: 6px;
-                    for name[i] in root.scenes: Option {
-                        horizontal-stretch: 1;
-                        min-width: root.narrow ? 100px : 120px;
-                        preferred-width: 0px;
-                        text: name;
-                        on: root.current-scene == i;
-                        off: root.scenes-locked;
-                        icon: name == "Gaming" ? @image-url("icons/game.svg") : name == "Work" ? @image-url("icons/work.svg") : name == "Movie" ? @image-url("icons/film.svg") : name == "Night" ? @image-url("icons/moon.svg") : @image-url("icons/light.svg");
-                        chosen => { root.choose-scene(i); }
-                    }
-                    if root.scenes.length == 0: Label { text: "No scenes yet"; color: Look.muted; vertical-alignment: center; }
+                    names: root.scenes;
+                    on: root.current-scene;
+                    locked: root.scenes-locked;
+                    narrow: root.narrow;
+                    can-edit: root.can-edit-scenes;
+                    all: root.scene-rows.length;
+                    chosen(i) => { root.choose-scene(i); }
+                    edit => { root.go-to(7); }
                 }
                 VerticalLayout { alignment: center; Rectangle { width: 1px; height: 48px; background: Look.line; } }
                 HorizontalLayout {
@@ -529,6 +646,7 @@ export component MainWindow inherits Window {
         }
     }
 
+<<<<<<< HEAD
     if root.page == 7: AlertsPage {
         width: 100%;
         height: 100%;
@@ -543,6 +661,28 @@ export component MainWindow inherits Window {
         notice-words: root.notice-words;
         open-page(i) => { root.go-to(i); }
         mute(kind, off) => { root.mute(kind, off); }
+=======
+    // Without today's service the core still has its scenes. They make room for the card's details.
+    if root.page == 0 && !root.known && root.core && (root.scenes.length > 0 || root.can-edit-scenes) && !root.details: Glass {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 28px;
+        width: min(620px, root.width - 64px);
+        height: 96px;
+        HorizontalLayout {
+            padding: 16px;
+            SceneButtons {
+                horizontal-stretch: 1;
+                names: root.scenes;
+                on: root.current-scene;
+                locked: root.scenes-locked;
+                narrow: root.narrow;
+                can-edit: root.can-edit-scenes;
+                    all: root.scene-rows.length;
+                    chosen(i) => { root.choose-scene(i); }
+                    edit => { root.go-to(7); }
+            }
+        }
+>>>>>>> origin/main
     }
 
     // Loading: nothing for 300 ms, then grey shapes where the page will be. No numbers.
@@ -554,7 +694,7 @@ export component MainWindow inherits Window {
         if root.page == 0 || root.page == 1 || root.page == 3 || root.page == 6: Bone {
             x: root.width - self.width - 32px; y: 124px; width: root.narrow ? 260px : 320px; height: root.height - 124px - 152px;
         }
-        if root.page == 2 || root.page == 4 || root.page == 5: Bone {
+        if root.page == 2 || root.page == 4 || root.page == 5 || root.page == 7: Bone {
             x: (root.width - self.width) / 2; y: 124px; width: min(900px, root.width - 64px); height: root.height - 152px;
         }
         if root.page == 0 || root.page == 1 || root.page == 3 || root.page == 6: Bone {
@@ -722,12 +862,18 @@ export component MainWindow inherits Window {
             // Slint's licence asks for this.
             if root.page < 0: HorizontalLayout { alignment: start; AboutSlint { width: 150px; height: 90px; } }
             if root.page >= 0 && root.details: Label { text: root.card.details; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            // On a line of its own: a fourth button doesn't fit beside the others.
+            if root.page == 0 && root.card.lights: HorizontalLayout {
+                alignment: start;
+                padding-top: 12px;
+                Button { text: "Go to Lighting"; main: true; clicked => { root.go-to(3); } }
+            }
             if root.page >= 0: HorizontalLayout {
                 alignment: start;
                 padding-top: 12px;
                 spacing: 10px;
                 // What helps comes first and is the white one.
-                if root.card.start: Button { text: "Start service"; main: true; clicked => { root.start-service(); } }
+                if root.card.start: Button { text: "Start service"; main: !root.card.lights; clicked => { root.start-service(); } }
                 if root.page == 0: Button { text: "Try again"; main: !root.card.start; clicked => { root.look-again(); } }
                 if root.page > 0: Button { text: "Back to Overview"; main: !root.card.start; clicked => { root.page = 0; } }
                 Button { text: root.details ? "Hide" : "Details"; clicked => { root.details = !root.details; } escaped => { root.details = false; } }
@@ -741,8 +887,14 @@ export component MainWindow inherits Window {
 
     // Ten seconds, by the clock in undo.rs. Beside a panel at the right, never over it.
     if root.undo != "": Glass {
+<<<<<<< HEAD
         x: root.page == 7 ? max(32px, root.width - root.alerts-width - 48px - self.width) : root.page == 0 ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
         y: root.height - 124px - 16px - self.height;
+=======
+        x: root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
+        // Above the card that says what is wrong, where the scenes are below it.
+        y: root.page == 0 && !root.known ? 80px : root.page == 7 ? root.height - self.height - 16px : root.height - 124px - 16px - self.height;
+>>>>>>> origin/main
         width: 440px;
         height: taking.preferred-height;
         border-radius: 18px;
@@ -788,6 +940,13 @@ export component MainWindow inherits Window {
         step(by) => { root.search-step(by); }
         run(i) => { root.search-run(i); }
         close => { root.close-search(); }
+    }
+
+    if root.notes.length > 0: Notes {
+        width: 100%;
+        height: 100%;
+        notes: root.notes;
+        close => { root.close-notes(); keys.focus(); }
     }
     }
 }

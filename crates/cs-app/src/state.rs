@@ -4,8 +4,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cs_ipc::core::Snapshot;
+use cs_model::DeviceId;
 use cs_rules::{Rule, Why};
 use serde::Deserialize;
 
@@ -38,9 +40,12 @@ pub struct State {
     /// What the new core says. It comes over a pipe of its own, and not at all when no core runs.
     #[serde(skip)]
     pub core: Option<Snapshot>,
-    /// The user's own rules. Neither the service nor the core has any yet, so only the pretend PC fills this.
+    /// The pretend PC's own rules. The real ones come with [`State::core`]: see [`crate::rules::list`].
     #[serde(skip)]
     pub rules: Option<RuleList>,
+    /// To word when a rule ran.
+    #[serde(skip)]
+    pub clock: Option<Clock>,
     /// Whether the service is heard now. A message that came is fresh.
     #[serde(skip)]
     pub service: Service,
@@ -51,11 +56,54 @@ pub struct State {
     pub read_only: Option<String>,
 }
 
+/// This moment, as the user's own clock shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    /// Seconds since 1970, as the core counts.
+    pub unix: u64,
+    /// Minutes since 1970 on the clock at the wall.
+    pub local: u64,
+}
+
+impl Clock {
+    pub fn now() -> Self {
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        #[cfg(windows)]
+        let local = {
+            let at = cs_win::session::local_time();
+            u64::from(at.day) * DAY + u64::from(at.hour) * 60 + u64::from(at.minute)
+        };
+        // The window only runs elsewhere to be looked at.
+        #[cfg(not(windows))]
+        let local = unix / 60;
+        Self { unix, local }
+    }
+
+    /// "today at 14:05", "yesterday at 14:05", "3 days ago at 14:05".
+    pub fn words(self, unix: u64) -> String {
+        // One from the future, after the clock was put back, counts as now.
+        let ago = (self.unix / 60).saturating_sub(unix / 60);
+        let at = self.local.saturating_sub(ago);
+        let time = format!("{:02}:{:02}", at % DAY / 60, at % 60);
+        match self.local / DAY - at / DAY {
+            0 => format!("today at {time}"),
+            1 => format!("yesterday at {time}"),
+            days => format!("{days} days ago at {time}"),
+        }
+    }
+}
+
+/// In minutes.
+const DAY: u64 = 24 * 60;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RuleList {
     pub rules: Vec<SeenRule>,
     /// What the user calls a device or a reading, by the id the rule holds.
     pub names: BTreeMap<String, String>,
+    /// What a rule can do: the scenes, and the devices that are nothing but a lamp.
+    pub scenes: Vec<String>,
+    pub lamps: Vec<(DeviceId, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,10 +127,11 @@ pub enum Last {
         at: String,
         why: Why,
     },
-    /// Today's lock, game or night rule sets the scene.
+    /// Another rule's scene shows.
     Waits,
     NoReading,
     NoScene,
+    NoLamp,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -258,4 +307,27 @@ pub struct Health {
     /// Today's service doesn't say this, so only the pretend PC fills it.
     #[serde(skip)]
     pub bios_lost: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_when_in_the_users_own_time() {
+        // 10 January 1970, 00:30 where the user is, which is two hours ahead.
+        let (day, hour) = (24 * 3600, 3600);
+        let clock = Clock { unix: 8 * day + 22 * hour + 1859, local: 9 * 1440 + 30 };
+        for (ago, words) in [
+            (0, "today at 00:30"),
+            (29 * 60, "today at 00:01"),
+            (31 * 60, "yesterday at 23:59"),
+            (24 * hour, "yesterday at 00:30"),
+            (24 * hour + 31 * 60, "2 days ago at 23:59"),
+        ] {
+            assert_eq!(clock.words(clock.unix - ago), words);
+        }
+        assert_eq!(clock.words(clock.unix + hour), "today at 00:30");
+        assert_eq!(clock.words(0), "9 days ago at 02:00");
+    }
 }

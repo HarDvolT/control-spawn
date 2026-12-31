@@ -135,6 +135,10 @@ pub struct Held {
     /// What the user changed meanwhile. That stays.
     #[serde(default)]
     pub hand: LightState,
+    /// What the rules set last. Only a field that still shows it is given back. An older file doesn't have it, and then
+    /// nothing is sent on a guess.
+    #[serde(default)]
+    pub set: LightState,
     pub rules: BTreeSet<RuleId>,
 }
 

@@ -257,6 +257,12 @@ impl Engine {
         self.entries.iter().filter(|e| e.run.is_some()).map(|e| &e.rule.id)
     }
 
+    /// No rule runs, and none has left anything behind that [`Engine::scene_picked`] would end.
+    pub fn is_quiet(&self) -> bool {
+        let shows = self.showing.is_some() || self.held.is_some();
+        !shows && self.asked.is_empty() && self.later.is_empty() && self.running().next().is_none()
+    }
+
     /// The rule whose scene shows.
     pub fn showing(&self) -> Option<&RuleId> {
         self.showing.as_ref().map(|(id, _)| id)
