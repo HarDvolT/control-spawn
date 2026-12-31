@@ -20,6 +20,7 @@ use cs_plugin_host::{Allowed, Ending, Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::manifest::{self, FieldKind, LocalService, Manifest};
 use cs_plugin_protocol::messages::{HexBytes, LogLevel, Secret};
+use cs_rules::DeviceEvent;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -35,6 +36,8 @@ use crate::service::{self, Resizes, Rules};
 use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
+
+mod ruling;
 
 /// One change per lamp is on its way at most, so this is plenty for a scene with many lamps.
 const ORDERS: usize = 64;
@@ -100,6 +103,7 @@ pub struct Core {
     chosen: SavedLights,
     /// None when `scenes.json` couldn't be read. Then nothing may write it.
     scenes: Option<SavedScenes>,
+    rules: ruling::Ruling,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
     /// Somebody else sets them, or we may not, so we don't.
@@ -141,6 +145,7 @@ impl Core {
             lights: Lights::default(),
             chosen: SavedLights::default(),
             scenes: Some(SavedScenes::default()),
+            rules: ruling::Ruling::default(),
             others_light: None,
             looks_around_at: Moment::ZERO,
             waits: None,
@@ -184,6 +189,7 @@ impl Core {
         self.chosen = store.lights();
         self.lights.pump(self.chosen.pump_lights);
         self.scenes = store.scenes().ok();
+        self.load_rules(&store);
         self.store = Some(store);
     }
 
@@ -247,6 +253,8 @@ impl Core {
         self.tell_lights();
         self.tell_scenes();
         loop {
+            // Before the changes go out, so that what a rule asks or gives back goes with them.
+            self.run_rules(self.now());
             self.send_changes();
             self.look_around();
             self.set_connectors();
@@ -263,7 +271,7 @@ impl Core {
             self.ticker.run(self.lights.moves());
             let now = self.now();
             let looks_around = self.chosen.on.then_some(self.looks_around_at);
-            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around];
+            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around, self.rules_wake()];
             let wake = wake.into_iter().flatten().min().map(|at| self.since + at);
             tokio::select! {
                 () = &mut stop => break,
@@ -420,6 +428,11 @@ impl Core {
         // Only the switch leaves a scene's look the scene's.
         if look != self.chosen.look {
             self.chosen.from_scene.all = None;
+            // It stays when a rule's scene is over.
+            if let Some(before) = self.rules.looks_before() {
+                before.look = look.clone();
+                before.from_scene.all = None;
+            }
         }
         (self.chosen.on, self.chosen.look) = (on, look);
         self.keep_lights()
@@ -427,6 +440,11 @@ impl Core {
 
     fn set_every_part(&mut self, look: LightsLook) -> Result<(), RpcError> {
         checked(&look)?;
+        if let Some(before) = self.rules.looks_before() {
+            before.look = look.clone();
+            before.from_scene.all = None;
+            before.follow(None);
+        }
         self.chosen.look = look;
         self.chosen.from_scene.all = None;
         self.chosen.follow(None);
@@ -439,6 +457,7 @@ impl Core {
         let scene = scenes.find(name).cloned();
         let scene = scene.ok_or_else(|| RpcError::new(rpc::code::INVALID_PARAMS, "There is no scene with that name."))?;
         let mut skipped = self.hub.start_scene(&scene.name, &scene.lamps);
+        self.rules_scene_picked();
         self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
         Ok(Started { skipped })
     }
@@ -515,6 +534,9 @@ impl Core {
             Some(new) => self.hub.control().rename_scene(old, new),
             None => self.hub.control().end(&Source::Scene(old.to_owned())),
         }
+        if let Some(before) = self.rules.looks_before() {
+            before.from_scene.rename(old, new);
+        }
         let before = self.chosen.from_scene.clone();
         self.chosen.from_scene.rename(old, new);
         if before == self.chosen.from_scene { Ok(()) } else { self.keep_lights() }
@@ -528,6 +550,12 @@ impl Core {
     /// Also for a part that isn't there: it may be back later.
     fn set_part(&mut self, PartLook { part, look }: PartLook) -> Result<(), RpcError> {
         look.as_ref().map(checked).transpose()?;
+        if let Some(before) = self.rules.looks_before() {
+            before.follow(Some(part));
+            if let Some(look) = &look {
+                before.own.insert(part, look.clone());
+            }
+        }
         self.chosen.follow(Some(part));
         if let Some(look) = look {
             self.chosen.own.insert(part, look);
@@ -539,7 +567,10 @@ impl Core {
     /// Shows what was chosen, and saves it.
     fn keep_lights(&mut self) -> Result<(), RpcError> {
         self.tell_lights();
-        self.save_lights()
+        let saved = self.save_lights();
+        // After the lights: what a rule has to give back is only forgotten once they are on disk again.
+        self.rules.save(self.store.as_ref());
+        saved
     }
 
     fn send_colours(&mut self) {
@@ -584,6 +615,9 @@ impl Core {
                     self.find_devices(id);
                 }
             }
+            Report::Plugin { event: Event::Happened { event, device: Some(device) }, .. } => {
+                self.happened(DeviceEvent { device, event });
+            }
             Report::NotStarted(why) => self.hub.plugin_trouble(id, format!("It couldn't be started: {why}")),
             Report::Plugin { event: Event::Over(Ending::Stopped), .. } => {}
             Report::Plugin { event: Event::Over(ending), .. } => self.hub.plugin_trouble(id, format!("Last time, {ending}.")),
@@ -607,7 +641,12 @@ impl Core {
             Report::Plugin { event: Event::Log { level: LogLevel::Warning | LogLevel::Error, text }, .. } => {
                 self.hub.plugin_trouble(id, text);
             }
-            Report::Plugin { event, .. } => self.hub.heard(event, self.since.elapsed()),
+            Report::Plugin { event, .. } => {
+                if let Event::Added { .. } = event {
+                    self.rules_look_soon();
+                }
+                self.hub.heard(event, self.since.elapsed());
+            }
         }
     }
 
@@ -618,14 +657,16 @@ impl Core {
             Ask::SaveScene(save) => self.save_scene(save.scene),
             Ask::RenameScene(scene) => self.rename_scene(&scene.name, &scene.to),
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
+            Ask::SaveRule(save) => self.save_rule(save.rule),
+            Ask::DeleteRule(rule) => self.delete_rule(&rule.id),
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
-            Ask::SetLight { device, set } => self.hub.set(&device, &set),
+            Ask::SetLight { device, set } => self.hub.set(&device, &set).map(|()| self.lamp_by_hand(&device, &set)),
             Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::SetEveryPart(every) => self.set_every_part(every.look),
             Ask::SetPart(part) => self.set_part(part),
             Ask::SetConnector(connector) => self.set_connector(connector),
-            Ask::GiveBack { device } => self.hub.give_back(&device),
+            Ask::GiveBack { device } => self.hub.give_back(&device).map(|()| self.lamp_given_back(&device)),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
                     self.find_devices(&id);

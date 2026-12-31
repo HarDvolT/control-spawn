@@ -7,6 +7,7 @@ use cs_model::control::Source;
 use cs_model::{
     Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Rgb, Switch, Zones,
 };
+use cs_rules::{Rule, RuleId, Why};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -38,6 +39,54 @@ pub struct Snapshot {
     pub lights: Option<Lights>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<Scene>,
+    /// The user's rules, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<SeenRule>,
+}
+
+/// One rule, and what became of it. Whether it is on is in the rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeenRule {
+    pub rule: Rule,
+    /// When it last started, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<u64>,
+    pub state: RuleNow,
+}
+
+/// What a rule does now, or why it doesn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum RuleNow {
+    /// Nothing to say: it waits for its trigger.
+    Idle,
+    Running,
+    /// It runs, but another rule's scene shows.
+    Waits,
+    /// Why it stopped the last time.
+    Ended {
+        why: Why,
+    },
+    /// Its reading isn't there, so it can't start.
+    NoReading,
+    NoScene,
+    /// Its device isn't there, or is no lamp. A rule never switches a plug or an appliance.
+    NoDevice,
+}
+
+/// A rule to add, or to put in the place of the one with its id. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleSave {
+    pub rule: Rule,
+}
+
+/// Which rule. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleName {
+    pub id: RuleId,
 }
 
 /// What the lights of the PC and the lamps show at one press. It has no place for a fan mode, an appliance or a plug,
@@ -438,6 +487,11 @@ pub enum Ask {
     RenameScene(SceneRename),
     #[serde(rename = "scene.delete")]
     DeleteScene(SceneName),
+    /// Also how a rule is switched on or off.
+    #[serde(rename = "rule.save")]
+    SaveRule(RuleSave),
+    #[serde(rename = "rule.delete")]
+    DeleteRule(RuleName),
     /// Turn a plug off, once. Nothing turns one on. Unlike the others it is answered when the plugin has answered.
     #[serde(rename = "switch.off")]
     SwitchOff(Plug),
@@ -499,8 +553,10 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 15] = [
+        const METHODS: [&str; 17] = [
             "hello",
+            "rule.save",
+            "rule.delete",
             "scene.start",
             "scene.save",
             "scene.rename",
@@ -746,6 +802,67 @@ mod tests {
             (r#"{"pump":"Work"}"#, r#"{"fan":"Work"}"#),
             (r#""all":"Night","#, r#""all":1,"#),
             (r#""all":"Night","#, r#""more":1,"#),
+        ] {
+            assert!(serde_json::from_str::<Snapshot>(&line.replace(right, wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    fn rule() -> Value {
+        json!({ "id": "r1", "enabled": true, "when": "pcLocked", "do": { "scene": "Night" }, "then": "goBackWhenItEnds" })
+    }
+
+    #[test]
+    fn rule_requests_read_back_as_they_were_written() {
+        for (method, params) in [("rule.save", json!({ "rule": rule() })), ("rule.delete", json!({ "id": "r1" }))] {
+            let ask = Ask::from_request(method, params.clone()).unwrap();
+            assert_eq!(ask.into_request(1), Message::Request { id: 1, method: method.into(), params });
+        }
+    }
+
+    #[test]
+    fn a_wrong_rule_request_is_refused() {
+        let refused = |method: &str, params: Value| {
+            let code = Ask::from_request(method, params.clone()).map_err(|error| error.code);
+            assert_eq!(code, Err(code::INVALID_PARAMS), "{method} {params}");
+        };
+        refused("rule.save", json!({}));
+        refused("rule.save", json!({ "rule": rule(), "fans": "Silent" }));
+        refused("rule.delete", json!({}));
+        refused("rule.delete", json!({ "id": "no spaces" }));
+        refused("rule.delete", json!({ "id": "r1", "also": true }));
+
+        // There is no way to say a fan, a start or a plug.
+        for action in [
+            json!({ "fans": "Silent" }),
+            json!({ "scene": "Night", "fans": "Silent" }),
+            json!({ "start": { "device": "com.example.oven:1" } }),
+            json!({ "switch": { "device": "com.example.plug:1", "on": true } }),
+            json!({ "set": { "device": "com.example.plug:1", "on": true, "fans": "Silent" } }),
+            json!({ "set": { "device": "com.example.oven:1", "start": true } }),
+        ] {
+            let mut rule = rule();
+            rule["do"] = action;
+            refused("rule.save", json!({ "rule": rule }));
+        }
+        for (at, wrong) in [("/id", json!("")), ("/when", json!("always")), ("/then", json!("never"))] {
+            let mut rule = rule();
+            *rule.pointer_mut(at).unwrap() = wrong;
+            refused("rule.save", json!({ "rule": rule }));
+        }
+        assert_eq!(Ask::from_request("rule.run", json!({})).unwrap_err().code, code::METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn a_wrong_rule_in_a_snapshot_is_refused() {
+        let line = r#"{"devices":[],"plugins":[],"rules":[{"rule":{"id":"r1","enabled":true,"when":"pcLocked","do":{"scene":"Night"},"then":"stay"},"ran":1700000000,"state":{"ended":{"why":"scenePicked"}}}]}"#;
+        let snapshot: Snapshot = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&snapshot).unwrap(), line);
+        for (right, wrong) in [
+            (r#""scenePicked""#, r#""bored""#),
+            (r#""why":"scenePicked""#, r#""why":"over","fans":1"#),
+            (r#""ran":1700000000"#, r#""ran":-1"#),
+            (r#""ran":1700000000"#, r#""fans":1"#),
+            (r#"{"ended":{"why":"scenePicked"}}"#, r#""broken""#),
         ] {
             assert!(serde_json::from_str::<Snapshot>(&line.replace(right, wrong)).is_err(), "{wrong}");
         }

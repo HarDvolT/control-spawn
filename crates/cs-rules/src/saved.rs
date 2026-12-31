@@ -8,7 +8,7 @@ use crate::rule::{BadRule, MAX_RULES, Rule};
 
 pub const VERSION: u64 = 1;
 /// A hundred long rules need about 100 KB.
-const MAX_TEXT: usize = 1 << 20;
+pub const MAX_TEXT: usize = 1 << 20;
 
 /// Why nothing was read. The caller keeps the file as it is, and must not save over it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

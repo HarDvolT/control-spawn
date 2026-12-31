@@ -4,7 +4,8 @@
 //! talks to the window, [`plugins`] finds what is installed, and [`store`] keeps what the user typed in for it.
 //! [`usb`] opens devices for plugins, and [`guard`] says which messages may pass. [`service`] does both for OpenRGB.
 //! [`lights`] draws what the lights of the PC show, and [`connectors`] says when OpenRGB hears how many hang on one.
-//! [`scenes`] holds the scenes, and says which ones can be used.
+//! [`scenes`] holds the scenes, and says which ones can be used. [`rules`] holds the user's rules and what tells them
+//! about the PC, and [`core`] runs them.
 
 pub mod connectors;
 pub mod core;
@@ -14,6 +15,7 @@ pub mod hub;
 pub mod lights;
 pub mod places;
 pub mod plugins;
+pub mod rules;
 pub mod scenes;
 pub mod serve;
 pub mod service;
