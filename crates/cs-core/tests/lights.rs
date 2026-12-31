@@ -294,13 +294,13 @@ async fn colours_reach_every_device_and_stop_for_today_s_app() {
     assert_eq!(heard, [0, 1, 40, 50, 1050, 1051, 1100].into(), "1051 is the card, one zone at a time");
 }
 
-/// A mouse, which is on the list of devices that may save without saying so. It has a connector too, to show that
-/// nobody is asked about it.
+/// A mouse on the list of devices that may save without saying so. It has a connector too, to show that nobody is asked
+/// about it.
 #[tokio::test]
 async fn a_device_on_the_list_is_shown_and_gets_nothing() {
     let openrgb = whole_pc();
-    let mut mouse = theirs::board(&[theirs::DIRECT], 0, &[(3, 3, 3), (0, 120, 0)]);
-    mouse[4] = 6;
+    let mouse = theirs::board(&[theirs::DIRECT], 0, &[(3, 3, 3), (0, 120, 0)]);
+    let mouse = theirs::called(&mouse, 6, "Logitech", "Logitech Wireless Lightspeed Device");
     openrgb.0.lock().unwrap().devices.push(mouse);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let (mut core, door) = Core::new();

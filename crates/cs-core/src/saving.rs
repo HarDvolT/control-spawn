@@ -3,38 +3,38 @@
 //! this same file, so there is one list.
 //!
 //! **From** OpenRGB 1.1, commit 8e16de2, the release in `build/dependencies.json`. A driver's note at the top of its
-//! `RGBController_*.cpp` says `@save :robot:` when it saves by itself.
+//! `RGBController_*.cpp` says `@save :robot:` when it saves by itself. 69 drivers have that note, and the code of each
+//! was read. Nothing was tried on a device.
 //!
-//! **What a client can go by:** the kind of device, its maker, the start of its description and its name. Its place
-//! (`location`) isn't used: every driver that was read takes it from its controller, and those weren't read.
+//! - 19 of them are here: their code shows that direct mode saves, or doesn't show that it doesn't.
+//! - 23 are not, because every mode carries the mark, so the guard sees it.
+//! - 27 are not, because their direct mode is apart from saving. Some of those save once when direct mode is switched
+//!   on. That is fine as long as the core doesn't switch over and over.
+//! - 3 more are here that save without the note.
+//!
+//! **What stays invisible:** a driver that saves with no word about it in its code.
+//!
+//! **What a client can go by:** the kind of device, its maker and the start of its description. The driver's name isn't
+//! sent.
 //!
 //! **To make it again** for a newer release:
 //! 1. Take the tag of the new release from `build/dependencies.json`.
 //! 2. In its source, find every `RGBController_*.cpp` whose note says `@save :robot:`. OpenRGB's own job
 //!    "Supported Devices" makes a table of the notes (`scripts/build-supported-devices-md.sh`), but it leaves out every
 //!    driver that isn't USB, I2C or SMBus, so search the source too.
-//! 3. In each, look at the modes. A driver stays off only if **every** mode carries `MODE_FLAG_AUTOMATIC_SAVE`, or its
-//!    direct mode is shown not to save, by its code or by a test on that device.
-//! 4. Note the maker and description it sets, and the line of the note. What you can't read stays on the list, with
-//!    `line: None` and a wide clue.
-//!
-//! **Off the list, because every mode carries the mark**, so the guard sees them (file under `Controllers/`, line of the
-//! note): `ASRockSMBusController/…/RGBController_ASRockASRRGBSMBus.cpp:21`, `…PolychromeV1SMBus.cpp:30`,
-//! `…PolychromeV2SMBus.cpp:29`, `AsusLegacyUSBController/…/RGBController_AsusCerberusKeyboard.cpp:21`,
-//! `…AsusSagarisKeyboard.cpp:20`, `…AsusStrixClaw.cpp:18`, `CherryKeyboardController/RGBController_CherryKeyboard.cpp:35`.
-//! Their keyboards and mice are still caught by the wide entries below.
-//!
-//! **None is off because its direct mode was shown not to save.** No controller's code was read for that, and nothing
-//! was tried on a device.
+//! 3. The note alone isn't enough. For every other driver, follow what its colour functions call, and look for save,
+//!    persist, flash and EEPROM. That is how the three without a note were found.
+//! 4. In each driver found, look at the modes. It stays off the list only if **every** mode carries
+//!    `MODE_FLAG_AUTOMATIC_SAVE`, or its direct mode is shown not to save, by its code or by a test on that device.
+//! 5. Note the maker and description it sets. Look whether another driver sets the same ones: `MSIMonitor` and
+//!    `MSIMonitor72` do, and so do three drivers for Razer.
 
 /// What the window says about a device on the list.
-pub const KEEPS: &str = "Keeps its own colours: it may save each change";
+pub const KEEPS: &str = "Left alone: each new colour may wear out its memory";
 
 /// OpenRGB's numbers for kinds of device.
-const MEMORY: u32 = 1;
 const LED_STRIP: u32 = 4;
 const KEYBOARD: u32 = 5;
-const MOUSE: u32 = 6;
 const MOUSEMAT: u32 = 7;
 
 /// A driver, and how a device of it is recognised. Every clue that is given has to fit.
@@ -42,238 +42,210 @@ const MOUSEMAT: u32 = 7;
 pub struct Saver {
     /// The driver's name in its note.
     pub driver: &'static str,
-    /// Under `Controllers/` in OpenRGB's source. Only a folder, or nothing, where the file isn't known.
+    /// Under `Controllers/` in OpenRGB's source. Only a folder, or nothing, where the file wasn't noted.
     pub file: &'static str,
-    /// Where the note says that it saves. None: **the source wasn't read**. Then it is on the list by OpenRGB's table of
-    /// the notes, and the clue is wide: it wasn't seen what the driver puts in.
+    /// Where its note says that it saves, if that was noted.
     pub line: Option<u32>,
+    /// Given where the description is the device's own name.
     pub kind: Option<u32>,
-    /// Exactly the maker. Empty: any.
+    /// Exactly the maker. Empty: it comes from the device.
     pub vendor: &'static str,
-    /// How the description starts. Empty: any.
+    /// How the description starts. Empty: it is the device's own name.
     pub description: &'static str,
-    /// A word in the maker, the description or the name, in any case. Empty: none. Never counts for the PC's memory,
-    /// which no driver found this way drives.
-    pub word: &'static str,
-}
-
-const fn says(driver: &'static str, file: &'static str, line: u32, vendor: &'static str, description: &'static str) -> Saver {
-    Saver { driver, file, line: Some(line), kind: None, vendor, description, word: "" }
-}
-
-/// For a driver whose description is the device's own name.
-const fn of_kind(driver: &'static str, file: &'static str, line: u32, vendor: &'static str, kind: u32) -> Saver {
-    Saver { driver, file, line: Some(line), kind: Some(kind), vendor, description: "", word: "" }
-}
-
-/// Not read, and desk gear: every device of this kind.
-const fn any(driver: &'static str, file: &'static str, kind: u32) -> Saver {
-    Saver { driver, file, line: None, kind: Some(kind), vendor: "", description: "", word: "" }
-}
-
-/// Not read: everything that names this brand.
-const fn named(driver: &'static str, file: &'static str, word: &'static str) -> Saver {
-    Saver { driver, file, line: None, kind: None, vendor: "", description: "", word }
 }
 
 pub const SAVERS: &[Saver] = &[
-    // Read: the driver sets no mark at all, or none on the mode in which it takes our colours.
-    says(
-        "ASrock Polychrome USB",
-        "ASRockPolychromeUSBController/RGBController_ASRockPolychromeUSB.cpp",
-        23,
-        "ASRock",
-        "ASRock Polychrome USB Device",
-    ),
-    says(
-        "Coolermaster ARGB",
-        "CoolerMasterController/CMARGBController/RGBController_CMARGBController.cpp",
-        18,
-        "Cooler Master",
-        "Cooler Master ARGB Controller Device",
-    ),
-    // Its effects carry the mark, "Direct" doesn't.
-    says(
-        "Cooler Master GD160 ARGB Gaming Desk",
-        "CoolerMasterController/CMGD160Controller/RGBController_CMGD160Controller.cpp",
-        19,
-        "Cooler Master",
-        "Cooler Master GD160 Gaming Desk Device",
-    ),
-    // The maker comes from the device.
-    says(
-        "Coolermaster Masterkeys Keyboards",
-        "CoolerMasterController/CMKeyboardController/RGBController_CMKeyboardController.cpp",
-        19,
-        "",
-        "Cooler Master Keyboard Device",
-    ),
-    of_kind(
-        "Coolermaster Master Mouse",
-        "CoolerMasterController/CMMM711Controller/RGBController_CMMM711Controller.cpp",
-        20,
-        "Cooler Master",
-        MOUSE,
-    ),
-    of_kind(
-        "Coolermaster Master Mouse",
-        "CoolerMasterController/CMMM712Controller/RGBController_CMMM712Controller.cpp",
-        22,
-        "Cooler Master",
-        MOUSE,
-    ),
-    of_kind(
-        "Coolermaster Mouse Pad",
-        "CoolerMasterController/CMMP750Controller/RGBController_CMMP750Controller.cpp",
-        18,
-        "Cooler Master",
-        MOUSEMAT,
-    ),
-    // Its effects carry the mark, "Direct" doesn't.
-    says(
-        "Coolermaster Gaming Monitor",
-        "CoolerMasterController/CMMonitorController/RGBController_CMMonitorController.cpp",
-        20,
-        "CoolerMaster",
-        "CoolerMaster Monitor Device",
-    ),
-    of_kind(
-        "Coolermaster RGB",
-        "CoolerMasterController/CMRGBController/RGBController_CMRGBController.cpp",
-        52,
-        "Cooler Master",
-        LED_STRIP,
-    ),
-    says(
-        "Coolermaster Small ARGB",
-        "CoolerMasterController/CMSmallARGBController/RGBController_CMSmallARGBController.cpp",
-        18,
-        "Cooler Master",
-        "Cooler Master Small ARGB Controller Device",
-    ),
-    says(
-        "Corsair Peripherals V2 Hardware",
-        "CorsairPeripheralV2Controller/RGBController_CorsairV2Hardware.cpp",
-        22,
-        "Corsair",
-        "Corsair Peripheral V2 HW Device",
-    ),
-    says(
-        "Corsair Vengeance",
-        "CorsairVengeanceController/RGBController_CorsairVengeance.cpp",
-        19,
-        "Corsair",
-        "Corsair Vengeance RGB Device",
-    ),
-    says(
-        "Logitech G203L",
-        "LogitechController/LogitechG203LController/RGBController_LogitechG203L.cpp",
-        16,
-        "Logitech",
-        "Logitech Mouse Device",
-    ),
-    says(
-        "Logitech G213",
-        "LogitechController/LogitechG213Controller/RGBController_LogitechG213.cpp",
-        38,
-        "Logitech",
-        "Logitech G213 Keyboard Device",
-    ),
-    says(
-        "Logitech G815",
-        "LogitechController/LogitechG815Controller/RGBController_LogitechG815.cpp",
-        179,
-        "Logitech",
-        "Logitech G815 Keyboard Device",
-    ),
-    // Also the one without a number pad, "G915TKL".
-    says(
-        "Logitech G915",
-        "LogitechController/LogitechG915Controller/RGBController_LogitechG915.cpp",
-        271,
-        "Logitech",
-        "Logitech G915",
-    ),
-    says(
-        "Logitech Lightsync Mouse",
-        "LogitechController/LogitechGLightsyncController/RGBController_LogitechGLightsync.cpp",
-        18,
-        "Logitech",
-        "Logitech G Lightsync Mouse",
-    ),
-    says(
-        "Logitech Lightsync Mouse (1 Zone)",
-        "LogitechController/LogitechGLightsyncController/RGBController_LogitechGLightsync1zone.cpp",
-        18,
-        "Logitech",
-        "Logitech G Lightsync Mouse Single Zone",
-    ),
-    says(
-        "MSI MS-1565 Mystic Light Keyboard (64 Byte)",
-        "MSIKeyboardController/MSIKeyboard1565Controller/RGBController_MSIMysticLightKB.cpp",
-        18,
-        "MSI",
-        "MSI Mystic Light MS-1565 Keyboard Device",
-    ),
-    says(
-        "MSI GL66 Mystic Light Keyboard (64 Byte)",
-        "MSIKeyboardController/MSIMysticLight64Controller/RGBController_MSIMysticLight64.cpp",
-        20,
-        "MSI",
-        "MSI Mystic Light Device (64-byte)",
-    ),
-    // Some effects carry the mark, "Direct", "Static" and others don't.
-    says("MSIMonitor", "MSIMonitorController/RGBController_MSIMonitor.cpp", 18, "MSI", "MSI Monitor (Gaming Controller)"),
-    // Not read. Keyboards, mice and mousepads can't be told apart by what wasn't seen, so all of them are on the list.
-    any("EVision Keyboard", "EVisionKeyboardController", KEYBOARD),
-    any("Lenovo Legion K500 and K510", "LenovoControllers", KEYBOARD),
-    any("Epomaker TH80 Pro", "", KEYBOARD),
-    any("Genesis Thor 300", "", KEYBOARD),
-    any("Winbond Gaming Keyboard", "WinbondGamingKeyboardController", KEYBOARD),
-    any("Witmod Keyboard", "WitmodKeyboardController", KEYBOARD),
-    any("MSI Vigor GK30", "MSIVigorController", KEYBOARD),
-    any(
-        "Roccat Vulcan Keyboard",
-        "RoccatController/RoccatVulcanKeyboardController/RGBController_RoccatVulcanKeyboard.cpp",
-        KEYBOARD,
-    ),
-    any("Lenovo Legion M300", "LenovoControllers/LenovoM300Controller/RGBController_LenovoM300.cpp", MOUSE),
-    any("Sinowealth Mice", "SinowealthController", MOUSE),
-    any("Redragon Mice", "RedragonController", MOUSE),
-    any("Laview Technology Mice", "LaviewTechnologyController", MOUSE),
-    any("Roccat Burst, Kone and Kova mice", "RoccatController", MOUSE),
-    any("Roccat Sense Aimo Mousepad", "RoccatController/RoccatSenseAimoController/RGBController_RoccatSenseAimo.cpp", MOUSEMAT),
-    // Not read, and not only desk gear: by the brand.
-    named("Razer, Razer ARGB, Razer Hanbo Chroma and Razer Kraken", "RazerController", "razer"),
-    named("Corsair Lighting Node", "CorsairLightingNodeController/RGBController_CorsairLightingNode.cpp", "corsair"),
-    named("EK Loop Connect", "EKController/RGBController_EKController.cpp", "ek"),
-    named("EVGA ACX 30", "EVGASMBusController/RGBController_EVGAACX30SMBus.cpp", "evga"),
-    named("Edifier Halo Pixelbar", "EdifierHaloController", "edifier"),
-    named("Gigabyte AORUS PC Case and Aorus Laptop", "", "aorus"),
-    named("LGMonitor", "LGMonitorController", "lg"),
-    named("Lenovo Legion", "LenovoControllers", "lenovo"),
-    named("MSI Mystic Light boards and MSIMonitor72", "", "msi"),
-    named("Manli GPU", "ManliGPUController", "manli"),
-    named("NZXT Hue2", "NZXTHue2Controller", "nzxt"),
-    named("Robobloq Monitor Light Strip", "RobobloqLightStripController", "robobloq"),
-    named("ZOTAC RTX 30, 40 and 50 series GPU", "", "zotac"),
+    Saver {
+        driver: "ASrock Polychrome USB",
+        file: "ASRockPolychromeUSBController/RGBController_ASRockPolychromeUSB.cpp",
+        line: Some(23),
+        kind: None,
+        vendor: "ASRock",
+        description: "ASRock Polychrome USB Device",
+    },
+    // Also in direct mode its fifth zone is set with the message of a normal mode, on every change.
+    Saver {
+        driver: "Coolermaster ARGB",
+        file: "CoolerMasterController/CMARGBController/RGBController_CMARGBController.cpp",
+        line: Some(18),
+        kind: None,
+        vendor: "Cooler Master",
+        description: "Cooler Master ARGB Controller Device",
+    },
+    // Its "Direct" is the command that is a saving "Custom" on their desk and monitor.
+    Saver {
+        driver: "Coolermaster Small ARGB",
+        file: "CoolerMasterController/CMSmallARGBController/RGBController_CMSmallARGBController.cpp",
+        line: Some(18),
+        kind: None,
+        vendor: "Cooler Master",
+        description: "Cooler Master Small ARGB Controller Device",
+    },
+    Saver {
+        driver: "Coolermaster RGB",
+        file: "CoolerMasterController/CMRGBController/RGBController_CMRGBController.cpp",
+        line: Some(52),
+        kind: Some(LED_STRIP),
+        vendor: "Cooler Master",
+        description: "",
+    },
+    Saver {
+        driver: "Coolermaster Masterkeys Keyboards",
+        file: "CoolerMasterController/CMKeyboardController/RGBController_CMKeyboardController.cpp",
+        line: Some(19),
+        kind: None,
+        vendor: "",
+        description: "Cooler Master Keyboard Device",
+    },
+    Saver {
+        driver: "Coolermaster Mouse Pad",
+        file: "CoolerMasterController/CMMP750Controller/RGBController_CMMP750Controller.cpp",
+        line: Some(18),
+        kind: Some(MOUSEMAT),
+        vendor: "Cooler Master",
+        description: "",
+    },
+    Saver {
+        driver: "Corsair Vengeance",
+        file: "CorsairVengeanceController/RGBController_CorsairVengeance.cpp",
+        line: Some(19),
+        kind: None,
+        vendor: "Corsair",
+        description: "Corsair Vengeance RGB Device",
+    },
+    Saver {
+        driver: "MSI MS-1565 Mystic Light Keyboard (64 Byte)",
+        file: "MSIKeyboardController/MSIKeyboard1565Controller/RGBController_MSIMysticLightKB.cpp",
+        line: Some(18),
+        kind: None,
+        vendor: "MSI",
+        description: "MSI Mystic Light MS-1565 Keyboard Device",
+    },
+    Saver {
+        driver: "MSI GL66 Mystic Light Keyboard (64 Byte)",
+        file: "MSIKeyboardController/MSIMysticLight64Controller/RGBController_MSIMysticLight64.cpp",
+        line: Some(20),
+        kind: None,
+        vendor: "MSI",
+        description: "MSI Mystic Light Device (64-byte)",
+    },
+    Saver {
+        driver: "EK Loop Connect",
+        file: "EKController/RGBController_EKController.cpp",
+        line: None,
+        kind: Some(LED_STRIP),
+        vendor: "EK",
+        description: "",
+    },
+    // "Custom" is written into profile 1.
+    Saver {
+        driver: "Laview Technology Mice",
+        file: "LaviewTechnologyController",
+        line: None,
+        kind: None,
+        vendor: "",
+        description: "Glorious Device",
+    },
+    Saver {
+        driver: "Edifier Halo Pixelbar, its screen",
+        file: "EdifierHaloController",
+        line: None,
+        kind: None,
+        vendor: "Edifier",
+        description: "Edifier Halo PixelBar Pixel Display Color",
+    },
+    Saver { driver: "Epomaker TH80 Pro", file: "", line: None, kind: Some(KEYBOARD), vendor: "Epomaker", description: "" },
+    Saver {
+        driver: "Witmod Keyboard",
+        file: "WitmodKeyboardController",
+        line: None,
+        kind: None,
+        vendor: "",
+        description: "Witmod Keyboard Device",
+    },
+    // Direct mode writes to an address, and the code doesn't say in which memory.
+    Saver {
+        driver: "Razer Kraken",
+        file: "RazerController",
+        line: None,
+        kind: None,
+        vendor: "Razer",
+        description: "Razer Kraken Device",
+    },
+    Saver {
+        driver: "Razer Hanbo Chroma",
+        file: "RazerController",
+        line: None,
+        kind: None,
+        vendor: "Razer",
+        description: "Razer Hanbo Device",
+    },
+    // Probably fine: direct mode is its message for following the screen.
+    Saver {
+        driver: "Robobloq Monitor Light Strip",
+        file: "RobobloqLightStripController",
+        line: None,
+        kind: None,
+        vendor: "Robobloq",
+        description: "Robobloq Monitor Light Strip",
+    },
+    // Also Kraken X3 and Elite, Smart Device V2 and the RGB & Fan Controller. Probably fine, and many people have one, so
+    // it is the first to try on a real device.
+    Saver {
+        driver: "NZXT Hue2",
+        file: "NZXTHue2Controller",
+        line: None,
+        kind: None,
+        vendor: "NZXT",
+        description: "NZXT Hue 2 Device",
+    },
+    Saver { driver: "NZXT Hue+", file: "", line: None, kind: None, vendor: "NZXT", description: "NZXT Hue+ Device" },
+    // Three that save, and whose note doesn't say it.
+    // On some of its devices every colour goes out as one to keep, and a client can't see on which. Mice, headsets,
+    // keyboards, mousepads and the receivers.
+    Saver {
+        driver: "Logitech Lightspeed",
+        file: "LogitechController",
+        line: None,
+        kind: None,
+        vendor: "Logitech",
+        description: "Logitech Wireless Lightspeed Device",
+    },
+    Saver {
+        driver: "Logitech Lightspeed, asleep",
+        file: "LogitechController",
+        line: None,
+        kind: None,
+        vendor: "Logitech",
+        description: "Idle Logitech Wireless Lightspeed Device",
+    },
+    // The mouse saves what it shows by itself. The Rival 3 has the same description.
+    Saver {
+        driver: "SteelSeries Rival 5",
+        file: "",
+        line: None,
+        kind: None,
+        vendor: "SteelSeries",
+        description: "SteelSeries Mouse Device",
+    },
+    // Every frame ends with its command to save.
+    Saver {
+        driver: "Skyloong GK104 Pro",
+        file: "",
+        line: None,
+        kind: None,
+        vendor: "Skyloong",
+        description: "Skyloong GK104 Pro Keyboard",
+    },
 ];
 
 /// Whether a device is on the list, by what OpenRGB says about it.
-pub fn keeps(kind: u32, name: &[u8], vendor: &[u8], description: &[u8]) -> bool {
-    SAVERS.iter().any(|saver| saver.fits(kind, name, vendor, description))
-}
-
-impl Saver {
-    fn fits(&self, kind: u32, name: &[u8], vendor: &[u8], description: &[u8]) -> bool {
-        let has_word = |text: &[u8]| {
-            text.split(|letter| !letter.is_ascii_alphanumeric()).any(|word| word.eq_ignore_ascii_case(self.word.as_bytes()))
-        };
-        self.kind.is_none_or(|wanted| wanted == kind)
-            && (self.vendor.is_empty() || vendor == self.vendor.as_bytes())
-            && description.starts_with(self.description.as_bytes())
-            && (self.word.is_empty() || kind != MEMORY && [name, vendor, description].into_iter().any(has_word))
-    }
+pub fn keeps(kind: u32, vendor: &[u8], description: &[u8]) -> bool {
+    SAVERS.iter().any(|saver| {
+        saver.kind.is_none_or(|wanted| wanted == kind)
+            && (saver.vendor.is_empty() || vendor == saver.vendor.as_bytes())
+            && description.starts_with(saver.description.as_bytes())
+    })
 }
 
 #[cfg(test)]
@@ -281,53 +253,74 @@ mod tests {
     use super::*;
 
     const BOARD: u32 = 0;
+    const MEMORY: u32 = 1;
     const CARD: u32 = 2;
+    const COOLER: u32 = 3;
+    const MOUSE: u32 = 6;
+    const HEADSET: u32 = 8;
+    const SPEAKER: u32 = 12;
+    const UNKNOWN: u32 = 14;
 
+    /// Every driver on the list, with the words that OpenRGB sends for it. "Anybody" where the maker comes from the
+    /// device, "Its own name" where the description does.
     #[test]
-    fn one_device_for_each_kind_of_clue() {
-        for (kind, name, vendor, description) in [
-            // The maker and the description.
-            (BOARD, "Pretend board", "ASRock", "ASRock Polychrome USB Device"),
-            // The description alone, and only its start.
-            (KEYBOARD, "Pretend keys", "Nobody", "Cooler Master Keyboard Device"),
-            (BOARD, "Pretend keys", "Logitech", "Logitech G915TKL Keyboard Device"),
-            // The maker and the kind.
-            (LED_STRIP, "Pretend strip", "Cooler Master", "Pretend strip"),
-            // The kind alone.
-            (MOUSE, "Pretend mouse", "Nobody", ""),
-            // A word in the name, the maker or the description.
-            (CARD, "Pretend ZOTAC card", "Nobody", ""),
-            (BOARD, "Pretend board", "Msi", ""),
-            (CARD, "Pretend card", "Nobody", "made by manli."),
+    fn every_driver_that_saves_is_caught() {
+        for (kind, vendor, description) in [
+            (BOARD, "ASRock", "ASRock Polychrome USB Device"),
+            (LED_STRIP, "Cooler Master", "Cooler Master ARGB Controller Device"),
+            (LED_STRIP, "Cooler Master", "Cooler Master Small ARGB Controller Device"),
+            (LED_STRIP, "Cooler Master", "Its own name"),
+            (KEYBOARD, "Anybody", "Cooler Master Keyboard Device"),
+            (MOUSEMAT, "Cooler Master", "Its own name"),
+            (MEMORY, "Corsair", "Corsair Vengeance RGB Device"),
+            (KEYBOARD, "MSI", "MSI Mystic Light MS-1565 Keyboard Device"),
+            (KEYBOARD, "MSI", "MSI Mystic Light Device (64-byte)"),
+            (LED_STRIP, "EK", "Its own name"),
+            (MOUSE, "Anybody", "Glorious Device"),
+            (SPEAKER, "Edifier", "Edifier Halo PixelBar Pixel Display Color"),
+            (KEYBOARD, "Epomaker", "Its own name"),
+            (KEYBOARD, "Anybody", "Witmod Keyboard Device"),
+            (HEADSET, "Razer", "Razer Kraken Device"),
+            (COOLER, "Razer", "Razer Hanbo Device"),
+            (LED_STRIP, "Robobloq", "Robobloq Monitor Light Strip 27"),
+            (LED_STRIP, "NZXT", "NZXT Hue 2 Device"),
+            (LED_STRIP, "NZXT", "NZXT Hue+ Device"),
+            (MOUSE, "Logitech", "Logitech Wireless Lightspeed Device"),
+            (HEADSET, "Logitech", "Logitech Wireless Lightspeed Device"),
+            (UNKNOWN, "Logitech", "Idle Logitech Wireless Lightspeed Device"),
+            (MOUSE, "SteelSeries", "SteelSeries Mouse Device"),
+            (KEYBOARD, "Skyloong", "Skyloong GK104 Pro Keyboard"),
         ] {
-            assert!(keeps(kind, name.as_bytes(), vendor.as_bytes(), description.as_bytes()), "{name} {vendor} {description}");
+            assert!(keeps(kind, vendor.as_bytes(), description.as_bytes()), "{vendor}: {description}");
         }
     }
 
     #[test]
     fn what_looks_alike_is_not_on_the_list() {
-        for (kind, name, vendor, description) in [
-            (BOARD, "ASUS ROG STRIX B850-F GAMING WIFI", "ASUS", "ASUS Aura USB Mainboard Device"),
-            (CARD, "ASRock Radeon RX 9070 XT Taichi", "ASRock", "Pretend ASRock card"),
-            // The same maker, another description, and the description with another maker.
-            (BOARD, "Pretend board", "ASRock", "ASRock Polychrome v2 Device"),
-            (BOARD, "Pretend board", "Nobody", "ASRock Polychrome USB Device"),
-            // The same maker, another kind.
-            (CARD, "Pretend card", "Cooler Master", "Pretend card"),
-            // Part of a word is not the word, and the memory doesn't count by a word.
-            (CARD, "Pretend MSIX card", "Weeklong", "lgx"),
-            (MEMORY, "Corsair Vengeance RGB DDR5", "Corsair", "Corsair DRAM Device"),
+        for (kind, vendor, description) in [
+            // The owner's board, card and memory.
+            (BOARD, "ASUS", "ASUS Aura USB Mainboard Device"),
+            (CARD, "ASRock", "ASRock GPU RGB Controller"),
+            (MEMORY, "Corsair", "Corsair DRAM RGB Device"),
+            // Drivers whose direct mode was shown not to save.
+            (MOUSE, "Razer", "Razer Device"),
+            (BOARD, "MSI", "MSI Mystic Light Device (185-byte)"),
+            (KEYBOARD, "Logitech", "Logitech G815 Keyboard Device"),
+            (MOUSE, "Cooler Master", "Its own name"),
+            // The description with another maker, and nothing at all.
+            (BOARD, "Nobody", "ASRock Polychrome USB Device"),
+            (KEYBOARD, "", ""),
         ] {
-            assert!(!keeps(kind, name.as_bytes(), vendor.as_bytes(), description.as_bytes()), "{name} {vendor} {description}");
+            assert!(!keeps(kind, vendor.as_bytes(), description.as_bytes()), "{vendor}: {description}");
         }
     }
 
-    /// An entry without a clue would fit everything.
+    /// An entry without a description fits by its kind and maker, or it would fit far too much.
     #[test]
     fn every_entry_has_a_clue() {
         for saver in SAVERS {
-            let clue = saver.kind.is_some() || !saver.description.is_empty() || !saver.word.is_empty();
-            assert!(clue, "{}", saver.driver);
+            let both = saver.kind.is_some() && !saver.vendor.is_empty();
+            assert!(!saver.description.is_empty() || both, "{}", saver.driver);
         }
     }
 }

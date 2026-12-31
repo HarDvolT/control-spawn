@@ -134,31 +134,32 @@ What stays: we rely on OpenRGB's mark, and between somebody's click and our next
 
 #### Devices that save without saying so
 
-Some OpenRGB drivers say in their own notes that a mode saves by itself, and don't set the mark. Core keeps a list of them ([`saving.rs`](../../crates/cs-core/src/saving.rs), from OpenRGB 1.1, with how to make it again). A device on it is shown with its lights and gets **nothing that changes it**: no colours, no direct mode, no number of lights for a connector. The window says "Keeps its own colours: it may save each change". As with the memory, core draws nothing for it, and its part of the PC counts as left alone.
+Some OpenRGB drivers save each colour into the device and don't set the mark. Core keeps a list of them ([`saving.rs`](../../crates/cs-core/src/saving.rs), from OpenRGB 1.1, with how to make it again). A device on it is shown with its lights and gets **nothing that changes it**: no colours, no direct mode, no number of lights for a connector. The window says "Left alone: each new colour may wear out its memory". As with the memory, core draws nothing for it, and its part of the PC counts as left alone.
 
-The guard refuses by the list. The plugin builds the same file, so that it can say why and doesn't send what would be refused.
+The guard refuses by the list. The plugin builds the same file, so that it can say why and doesn't send what would be refused. A client isn't told the driver's name, so core goes by the kind of device, its maker and the start of its description.
 
-A client isn't told the driver's name. So core goes by the kind of device, its maker, the start of its description and its name, and where that can't tell two drivers apart, both are on the list.
+**69 drivers say in their notes that they save by themselves. The code of all of them was read, and nothing was tried on a device.**
 
-**Only part of OpenRGB's source was read.** For the other drivers the list goes by OpenRGB's own table of the notes, and takes a wide clue:
+| | Drivers | Why |
+|---|---|---|
+| Left alone | 19 | Direct mode saves, or the code doesn't show that it doesn't |
+| Get colours | 23 | Every mode carries the mark, so the guard sees it |
+| Get colours | 27 | Direct mode is apart from saving. Among them Razer's mice and keyboards, MSI's boards, Roccat and Corsair's Lighting Node |
+| Left alone | 3 more | They save, and their note doesn't say so: Logitech Lightspeed, SteelSeries Rival 5 and Skyloong GK104 Pro |
 
-| Left alone for now | Why |
-|---|---|
-| Every keyboard, mouse and mousepad | Many of their drivers weren't read. Also harmless ones, and a mouse or keyboard without any such trouble |
-| Everything that names Razer, Corsair (not the memory), EK, EVGA, Edifier, Aorus, LG, Lenovo, MSI, Manli, NZXT, Robobloq or Zotac | The same. MSI boards and graphics cards alike |
+- **NZXT Hue 2, with the Kraken X3, is probably fine.** Its code just doesn't show it. Many people have one, so it is the first to try on a real device.
+- **Some save once when direct mode is switched on,** as Logitech's G815 does. That is fine as long as core doesn't switch over and over.
+- **What stays invisible** is a driver that saves with no word about it in its code.
 
-That these devices name their brand wasn't seen in the source. A driver that doesn't would slip through. Reading those drivers narrows the list, and closes that hole.
+A device comes off the list only when every mode that saves carries the mark, or its direct mode is shown not to save, by the driver's code or by a test on the device.
 
-A device comes off only when every mode that saves carries the mark, or its direct mode is shown not to save, by the driver's code or by a test on the device. So far only the first: ASRock's three board drivers on the memory bus, three older ASUS keyboard and mouse drivers, and Cherry. No direct mode was shown not to save.
-
-On the owner's PC, going by the names above, with nothing tried:
+On the owner's PC, going by the words OpenRGB's code sends, with nothing tried:
 
 | Device | What happens |
 |---|---|
-| ASUS board (ASUS Aura USB Mainboard) | Not on the list. Gets colours, as before |
-| Corsair memory (Corsair DRAM) | Not on the list. Left alone anyway, as all memory is |
-| ASRock Radeon card | Not on the list. Gets colours, as before |
-| Logitech mouse, if OpenRGB shows it | Left alone, as every mouse is |
+| ASUS board ("ASUS Aura USB Mainboard Device") | Not on the list. Gets colours, as before |
+| Corsair memory ("Corsair DRAM RGB Device") | Not on the list. Left alone anyway, as all memory is |
+| ASRock Radeon card ("ASRock GPU RGB Controller") | Not on the list. Gets colours, as before |
 
 Tried with a pretend OpenRGB only, never with the real one.
 

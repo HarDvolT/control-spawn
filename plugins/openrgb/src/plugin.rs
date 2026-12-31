@@ -502,7 +502,7 @@ impl Lights<'_> {
 fn keeps(device: &Controller) -> bool {
     // A kind that isn't a number OpenRGB knows is on no list by its kind.
     let kind = u32::try_from(device.kind).unwrap_or(u32::MAX);
-    saving::keeps(kind, device.name.as_bytes(), device.vendor.as_bytes(), device.description.as_bytes())
+    saving::keeps(kind, device.vendor.as_bytes(), device.description.as_bytes())
 }
 
 fn refused(error: Error) -> sdk::Error {

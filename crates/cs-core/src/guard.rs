@@ -499,13 +499,13 @@ fn shape(data: &[u8], version: u32) -> Option<Shape> {
     }
     let kind = b.u32()?;
     // Name, maker, description, firmware, serial number, place. The oldest doesn't name a maker.
-    let name = b.name()?;
+    b.text()?;
     let vendor = if version >= 1 { b.name()? } else { &[] };
     let description = b.name()?;
     for _ in 0..3 {
         b.text()?;
     }
-    let keeps = saving::keeps(kind, name, vendor, description);
+    let keeps = saving::keeps(kind, vendor, description);
     let (count, active) = (b.u16()?, b.u32()?);
     // Which of the direct names each mode has, whether it takes colours of our own as it is set now, and whether it saves.
     let mut modes = Vec::new();
@@ -876,8 +876,10 @@ mod tests {
     fn a_device_on_the_list_is_only_asked() {
         let listed = called(0, "Pretend board", "ASRock", "ASRock Polychrome USB Device");
         assert_eq!(answers_to(&listed, false), [Err(KEEPS); 4]);
-        let harmless = called(0, "Pretend board", "ASUS", "ASUS Aura USB Mainboard Device");
-        assert_eq!(answers_to(&harmless, false), [Ok(()); 4]);
+        let board = called(0, "Pretend board", "ASUS", "ASUS Aura USB Mainboard Device");
+        assert_eq!(answers_to(&board, false), [Ok(()); 4]);
+        let card = called(2, "ASRock Radeon RX 9070 XT Taichi 16GB OC", "ASRock", "ASRock GPU RGB Controller");
+        assert_eq!(answers_to(&card, false), [Ok(()); 4]);
         // Also a stick of memory that had its test.
         let memory = called(MEMORY, "Pretend memory", "Corsair", "Corsair Vengeance RGB Device");
         assert_eq!(answers_to(&memory, false), [Err(SPARED); 4]);
@@ -982,9 +984,9 @@ mod tests {
         #[test]
         fn words_never_give_more(
             kind in 0..24u32,
-            name in prop_oneof![".{0,40}", Just("Pretend MSI ZOTAC".to_owned())],
+            name in prop_oneof![".{0,40}", Just("ASRock Polychrome USB Device".to_owned())],
             vendor in prop_oneof![".{0,20}", "(ASRock|Corsair|Cooler Master|Logitech|MSI|Razer)"],
-            description in prop_oneof![".{0,60}", "(ASRock Polychrome USB|Logitech G915|Corsair Vengeance RGB) Device"],
+            description in prop_oneof![".{0,60}", "(ASRock Polychrome USB|Logitech Wireless Lightspeed|Corsair Vengeance RGB) Device"],
             memory_too in any::<bool>(),
         ) {
             let plain = answers_to(&called(kind, "Pretend", "Nobody", ""), memory_too);
