@@ -14,7 +14,26 @@ pub fn state(scene: &str) -> State {
         "Night" => ("#2A55E0", 0.6, "Silent", 890.0),
         _ => ("#FF5A1F", 1.0, "Standard", 1268.0),
     };
-    let fan = |header, name: &str, rpm, is_pump| Fan { header, name: name.into(), rpm: Some(rpm), is_pump, stalled: false };
+    // The built-in curves, and what they ask for at the pretend processor temperature below.
+    let (percents, percent) = match mode {
+        "Silent" => ([20.0, 22.0, 25.0, 27.5, 30.0, 42.0, 55.0, 100.0], 24.4),
+        _ => ([26.0, 34.0, 45.0, 52.5, 60.0, 80.0, 100.0, 100.0], 42.8),
+    };
+    let points = [30.0, 40.0, 50.0, 55.0, 60.0, 67.0, 70.0, 100.0].into_iter().zip(percents);
+    let points = points.map(|(at, percent)| Point { temperature: Some(at), percent: Some(percent) }).collect();
+    let setup = FanSetup { points, source: Some("Cpu".into()), minimum: Some(20.0) };
+    let fan = |header, name: &str, rpm, is_pump: bool| Fan {
+        header,
+        name: name.into(),
+        rpm: Some(rpm),
+        is_pump,
+        percent: Some(if is_pump { 100.0 } else { percent }),
+        controllable: Some(!is_pump),
+        curve: (!is_pump).then(|| mode.into()),
+        configuration: (!is_pump).then(|| setup.clone()),
+        following: (!is_pump).then_some(48.0),
+        ..Fan::default()
+    };
     let lamp = |name: &str, color: &str, brightness, follow: &str| Lamp {
         model: "Yeelight".into(),
         name: Some(name.into()),
@@ -35,6 +54,9 @@ pub fn state(scene: &str) -> State {
             gpu_load: Some(31.0),
             net_down_mbps: Some(60.0),
             net_up_mbps: Some(14.0),
+            gpu_hotspot: Some(61.0),
+            board_temp: Some(36.0),
+            ..System::default()
         },
         fans: vec![fan(2, "Radiator", rpm, false), fan(6, "Case fans", rpm / 2.0, false), fan(7, "Pump", 2801.0, true)],
         fan_mode: Some(mode.into()),
@@ -80,6 +102,7 @@ fn plugins() -> Snapshot {
             pointer: None,
             network: None,
             appliance: None,
+            switch: None,
             zones: None,
         })
     };

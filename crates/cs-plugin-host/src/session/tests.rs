@@ -214,6 +214,60 @@ fn a_mouse_says_how_it_is_and_the_core_talks_to_it() {
     assert!(matches!(shown("light@1", json!({"on":true}))[..], [Event::Log { .. }]), "it has no light");
 }
 
+fn with_plug() -> Talk {
+    let capabilities = vec![CapabilityKind::Switch, CapabilityKind::Light];
+    let mut talk = Talk(Session::new(Allowed { capabilities, ..allowed() }, String::new(), Map::new(), s(0)));
+    talk.sent();
+    talk.says(json!({"id":1,"result":{"sdk":"0.1.0","capabilities":["switch@1"]}}), s(0));
+    for (id, capability) in [("p", "switch@1"), ("l", "light@1")] {
+        talk.says(json!({"id":1,"method":"device.add","params":{"id":id,"name":"x","capabilities":[capability]}}), s(0));
+    }
+    talk.sent();
+    talk.events();
+    talk
+}
+
+#[test]
+fn a_plug_is_only_ever_told_to_go_off() {
+    let mut talk = with_plug();
+    let plug: DeviceId = "com.example.lamp:p".parse().unwrap();
+    let call = talk.0.switch_off(&plug, s(1)).unwrap();
+    let sent = talk.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((&sent[0]["method"], &sent[0]["params"]), (&json!("switch.off"), &json!({"device":"p"})));
+    talk.says(json!({"id":call,"result":{}}), s(2));
+    assert_eq!(talk.events(), [Event::Answered { call, result: Ok(()) }]);
+    // Only for a device that declared it.
+    for other in ["com.example.lamp:l", "com.example.lamp:q", "com.example.other:p"] {
+        assert_eq!(talk.0.switch_off(&other.parse().unwrap(), s(2)).unwrap_err().code, code::OFFLINE, "{other}");
+    }
+    assert!(talk.sent().is_empty());
+    for _ in 0..limits::REQUESTS_IN_FLIGHT {
+        talk.0.switch_off(&plug, s(2)).unwrap();
+    }
+    assert!(talk.0.switch_off(&plug, s(2)).is_err(), "the usual limit");
+}
+
+#[test]
+fn a_plug_says_how_it_is_and_nothing_more() {
+    let mut talk = with_plug();
+    for method in ["switch.on", "switch.off", "switch.set"] {
+        talk.says(json!({"id":5,"method":method,"params":{"device":"p","on":true}}), s(1));
+        assert_eq!((talk.refused(), talk.events()), (rpc::code::METHOD_NOT_FOUND, vec![]), "{method}");
+    }
+    let mut shown = |device: &str, state: Value| {
+        talk.says(json!({"method":"state.update","params":{"device":device,"capability":"switch@1","state":state}}), s(1));
+        talk.events()
+    };
+    let device: DeviceId = "com.example.lamp:p".parse().unwrap();
+    let state = Switch::new(Some(true), Some(40), None).unwrap();
+    assert_eq!(shown("p", json!({"on":true,"watts":40})), [Event::Switch { device, state }]);
+    for wrong in [json!({"on":true,"set":false}), json!({"watts":100_001}), json!({"celsius":201})] {
+        assert!(matches!(shown("p", wrong.clone())[..], [Event::Log { .. }]), "{wrong}");
+    }
+    assert!(matches!(shown("l", json!({"on":true}))[..], [Event::Log { .. }]), "a lamp is no plug");
+}
+
 #[test]
 fn a_flood_gets_errors_first_and_then_the_door() {
     let mut talk = Talk::running();

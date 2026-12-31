@@ -100,6 +100,7 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `discover` | request | Look for devices now (the user pressed Find devices) |
 | `device.command` | request | Run one capability action on one device the plugin owns, such as `light@1` `set` |
 | `zones.colors` | request | What every light of a `zones@1` device shows from now on, three bytes a light. The next one comes after the answer, so a slow plugin gets fewer frames and never old ones |
+| `switch.off` | request | Turn a `switch@1` plug off. Carries the device and nothing else, so nothing turns one on. Sent once, when a person pressed the button |
 | `settings.changed` | notification | The user pressed Save in this plugin's form. Carries all settings. It also comes when only a secret is new, or nothing: then the user wants the plugin to try again |
 
 ### 5.2 Plugin to host
@@ -175,7 +176,7 @@ The first three, needed by the first three plugins:
 | `appliance@1` | `status`, `properties` (as `ApplianceProperty` today), `actions` | `act` with `{ action, confirmation? }`. Actions marked `heats: true` need the core's confirmation |
 | `network@1` | `connected`, signal fields, `pingMs` | None. Read-only, as the router is today |
 
-`sensor@1` comes next, read-only and display-only (rule 4).
+`switch@1` is a plug: `on`, `watts`, `celsius`, and one action, `switch.off`. Only for plugins that ship with the app. `sensor@1` comes next, read-only and display-only (rule 4).
 
 Breaking a capability means a new version, such as `light@2`. The host keeps serving `light@1` plugins for the SDK's support window.
 
