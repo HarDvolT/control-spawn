@@ -65,11 +65,19 @@ function Get-ServiceFolder {
     throw "Refusing to touch the service $serviceName, which isn't ours ($image)."
 }
 
+# Stops the core, and keeps it stopped until Start-Core. A core that failed is started again by Windows after 5, 15 or 60
+# seconds. That would come in the middle of our work, and only a disabled service stays down.
 function Stop-Core {
     $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-    if ($service -and $service.Status -ne 'Stopped') {
-        Stop-Service -Name $serviceName
-        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+    if ($service) {
+        Invoke-Sc @('config', $serviceName, 'start=', 'disabled')
+        # Not Stop-Service: it gives up on a service that is just starting.
+        $clock = [Diagnostics.Stopwatch]::StartNew(); $why = ''
+        for ($service.Refresh(); $service.Status -ne 'Stopped'; $service.Refresh()) {
+            if ($clock.Elapsed.TotalSeconds -ge 60) { throw "The core service did not stop. It is $($service.Status). $why" }
+            if ($service.Status -eq 'Running') { try { $service.Stop() } catch { $why = "$_" } }
+            Start-Sleep -Milliseconds 250
+        }
     }
     # The window, a core it started and their plugins. Only what runs from our two folders.
     $ours = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$current\", 'OrdinalIgnoreCase') -or $_.Path.StartsWith("$previous\", 'OrdinalIgnoreCase')) })
@@ -117,6 +125,7 @@ function Test-Answer([string]$Folder) {
 function Start-Core([string]$Folder) {
     # Not through sc.exe: Windows PowerShell loses the quotes inside an argument.
     Set-ItemProperty $serviceKey -Name ImagePath -Value (Get-ImagePath $Folder)
+    Invoke-Sc @('config', $serviceName, 'start=', 'auto')
     $script:trouble = 'The core service did not stay running.'
     try { Start-Service -Name $serviceName } catch { Write-Warning "$_"; $script:trouble = 'The core service did not start.'; return $false }
     $until = (Get-Date).AddSeconds(60)
@@ -191,7 +200,8 @@ function Register-Core {
         # Made with its low account at once, so it is never a SYSTEM service, not even for a moment.
         Invoke-Sc @('create', $serviceName, 'binPath=', (Join-Path $current $coreExe), 'obj=', $account, 'start=', 'demand')
     }
-    Invoke-Sc @('config', $serviceName, 'obj=', $account, 'start=', 'auto', 'DisplayName=', 'Control Spawn Core (preview)')
+    # Start-Core lets it start again.
+    Invoke-Sc @('config', $serviceName, 'obj=', $account, 'start=', 'disabled', 'DisplayName=', 'Control Spawn Core (preview)')
     Invoke-Sc @('description', $serviceName, 'Control Spawn preview: runs the plugins. It has no fans.')
     Invoke-Sc @('sidtype', $serviceName, 'unrestricted')
     # Windows takes every other privilege out of the service's token.
@@ -338,7 +348,8 @@ function Install-Core {
 function Restore-Previous {
     $from = Get-ServiceFolder
     if ($null -eq $from) { throw 'The preview is not installed.' }
-    if ($from -eq $previous) { Write-Host 'This is the earlier version already.'; return }
+    # A setup that was cut off can have left it stopped.
+    if ($from -eq $previous -and (Get-Service -Name $serviceName).Status -eq 'Running') { Write-Host 'This is the earlier version already.'; return }
     foreach ($needed in $coreExe, $windowExe) {
         if (!(Test-Path -LiteralPath (Join-Path $previous $needed))) { throw 'There is no earlier version to go back to.' }
     }
@@ -559,6 +570,10 @@ try {
 } catch {
     Write-Error -ErrorRecord $_ -ErrorAction Continue
     $code = if ($_.Exception.Message.StartsWith($closeOther)) { 3 } elseif ($_.Exception.Message -eq $restartFirst) { 4 } else { 1 }
+}
+# Whatever went wrong, a service that stays behind starts with Windows again.
+if ($Mode -in 'Install', 'GoBack' -and (Test-Path $serviceKey) -and (Get-ItemProperty $serviceKey).Start -eq 4) {
+    try { if (Get-ServiceFolder) { Invoke-Sc @('config', $serviceName, 'start=', 'auto') } } catch { Write-Warning "$_" }
 }
 try { Stop-Transcript | Out-Null } catch { Write-Verbose 'No log to close.' }
 if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }

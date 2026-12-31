@@ -211,6 +211,8 @@ function Assert-Running([string]$Folder, [string]$Version) {
     Assert ($service.State -eq 'Running') 'the service runs'
     Assert ($service.StartName -eq $account) "it runs as $account"
     Assert ($service.StartMode -eq 'Auto') 'it starts with Windows'
+    $delays = [regex]::Matches((& sc.exe qfailure ControlSpawnCore | Out-String), 'RESTART -- Delay = (\d+)') | ForEach-Object { $_.Groups[1].Value }
+    Assert ("$delays" -eq '5000 15000 60000') 'Windows starts it again when it fails, after 5, 15 and 60 seconds'
     Assert ($service.PathName.StartsWith("`"$app\$Folder\controlspawn-core.exe`"")) "it runs from $Folder"
     Assert ((Get-Content "$app\$Folder\version.txt") -eq $Version) "$Folder holds $Version"
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($service.ProcessId)" | Invoke-CimMethod -MethodName GetOwner
@@ -246,6 +248,30 @@ function Assert-Password {
     # The core opens the password when it builds the form: at its start and after set-up, not for every snapshot. Each
     # call of this comes after a new start.
     Assert ($field.filled.secret -eq $true) 'the core can still open the typed password'
+}
+
+# Ends a setup while it moves folders. A file held in the older version keeps it there.
+function Stop-SetupHalfway([string]$Version) {
+    $held = [IO.File]::Open("$app\previous\version.txt", 'Open', 'Read', 'None')
+    try {
+        $setup = Start-Process -FilePath (Join-Path $Setups "ControlSpawnPreviewSetup-$Version.exe") -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+        (Get-Service ControlSpawnCore).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(3))
+        & taskkill.exe /PID $setup.Id /T /F | Out-Host
+        Assert ($setup.WaitForExit(30000)) 'setup was cut off'
+    } finally { $held.Dispose() }
+    Assert ((Get-CimInstance Win32_Service -Filter "Name='ControlSpawnCore'").StartMode -eq 'Disabled') 'it had stopped the service, and nothing starts it by itself'
+}
+
+# The step of setup that stops the core, and nothing else. Taken out of the installed script, so that it can be run at a
+# chosen moment, and setup itself needs no place to wait.
+function Invoke-StopCore {
+    $serviceName = 'ControlSpawnCore'
+    $current = "$app\current"; $previous = "$app\previous"
+    $script = [Management.Automation.Language.Parser]::ParseFile("$app\Configure-Preview.ps1", [ref]$null, [ref]$null)
+    $steps = @($script.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Invoke-Sc', 'Stop-Core' }, $false))
+    Assert ($steps.Count -eq 2) 'the step was found'
+    foreach ($step in $steps) { . ([scriptblock]::Create($step.Extent.Text)) }
+    Stop-Core
 }
 
 # A core as an unpacked preview's window starts it: a normal program, from a folder of its own, with the core's pipe.
@@ -428,7 +454,29 @@ try {
         Assert ((Invoke-Setup '0.0.2') -eq 0) "a good setup works $wait seconds after the core failed"
         Assert-Running 'current' '0.0.2'
     }
-    Assert ((Invoke-Setup '0.0.1') -eq 0) 'and another'
+
+    Write-Host '== Windows starts a failed core again at the moment when setup stops it'
+    foreach ($wait in 0, 500, 1000, 1500) {
+        # One second, so that it falls into that moment. Setup puts the real times back.
+        & sc.exe failure ControlSpawnCore reset= 86400 actions= restart/1000/restart/1000/restart/1000 | Out-Host
+        Stop-Process -Name controlspawn-core -Force
+        Start-Sleep -Milliseconds $wait
+        Invoke-StopCore
+        Start-Sleep -Seconds 4
+        Assert ((Get-Service ControlSpawnCore).Status -eq 'Stopped') "stopped $wait ms after it failed, the core stays down"
+        Assert ((Invoke-Setup '0.0.2') -eq 0) 'and setup works'
+        Assert-Running 'current' '0.0.2'
+    }
+
+    Write-Host '== a setup that is cut off while it works'
+    Stop-SetupHalfway '0.0.1'
+    Assert ((Invoke-Setup '0.0.2') -eq 0) 'the next setup works'
+    Assert-Running 'current' '0.0.2'
+    Stop-SetupHalfway '0.0.1'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$app\Configure-Preview.ps1" -Mode GoBack -InstallDir $app | Out-Host
+    Assert ($LASTEXITCODE -eq 0) 'and so does "Go back"'
+    Assert-Running 'previous' '0.0.2'
+    Assert ((Invoke-Setup '0.0.1') -eq 0) 'a good setup works afterwards'
     Assert-Running 'current' '0.0.1'
 
     Write-Host '== the power goes between the two moves'
