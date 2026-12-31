@@ -2,7 +2,7 @@
 
 Part of the [Rust plan](README.md). Asked for by the owner on 2026-12-30: PC lighting hardware goes through plugins, OpenRGB first, our own Rust plugin later, both side by side.
 
-**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB, looks which program is behind the port, and lets through only listed messages that fit the devices ([how](#4-the-openrgb-plugin)). It sends no colour while today's service runs, because two programs at once make the lights flicker. A part of the PC can have a look of its own ([how](#which-lights-are-which-part)). Tried with a pretend OpenRGB only. Not there yet: effects that follow a temperature, the sound or the screen, and telling OpenRGB how many lights hang on a connector. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
+**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB, looks which program is behind the port, and lets through only listed messages that fit the devices ([how](#4-the-openrgb-plugin)). It sends no colour while today's service runs, because two programs at once make the lights flicker. A part of the PC can have a look of its own ([how](#which-lights-are-which-part)). The user can say [how many lights hang on a connector](#how-many-lights-hang-on-a-connector). Tried with a pretend OpenRGB only. Not there yet: effects that follow a temperature, the sound or the screen. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
 
 ## 1. Who does what
 
@@ -50,7 +50,24 @@ pub enum SharedBus { Gpu, Smbus } // sensors read on it too, so core takes turns
 
 - Board, memory, graphics card, cooler, strip and case go to **Lighting**. The rest goes to **Desk**. The user can move a device, and that choice is kept.
 - `Live` carries what `DeviceFramePacer` knows today: 60 frames a second for the board, 30 for RAM, 6 for the graphics card with 120 ms of rest. A plugin can ask for less than core's limit for that part, never for more.
-- A connector with no fixed number of lights says how many it can have (`most`). Asking the user for the count comes next.
+- A connector with no fixed number of lights says how many it can have (`most`). The window asks the user for the count.
+
+### How many lights hang on a connector
+
+The Lighting page offers "How many lights?" for a connector with none. Core keeps the number in `lights.json` and has OpenRGB told. Each try sets the whole device up again, so:
+
+- **One try** after the user saved a number, as soon as core sets the lights of the PC.
+- **One more** each time the device comes back and says 0 again, as after a new start of OpenRGB that forgot it. Core can't see OpenRGB start, so a device that went away and came back counts, and so does a new start of core.
+- **A number that wasn't taken is never tried again.** The window says so, until the user saves one. The same goes for a try that core or OpenRGB didn't live through.
+
+The way there uses nothing new in the plugin protocol. Core adds `resize` (`device`, `zone`, `lights`, `try`) to the plugin's settings. The plugin sends OpenRGB's message 1000, reads the list again, and says `tried` with that zone ([`zones@1`](../../contracts/zones@1.schema.json)). OpenRGB says nothing when it is done and nothing when it says no, so the plugin looks at the list once a second and gives up after 8 s.
+
+Message 1000 has to pass two checks in core:
+
+- **The guard**, as for colours: the program behind the port is proven, the device was described on this connection, it isn't the PC's memory, and no mode is on that saves. The zone has to be a connector, the number has to lie between its fewest and its most, and the device keeps to 1,024 lights. The message has to come alone.
+- **The try.** Core names the zone, the number, and how the connector looked until then: its lights, its most and the lights of the rest of the device. One message that fits all of that uses the try up. Two devices that are the same in all of it can't be told apart here.
+
+After that the guard forgets the device, so no colour goes out before OpenRGB described it again. While OpenRGB is hidden, or somebody else has the lights, nothing is sent and the number waits, with the reason in the window.
 
 ## 3. How colours travel
 
@@ -73,7 +90,7 @@ OpenRGB stays a separate, unchanged program with its own background service ([wh
 So core opens the connection and passes the bytes through:
 1. The manifest asks for `"local.service": "openrgb"`. That name is fixed in core's code, with one address: 127.0.0.1, port 6742. Official plugins only.
 2. **Before each new connection core looks who listens** ([below](#who-listens)). A wrong program on the port gets nothing. One that Windows hides from core is only asked about its lights.
-3. **Core lets through lighting messages only, and only ones that fit.** The list: say hello, ask for the devices, switch to direct colours, set the colours of a device or a zone. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused. Choosing a mode and setting the size of a light connector aren't on the list yet, because the plugin doesn't send them.
+3. **Core lets through lighting messages only, and only ones that fit.** The list: say hello, ask for the devices, switch to direct colours, set the colours of a device or a zone. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused. One message more passes only when the user asked for it: [how many lights hang on a connector](#how-many-lights-hang-on-a-connector). Choosing a mode isn't on the list, because the plugin doesn't send that.
 
 #### Who listens
 

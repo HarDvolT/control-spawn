@@ -362,7 +362,7 @@ pub(crate) mod tests {
             network: None,
             appliance: None,
             switch: None,
-            zones: Some(Zones::new(part, vec![Zone { name: "All".into(), lights, most: None }]).unwrap()),
+            zones: Some(Zones::new(part, vec![Zone { name: "All".into(), lights, most: None, tried: None }]).unwrap()),
         }
     }
 
@@ -532,7 +532,7 @@ pub(crate) mod tests {
 
     /// A board with a sign, a connector with a pump and three fans, and one with three case fans.
     fn cooled_board() -> Device {
-        let zone = |lights, most| Zone { name: "Z".into(), lights, most };
+        let zone = |lights, most| Zone { name: "Z".into(), lights, most, tried: None };
         let zones = vec![zone(2, None), zone(48, Some(120)), zone(36, Some(120))];
         Device { zones: Some(Zones::new(PartKind::Board, zones).unwrap()), ..device("board", PartKind::Board, 1) }
     }

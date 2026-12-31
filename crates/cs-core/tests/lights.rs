@@ -12,7 +12,7 @@ use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
 use cs_core::service::{Again, HIDDEN, Program, check_in_tests};
 use cs_core::store::{Store, Vault};
-use cs_ipc::core::{Ask, EveryPart, Health, LightPart, LightsLook, PartLook, Snapshot};
+use cs_ipc::core::{Ask, ConnectorLights, EveryPart, Health, LightPart, LightsLook, PartLook, Snapshot, Tried};
 use cs_model::{PartKind, Rgb};
 use cs_plugin_host::runner::Launcher;
 use cs_plugin_protocol::manifest::{Manifest, Trust};
@@ -34,6 +34,13 @@ struct State {
     /// Colours: when, for which device, and the first light.
     colours: Vec<(Instant, u32, [u8; 3])>,
     talks: Option<TcpStream>,
+    /// Each time it was told how many lights hang on a connector: device, zone and number.
+    resizes: Vec<(u32, u32, u32)>,
+    /// What the device looks like after that. None: it says no, without a word, as OpenRGB does.
+    resized: Option<Vec<u8>>,
+    /// How long that takes, and what is on its way.
+    resizes_in: Duration,
+    resizing: Option<(Instant, u32, Vec<u8>)>,
 }
 
 #[derive(Clone, Default)]
@@ -61,6 +68,15 @@ impl Pretend {
             stream.read_exact(&mut data)?;
             let mut state = self.0.lock().unwrap();
             state.heard.push(field(8));
+            if field(8) == 1000 {
+                let number = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                let (device, resize) = (field(4), (number(0), number(4)));
+                state.resizes.push((device, resize.0, resize.1));
+                state.resizing = state.resized.clone().map(|after| (Instant::now() + state.resizes_in, device, after));
+            }
+            if let Some((_, device, after)) = state.resizing.take_if(|(at, ..)| *at <= Instant::now()) {
+                state.devices[device as usize] = after;
+            }
             let light = match field(8) {
                 1050 => data.get(6..9),
                 1051 => data.get(10..13),
@@ -116,7 +132,10 @@ impl Launcher for InMemory {
 
 async fn until(door: &Door, wanted: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
     let mut snapshots = door.snapshots();
-    timeout(Duration::from_secs(20), snapshots.wait_for(|s| wanted(s))).await.expect("too slow").unwrap().clone()
+    if let Ok(found) = timeout(Duration::from_secs(20), snapshots.wait_for(|s| wanted(s))).await {
+        return found.unwrap().clone();
+    }
+    panic!("too slow: {:#?}", snapshots.borrow().lights);
 }
 
 fn manifest() -> Manifest {
@@ -507,6 +526,112 @@ async fn parts_keep_their_own_look_over_a_restart() {
     first_lights(&openrgb, [BLUE; 4]).await;
     let all = until(&door, |s| s.lights.as_ref().is_some_and(|l| l.own.is_empty())).await;
     assert!(all.lights.as_ref().unwrap().on);
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A board with a sign, a connector with fans, and one that nobody said anything about yet or that has this many.
+fn open_board(second: u32) -> Vec<u8> {
+    theirs::board(&[theirs::DIRECT], 0, &[(2, 2, 2), (0, 120, 48), (0, 120, second)])
+}
+
+/// What the window is told about the free connector: the number that was typed in, and how far it got.
+fn connector(snapshot: &Snapshot) -> Option<Option<(u16, Tried)>> {
+    let lights = snapshot.lights.as_ref()?;
+    let found = lights.connectors.iter().find(|connector| connector.zone == 2)?;
+    Some(found.asked.map(|asked| (asked.lights, asked.state)))
+}
+
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < until, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_connector_is_told_once_and_again_only_to_an_openrgb_that_forgot() {
+    let folder = std::env::temp_dir().join(format!("cs connector {}", std::process::id()));
+    let start = |openrgb: &Pretend| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut core, door) = Core::new();
+        pretend_at(&mut core, listener.local_addr().unwrap());
+        openrgb.listen(listener);
+        core.use_store(Store::new(folder.clone(), NoVault));
+        core.add_plugin(&manifest(), InMemory, String::new());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        (door, stop, tokio::spawn(core.run(async { drop(stopped.await) })))
+    };
+    let openrgb = Pretend::default();
+    openrgb.0.lock().unwrap().devices = vec![open_board(0)];
+    openrgb.0.lock().unwrap().resized = Some(open_board(30));
+    let told = || openrgb.0.lock().unwrap().resizes.clone();
+    let greeted = || openrgb.0.lock().unwrap().heard.iter().filter(|kind| **kind == 40).count();
+
+    let (door, stop, core) = start(&openrgb);
+    let found = until(&door, |s| connector(s) == Some(None)).await;
+    let device = found.devices[0].id.clone();
+    let say = |zone, lights| Ask::SetConnector(ConnectorLights { device: device.clone(), zone, lights });
+    assert!(door.ask(say(2, 121)).await.unwrap_err().message.contains("120"));
+    door.ask(say(0, 2)).await.unwrap_err();
+    door.ask(say(3, 2)).await.unwrap_err();
+
+    // While the core leaves the lights alone, the number waits.
+    door.ask(say(2, 30)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((30, Tried::Waiting)))).await;
+    assert!(told().is_empty());
+    door.ask(look("Static", Rgb { r: 200, g: 40, b: 30 })).await.unwrap();
+    let taken = until(&door, |s| connector(s) == Some(Some((30, Tried::Taken)))).await;
+    assert_eq!(taken.devices[0].zones.as_ref().unwrap().zones()[2].lights, 30);
+    assert_eq!(told(), [(0, 2, 30)]);
+
+    // It starts anew and has forgotten: once more.
+    openrgb.0.lock().unwrap().devices = vec![open_board(0)];
+    openrgb.hangs_up();
+    eventually("told again", || told().len() == 2).await;
+    until(&door, |s| connector(s) == Some(Some((30, Tried::Taken)))).await;
+
+    // It needs a while, and says nothing meanwhile.
+    openrgb.0.lock().unwrap().resizes_in = Duration::from_secs(3);
+    openrgb.0.lock().unwrap().resized = Some(open_board(24));
+    door.ask(say(2, 24)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((24, Tried::Taken)))).await;
+    assert_eq!(told(), [(0, 2, 30), (0, 2, 30), (0, 2, 24)]);
+    // The colours come again, for all the lights it has now.
+    let coloured = openrgb.0.lock().unwrap().colours.len();
+    eventually("coloured again", || openrgb.0.lock().unwrap().colours.len() > coloured).await;
+
+    // Its list changes at the same moment, so the message is held back and goes out after the new list.
+    {
+        let mut state = openrgb.0.lock().unwrap();
+        (state.resizes_in, state.resized) = (Duration::ZERO, Some(open_board(30)));
+        state.talks.as_mut().unwrap().write_all(&theirs::packet(0, 100, &[])).unwrap();
+    }
+    door.ask(say(2, 30)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((30, Tried::Taken)))).await;
+    assert_eq!(told()[3..], [(0, 2, 30)]);
+
+    // Now it says no.
+    openrgb.0.lock().unwrap().resized = None;
+    door.ask(say(2, 36)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((36, Tried::Refused)))).await;
+    assert_eq!(told()[4..], [(0, 2, 36)]);
+
+    // Not after a new start of OpenRGB, and not after one of the core.
+    let before = greeted();
+    openrgb.0.lock().unwrap().devices = vec![open_board(0)];
+    openrgb.hangs_up();
+    eventually("called again", || greeted() > before).await;
+    until(&door, |s| s.devices[0].health == Health::Online && s.devices[0].zones.as_ref().unwrap().lights() == 50).await;
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
+    let (door, stop, core) = start(&openrgb);
+    until(&door, |s| connector(s) == Some(Some((36, Tried::Refused)))).await;
+    // Long enough for a try to show, if there were one.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(told().len(), 5);
     stop.send(()).unwrap();
     timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
     std::fs::remove_dir_all(folder).unwrap();

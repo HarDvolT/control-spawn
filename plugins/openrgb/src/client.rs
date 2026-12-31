@@ -64,6 +64,8 @@ pub struct Received {
     /// Send this to OpenRGB, if it isn't empty.
     pub send: Vec<u8>,
     pub events: Vec<Event>,
+    /// OpenRGB said that its list changed, also when we knew already that ours is old.
+    pub changed: bool,
 }
 
 /// More unanswered count requests than this, and the server isn't answering at all.
@@ -211,7 +213,9 @@ impl Client {
             id::LIST_CHANGED if matches!(self.state, State::Listing { .. } | State::Ready | State::Checking) => {
                 self.outdated();
                 received.events.push(Event::ListChanged);
+                received.changed = true;
             }
+            id::LIST_CHANGED => received.changed = true,
             // Newer servers have more to say, such as how far their search for devices is. None of it concerns us.
             _ => {}
         }

@@ -37,8 +37,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    ChartRow, DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow,
-    ReadingRow, RoomRow, RuleRow, Stage, TempRow,
+    ChartRow, ConnectorRow, DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow,
+    PluginRow, ReadingRow, RoomRow, RuleRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -524,6 +524,20 @@ fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
             shown.ask(Ask::SetLights { on, look });
         }
     });
+    let (weak, for_connector) = (window.as_weak(), shown.clone());
+    window.on_save_connector(move |which, typed| {
+        let Some(window) = weak.upgrade() else { return };
+        if for_connector.pretends() {
+            return window.set_hint("These are pretend lights.".into());
+        }
+        // Gone in the meantime, then there is nothing to save.
+        let found = lighting::connectors(&for_connector.state()).into_iter().find(|free| free.key == which.as_str());
+        match found.map(|free| free.ask(&typed)) {
+            Some(Ok(ask)) => for_connector.ask(ask),
+            Some(Err(words)) => window.set_hint(words.into()),
+            None => {}
+        }
+    });
     on_window(window, MainWindow::on_change_effect, shown, |window, shown, chosen: i32| {
         let effect = usize::try_from(chosen).ok().and_then(|i| EFFECTS.get(i)).map(|e| e.id.to_owned());
         change(window, shown, Change { effect, ..Change::default() });
@@ -685,8 +699,12 @@ fn listen_to_plugins(window: &MainWindow, shown: &Arc<Shown>) {
 fn put_plugins(window: &MainWindow, state: &State) {
     window.set_core(state.core.is_some());
     let found = lighting::found(state).into_iter();
-    let found = found.map(|part| FoundRow { name: part.name.into(), words: part.words.into(), trouble: part.trouble });
+    let found = found.map(|part| {
+        let (name, words) = (part.name.into(), part.words.into());
+        FoundRow { name, words, trouble: part.trouble, asks: part.asks }
+    });
     window.set_found(ModelRc::new(found.collect::<VecModel<_>>()));
+    put_connectors(window, state);
     let setter = lighting::setter(state);
     window.set_can_colour(setter.is_some());
     if let Some(setter) = setter {
@@ -704,6 +722,29 @@ fn put_plugins(window: &MainWindow, state: &State) {
         waits: row.waits,
     });
     window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
+}
+
+/// News comes while somebody types a number. So rows change in place as long as they are about the same connectors: a
+/// new list would empty the fields.
+fn put_connectors(window: &MainWindow, state: &State) {
+    let rows = lighting::connectors(state).into_iter().map(|free| ConnectorRow {
+        key: free.key.into(),
+        name: free.name.into(),
+        words: free.words.into(),
+        limit: format!("0 to {}", free.most).into(),
+        trouble: free.trouble,
+    });
+    let rows: Vec<_> = rows.collect();
+    let shown = window.get_connectors();
+    let same = shown.row_count() == rows.len() && shown.iter().zip(&rows).all(|(old, new)| old.key == new.key);
+    if !same {
+        return window.set_connectors(ModelRc::new(VecModel::from(rows)));
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if shown.row_data(i).as_ref() != Some(&row) {
+            shown.set_row_data(i, row);
+        }
+    }
 }
 
 /// The Cooling page. It has no callbacks: nothing on it can be changed.

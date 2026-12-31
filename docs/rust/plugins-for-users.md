@@ -88,6 +88,8 @@ If you choose the colour it had before an effect, nothing happens. Choose anothe
 
 **In OpenRGB itself**, open the "SDK Server" tab, use the host `127.0.0.1` and press "Start Server". Some other guides say `0.0.0.0`. Don't use that: it opens your lights to the whole network.
 
+**Fans and strips on the board's light connectors** stay dark until somebody says how many lights hang there. The board can't find that out. Press "How many lights?" on the Lighting page and type the number for each connector: count the lights of everything on it, often 8 or 12 for one fan. It is sent once the colours are set here, and the board's lights may blink. If a number is wrong, some lights stay dark or show the wrong part of an effect. Type another one then.
+
 **On purpose:** Control Spawn doesn't save colours in a device, because that can wear out its memory. A device that can only show colours by saving them is left alone. The lights of the PC's memory keep their own colours for now, until they had a test of their own. While Control Spawn sets the colours, don't pick another mode in OpenRGB: up to 2 seconds of colours could be saved before Control Spawn notices. Colours are sent only when you switch that on, and never while today's app runs.
 
 | On the screen | What to do |

@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, Answers, Ask, Field, Filled, LightsLook, PartLook, Plug, Snapshot};
+use cs_ipc::core::{self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightsLook, PartLook, Plug, Snapshot, Tried};
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::control::Moment;
-use cs_model::{DeviceId, PluginId, Rgb};
+use cs_model::{DeviceId, MOST_LIGHTS, PluginId, Rgb};
 use cs_plugin_host::runner::{Launcher, Order, Report, Runner};
 use cs_plugin_host::session::Ask as Wants;
 use cs_plugin_host::{Allowed, Ending, Event, State};
@@ -22,10 +22,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
+use crate::connectors::{At, Step, Tries};
 use crate::desk::Question;
+use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
 use crate::lights::Lights;
-use crate::service;
+use crate::service::{self, Resizes, Rules};
 use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
@@ -96,6 +98,10 @@ pub struct Core {
     hidden: Arc<AtomicBool>,
     /// What `hidden` was when we last looked around.
     saw_hidden: bool,
+    /// When OpenRGB hears how many lights hang on a connector.
+    tries: Tries,
+    /// For each plugin that talks to OpenRGB: the one such message its thread lets through.
+    resizes: BTreeMap<PluginId, Arc<Resizes>>,
     ticker: Ticker,
     coloured: JoinSet<(DeviceId, bool)>,
     store: Option<Store>,
@@ -128,6 +134,8 @@ impl Core {
             may_colour: Arc::default(),
             hidden: Arc::default(),
             saw_hidden: false,
+            tries: Tries::default(),
+            resizes: BTreeMap::new(),
             ticker: Ticker::start(),
             coloured: JoinSet::new(),
             store: None,
@@ -193,8 +201,11 @@ impl Core {
         if let Some(LocalService::OpenRgb) = manifest.permissions.local_service {
             let (address, may, answers) = (self.openrgb, self.may_colour.clone(), orders.clone());
             let (hidden, memory_too) = (self.hidden.clone(), self.lights.memory_too);
+            let resizes = Arc::<Resizes>::default();
+            self.resizes.insert(id.clone(), resizes.clone());
             self.open_desk(&id, Desk::Service, move |questions| {
-                service::answer(address, &may, &hidden, memory_too, &questions, &answers);
+                let rules = Rules { colours: &may, resizes: &resizes, memory_too };
+                service::answer(address, &rules, &hidden, &questions, &answers);
             });
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
@@ -223,6 +234,7 @@ impl Core {
         loop {
             self.send_changes();
             self.look_around();
+            self.set_connectors();
             if let Some(mut snapshot) = self.hub.news() {
                 self.lights.are(&snapshot.devices);
                 // The hub only passes the lights on, and these follow from its devices.
@@ -286,15 +298,97 @@ impl Core {
         let _ = self.lights.own(own);
         let _ = self.lights.show(shows.then_some(look));
         let waits = self.waits.clone().filter(|_| *on);
-        // The parts are filled in when the news goes out.
-        self.hub.lights(wire::Lights {
-            on: *on,
-            look: look.clone(),
-            own: own.clone(),
-            parts: Vec::new(),
-            left_alone: Vec::new(),
-            waits,
+        // The parts are filled in when the news goes out, and the hub has the connectors from [`Core::set_connectors`].
+        let (look, own) = (look.clone(), own.clone());
+        let (parts, left_alone, connectors) = Default::default();
+        self.hub.lights(wire::Lights { on: *on, look, own, parts, left_alone, waits, connectors });
+    }
+
+    /// Has OpenRGB told how many lights hang on a connector, when that is due. See [`crate::connectors`].
+    fn set_connectors(&mut self) {
+        let before = self.chosen.connectors.clone();
+        loop {
+            let (hub, resizes) = (&self.hub, &self.resizes);
+            let see = |at: &At| hub.connector(&at.0, at.1).filter(|_| resizes.contains_key(at.0.plugin()));
+            let unused = |plugin: &PluginId| resizes.get(plugin).is_some_and(|resizes| resizes.take_back());
+            let may = self.may_colour.load(Ordering::Relaxed);
+            match self.tries.step(&mut self.chosen.connectors, see, may, unused) {
+                Step::Rest => break,
+                // So a plugin that is started again isn't told again.
+                Step::Over(plugin) => {
+                    self.order(&plugin, Order::Settings(self.settings_of(&plugin)));
+                }
+                Step::Try { at: (device, zone), lights, seen, ticket } => {
+                    // Kept before it goes out. If we end in between, it isn't sent a second time.
+                    if self.save_lights().is_err() {
+                        self.tries.not_sent(&mut self.chosen.connectors);
+                        if let Some(asked) = self.chosen.connectors.get_mut(&(device, zone)) {
+                            asked.state = Tried::Refused;
+                        }
+                        break;
+                    }
+                    let plugin = device.plugin();
+                    let Some(resizes) = self.resizes.get(plugin) else { break };
+                    resizes.allow(Resize {
+                        zone: zone.into(),
+                        lights: lights.into(),
+                        before: seen.lights.into(),
+                        most: seen.most.into(),
+                        others: seen.others as u32,
+                    });
+                    let mut settings = self.settings_of(plugin);
+                    let resize = json!({ "device": device.local(), "zone": zone, "lights": lights, "try": ticket });
+                    settings.insert("resize".into(), resize);
+                    if !self.order(plugin, Order::Settings(settings)) {
+                        resizes.take_back();
+                        self.tries.not_sent(&mut self.chosen.connectors);
+                        break;
+                    }
+                }
+            }
+        }
+        if self.chosen.connectors != before {
+            // If it can't be saved now, the next change saves it too.
+            let _ = self.save_lights();
+        }
+        let found = self.hub.connectors().filter(|(device, ..)| self.resizes.contains_key(device.plugin()));
+        let offered = found.filter_map(|(device, zone, lights)| {
+            let asked = self.chosen.connectors.get(&(device.clone(), zone)).copied();
+            (lights == 0 || asked.is_some()).then(|| wire::Connector { device: device.clone(), zone, asked })
         });
+        let offered = offered.collect();
+        self.hub.offer(offered);
+    }
+
+    /// The user says how many lights hang on a connector.
+    fn set_connector(&mut self, ConnectorLights { device, zone, lights }: ConnectorLights) -> Result<(), RpcError> {
+        let wrong = |words: String| RpcError::new(rpc::code::INVALID_PARAMS, words);
+        let seen = self.hub.connector(&device, zone).filter(|_| self.resizes.contains_key(device.plugin()));
+        let seen = seen.ok_or_else(|| RpcError::new(code::OFFLINE, "That connector isn't there right now."))?;
+        if lights > seen.most {
+            return Err(wrong(format!("That connector takes {} lights at most.", seen.most)));
+        }
+        if usize::from(lights) + seen.others > MOST_LIGHTS {
+            return Err(wrong(format!("With its other lights, that is more than {MOST_LIGHTS} for one device.")));
+        }
+        let at = (device, zone);
+        // Saved twice: the first is still on its way.
+        let on_its_way = wire::Asked { lights, state: Tried::Trying };
+        if self.chosen.connectors.get(&at) != Some(&on_its_way) {
+            self.chosen.connectors.insert(at, wire::Asked { lights, state: Tried::Waiting });
+        }
+        self.save_lights()
+    }
+
+    fn settings_of(&self, plugin: &PluginId) -> Map<String, Value> {
+        self.store.as_ref().map(|store| store.settings(plugin)).unwrap_or_default()
+    }
+
+    fn save_lights(&self) -> Result<(), RpcError> {
+        match &self.store {
+            Some(store) => store.save_lights(&self.chosen).map_err(|why| not_kept("saved", &why)),
+            None => Ok(()),
+        }
     }
 
     fn set_lights(&mut self, on: bool, look: LightsLook) -> Result<(), RpcError> {
@@ -334,10 +428,7 @@ impl Core {
     /// Shows what was chosen, and saves it.
     fn keep_lights(&mut self) -> Result<(), RpcError> {
         self.tell_lights();
-        match &self.store {
-            Some(store) => store.save_lights(&self.chosen).map_err(|why| not_kept("saved", &why)),
-            None => Ok(()),
-        }
+        self.save_lights()
     }
 
     fn send_colours(&mut self) {
@@ -418,6 +509,7 @@ impl Core {
             Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::SetEveryPart(every) => self.set_every_part(every.look),
             Ask::SetPart(part) => self.set_part(part),
+            Ask::SetConnector(connector) => self.set_connector(connector),
             Ask::GiveBack { device } => self.hub.give_back(&device),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
