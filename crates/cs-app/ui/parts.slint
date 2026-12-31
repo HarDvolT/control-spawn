@@ -59,16 +59,18 @@ export component Option inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <bool> on;
+    in property <bool> off; // can't be chosen now, and a banner says why
     callback chosen();
     height: 64px;
     border-radius: 16px;
+    opacity: root.off ? 0.5 : 1;
     background: root.on ? Look.text : touch.has-hover ? #FFFFFF12 : transparent;
     animate background { duration: Look.quick; }
     accessible-role: radio-button;
-    accessible-label: root.text;
+    accessible-label: root.off ? root.text + ", not available now" : root.text;
     accessible-checkable: true;
     accessible-checked: root.on;
-    accessible-action-default => { root.chosen(); }
+    accessible-action-default => { if (!root.off) { root.chosen(); } }
     HorizontalLayout {
         padding-left: 18px;
         padding-right: 12px;
@@ -87,12 +89,13 @@ export component Option inherits Rectangle {
         }
     }
     focus := FocusScope {
+        enabled: !root.off;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
             reject
         }
     }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    touch := TouchArea { enabled: !root.off; mouse-cursor: pointer; clicked => { root.chosen(); } }
     if focus.has-focus: Rectangle { border-radius: 16px; border-width: 2px; border-color: #fff; }
 }
 
@@ -100,6 +103,7 @@ export component Button inherits Rectangle {
     in property <string> text;
     in property <bool> main;
     callback clicked();
+    callback escaped();
     height: 44px;
     border-radius: 14px;
     background: root.main ? (touch.has-hover ? #fff : Look.text) : touch.has-hover ? Look.fill-hover : Look.fill;
@@ -121,11 +125,36 @@ export component Button inherits Rectangle {
     focus := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            if (event.text == Key.Escape) { root.escaped(); return accept; }
             reject
         }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: #fff; }
+    // The main button is white, so its ring is dark.
+    if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: root.main ? #5B6070 : #fff; }
+}
+
+// A button that is only a sign, so it has to be told what it is called.
+export component IconButton inherits Rectangle {
+    in property <string> name;
+    in property <image> icon;
+    callback clicked();
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: touch.has-hover ? Look.fill-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+    Image { width: 20px; height: 20px; source: root.icon; colorize: Look.soft; }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if focus.has-focus: Rectangle { border-radius: 12px; border-width: 2px; border-color: #fff; }
 }
 
 // A name and a speed beside the picture, with a line to the fan it is about. The points are in the picture's own

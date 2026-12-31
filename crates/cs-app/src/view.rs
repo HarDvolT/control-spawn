@@ -1,6 +1,7 @@
 //! What the Home page says, worked out from the state. No window in here, so every sentence can be tested.
 
 use crate::devices;
+use crate::health::{self, Service};
 use crate::scene::Rgb;
 use crate::state::{Fan, State};
 
@@ -9,9 +10,12 @@ pub const NO_READING: &str = "No reading";
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Home {
     pub cpu: String,
-    pub cpu_words: &'static str,
+    pub cpu_words: String,
+    /// "No reading" when there is none, as is `load`.
     pub gpu: String,
     pub load: String,
+    /// "Last seen 22:14" when the numbers are old, or empty. The page dims them then.
+    pub seen: String,
     /// One line each, and empty when the PC has no such fan.
     pub radiator: String,
     pub case_fans: String,
@@ -32,6 +36,8 @@ pub struct Row {
     pub value: String,
     pub colour: Rgb,
     pub trouble: bool,
+    /// What it shows is old, or nobody can reach it through its plugin.
+    pub dim: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +53,7 @@ pub enum Icon {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Safety {
     pub title: &'static str,
-    pub words: &'static str,
+    pub words: String,
     pub mood: Mood,
 }
 
@@ -69,18 +75,22 @@ pub fn home(state: &State) -> Home {
     let (radiator, case_fans, pump) = fans(&state.fans);
     Home {
         cpu: degrees(state.system.cpu_temp),
-        cpu_words: match state.system.cpu_temp {
-            None => NO_READING,
-            Some(t) if t < 65.0 => "Running cool",
-            Some(t) if t < 85.0 => "Warm, and that's fine",
-            Some(_) => "Hot",
-        },
-        gpu: degrees(state.system.gpu_temp),
-        load: state.system.cpu_load.map_or("–".into(), |load| format!("{load:.0}%")),
+        cpu_words: health::last_seen(state).unwrap_or_else(|| {
+            match read(state.system.cpu_temp) {
+                None => NO_READING,
+                Some(t) if t < 65.0 => "Running cool",
+                Some(t) if t < 85.0 => "Warm, and that's fine",
+                Some(_) => "Hot",
+            }
+            .into()
+        }),
+        gpu: read(state.system.gpu_temp).map_or(NO_READING.into(), |t| degrees(Some(t))),
+        load: state.system.cpu_load.map_or(NO_READING.into(), |load| format!("{load:.0}%")),
+        seen: health::last_seen(state).unwrap_or_default(),
         radiator,
         case_fans,
         pump,
-        room: devices::in_the_room(state).into_iter().map(|d| d.row).take(MOST_ROWS).collect(),
+        room: room(state),
         scene: running.and_then(|name| shown.iter().position(|s| *s == name)),
         scenes: shown.into_iter().map(str::to_owned).collect(),
         fan_mode: state.fan_mode.clone().unwrap_or_else(|| NO_READING.into()),
@@ -89,8 +99,26 @@ pub fn home(state: &State) -> Home {
     }
 }
 
+/// The card is narrow: beside a name, "Last seen 22:14" would cut it, so here it goes under the name.
+fn room(state: &State) -> Vec<Row> {
+    let seen = health::last_seen(state);
+    let rows = devices::in_the_room(state).into_iter().take(MOST_ROWS).map(|device| {
+        let mut row = device.row;
+        if seen.as_ref() == Some(&row.value) {
+            row.note = std::mem::take(&mut row.value);
+        }
+        row
+    });
+    rows.collect()
+}
+
+/// A failed read can come as 0, and nothing in a running PC is that cold.
+fn read(temperature: Option<f64>) -> Option<f64> {
+    temperature.filter(|t| t.is_finite() && *t > 0.0)
+}
+
 pub fn degrees(value: Option<f64>) -> String {
-    value.map_or("–".into(), |t| format!("{t:.0}°"))
+    read(value).map_or("–".into(), |t| format!("{t:.0}°"))
 }
 
 /// `1268` becomes "1,268 rpm".
@@ -136,7 +164,16 @@ fn scenes(state: &State) -> Vec<&str> {
 
 /// Green only when the service itself says the hand-back stands ready.
 fn safety(state: &State) -> Safety {
-    let say = |title, words, mood| Safety { title, words, mood };
+    let say = |title, words: &str, mood| Safety { title, words: words.into(), mood };
+    if let Some(seen) = health::last_seen(state) {
+        return say("Fan safety unknown", &seen, Mood::Unknown);
+    }
+    if matches!(state.service, Service::Absent | Service::Differs) {
+        return say("Can't check fans", "Not from here", Mood::Bad);
+    }
+    if state.health.bios_lost {
+        return say("Fans at full speed", "Until you restart", Mood::Bad);
+    }
     if state.health.fan_failsafe_active {
         return say("Fans at full speed", "To keep the PC cool", Mood::Bad);
     }
@@ -157,7 +194,8 @@ mod tests {
     #[test]
     fn nothing_known_is_never_shown_as_zero() {
         let home = home(&State { fans: vec![Fan { name: "Radiator".into(), ..Fan::default() }], ..State::default() });
-        assert_eq!((home.cpu.as_str(), home.cpu_words, home.load.as_str()), ("–", NO_READING, "–"));
+        assert_eq!((home.cpu.as_str(), home.cpu_words.as_str()), ("–", NO_READING));
+        assert_eq!((home.gpu.as_str(), home.load.as_str()), (NO_READING, NO_READING));
         assert_eq!((home.radiator.as_str(), home.pump.as_str()), (NO_READING, ""));
         assert_eq!(home.safety.mood, Mood::Unknown, "no green shield without a word from the service");
         assert!(home.room.is_empty() && home.scenes.is_empty() && !home.pretend);
@@ -177,7 +215,7 @@ mod tests {
     #[test]
     fn trouble_is_said_in_words() {
         let mut state = demo::state("Night");
-        state.health = Health { fan_failsafe_active: true, handback: Some("Armed".into()), mock: false };
+        state.health = Health { fan_failsafe_active: true, handback: Some("Armed".into()), ..Health::default() };
         state.fans[1].stalled = true;
         state.system.cpu_temp = Some(91.0);
         if let Some(lamps) = &mut state.lamps {
@@ -185,8 +223,25 @@ mod tests {
         }
         let home = home(&state);
         assert_eq!((home.safety.title, home.safety.mood), ("Fans at full speed", Mood::Bad));
-        assert_eq!((home.case_fans.as_str(), home.cpu_words), ("Not turning", "Hot"));
+        assert_eq!((home.case_fans.as_str(), home.cpu_words.as_str()), ("Not turning", "Hot"));
         assert_eq!((home.room[0].value.as_str(), home.room[0].trouble), ("Not responding", true));
+    }
+
+    #[test]
+    fn old_numbers_say_so_and_the_shield_is_not_green() {
+        let old = home(&demo::in_state("old", "Gaming").unwrap());
+        assert_eq!((old.seen.as_str(), old.cpu_words.as_str()), ("Last seen 22:14", "Last seen 22:14"));
+        assert_eq!((old.safety.mood, old.safety.words.as_str()), (Mood::Unknown, "Last seen 22:14"));
+        let lost = home(&demo::in_state("sensor-lost", "Gaming").unwrap());
+        assert_eq!((lost.cpu.as_str(), lost.cpu_words.as_str()), ("–", NO_READING));
+        assert_eq!(degrees(Some(0.0)), "–", "a failed read is no reading");
+    }
+
+    #[test]
+    fn an_old_row_says_so_under_its_name() {
+        let room = home(&demo::in_state("old", "Gaming").unwrap()).room;
+        assert_eq!((room[0].value.as_str(), room[0].note.as_str()), ("", "Last seen 22:14"));
+        assert!(room.iter().all(|row| !row.value.starts_with("Last seen")));
     }
 
     #[test]
@@ -214,5 +269,15 @@ mod tests {
             ..State::default()
         };
         assert_eq!(home(&scenes_of(&["Away", "Night", "Gaming", "Reading"])).scenes, ["Gaming", "Night", "Away", "Reading"]);
+    }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        for state in crate::nothing::states() {
+            let home = home(&state);
+            assert!(home.room.is_empty() && home.scenes.is_empty());
+            assert_eq!([&home.radiator, &home.case_fans, &home.pump], ["", "", ""]);
+            crate::nothing::nameless(&crate::nothing::said(&home));
+        }
     }
 }

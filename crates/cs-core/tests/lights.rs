@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
+use cs_core::saving::KEEPS;
 use cs_core::service::{Again, HIDDEN, Program, check_in_tests};
 use cs_core::store::{Store, Vault};
 use cs_ipc::core::{Ask, ConnectorLights, EveryPart, Health, LightPart, LightsLook, PartLook, Snapshot, Tried};
@@ -291,6 +292,39 @@ async fn colours_reach_every_device_and_stop_for_today_s_app() {
     let state = openrgb.0.lock().unwrap();
     let heard: std::collections::BTreeSet<u32> = state.heard.iter().copied().collect();
     assert_eq!(heard, [0, 1, 40, 50, 1050, 1051, 1100].into(), "1051 is the card, one zone at a time");
+}
+
+/// A mouse on the list of devices that may save without saying so. It has a connector too, to show that nobody is asked
+/// about it.
+#[tokio::test]
+async fn a_device_on_the_list_is_shown_and_gets_nothing() {
+    let openrgb = whole_pc();
+    let mouse = theirs::board(&[theirs::DIRECT], 0, &[(3, 3, 3), (0, 120, 0)]);
+    let mouse = theirs::called(&mouse, 6, "Logitech", "Logitech Wireless Lightspeed Device");
+    openrgb.0.lock().unwrap().devices.push(mouse);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    let found = until(&door, |s| s.devices.len() == 5 && s.devices.iter().all(|d| d.health != Health::Unknown)).await;
+    let kept: Vec<_> = found.devices.iter().filter(|d| d.health == Health::Unsupported).collect();
+    assert_eq!(kept.len(), 1, "{:#?}", found.devices);
+    assert_eq!(kept[0].reason.as_deref(), Some(KEEPS));
+    assert_eq!(kept[0].zones.as_ref().map(|zones| zones.part), Some(PartKind::Mouse), "it is shown with its lights");
+
+    door.ask(look("Static", Rgb { r: 200, g: 40, b: 30 })).await.unwrap();
+    first_lights(&openrgb, [[200, 40, 30]; 4]).await;
+    let connector = ConnectorLights { device: kept[0].id.clone(), zone: 1, lights: 30 };
+    door.ask(Ask::SetConnector(connector)).await.unwrap_err();
+    // Long enough for the next colours.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    core.abort();
+    let state = openrgb.0.lock().unwrap();
+    assert!(state.colours.iter().all(|colour| colour.1 != 4), "no colour for it");
+    assert_eq!(state.heard.iter().filter(|kind| **kind == 1100).count(), 4, "only the others take our colours");
+    assert!(state.resizes.is_empty());
 }
 
 /// The user searches again in OpenRGB: the devices have other numbers, one is gone, and one is in a mode that saves.

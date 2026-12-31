@@ -5,6 +5,7 @@
 use cs_model::DeviceId;
 use cs_rules::{Name, Rule, When, Why};
 
+use crate::health;
 use crate::state::{Last, RuleList, SeenRule, State};
 
 const PRETEND: &str = "Pretend rules, to show how this page reads. Rules can't be made or changed here yet. A rule \
@@ -36,7 +37,7 @@ pub struct Row {
 
 pub fn page(state: &State) -> Page {
     let Some(list) = &state.rules else { return Page { empty: LATER, ..Page::default() } };
-    let rows: Vec<Row> = list.rules.iter().map(|seen| row(list, seen)).collect();
+    let rows: Vec<Row> = list.rules.iter().map(|seen| row(list, seen, health::seen_at(state))).collect();
     let count = match (rows.len(), rows.iter().filter(|r| r.on).count()) {
         (0, _) => String::new(),
         (1, on) => format!("1 rule, {}", if on == 1 { "on" } else { "off" }),
@@ -45,14 +46,20 @@ pub fn page(state: &State) -> Page {
     Page { words: PRETEND, count, empty: if rows.is_empty() { NONE_YET } else { "" }, rows }
 }
 
-fn row(list: &RuleList, seen: &SeenRule) -> Row {
+fn row(list: &RuleList, seen: &SeenRule, old: Option<&str>) -> Row {
     let name = |wanted: Name| match wanted {
         Name::Device(id) => list.names.get(&id.to_string()).cloned(),
         Name::Reading(reading) => list.names.get(reading).cloned(),
     };
     let rule = &seen.rule;
     let sentence = rule.sentence(name);
-    let last = last(list, rule, &seen.last);
+    // With old news nobody knows that a rule still runs.
+    let last = match (old, &seen.last) {
+        (Some(at), Last::Running { since }) if rule.enabled => {
+            format!("At {at} it was running since {since}, because {}.", because(list, &rule.when))
+        }
+        _ => last(list, rule, &seen.last),
+    };
     // A rule about heat that only changes lights could be taken for one that cools.
     let note = match rule.when {
         When::ReadingOver { .. } | When::Device(_) => "It can't change the fans.",
@@ -180,6 +187,14 @@ mod tests {
     }
 
     #[test]
+    fn old_news_does_not_say_that_a_rule_runs_now() {
+        let old = demo::in_state("old", "Gaming").unwrap();
+        let running: Vec<String> = page(&old).rows.into_iter().map(|row| row.last).collect();
+        assert!(running.iter().any(|last| last.starts_with("At 22:14 it was running since 14:05")));
+        assert!(!running.iter().any(|last| last.starts_with("Running")));
+    }
+
+    #[test]
     fn counts_one_and_thirty() {
         for (n, words) in [(1, "1 rule, on"), (9, "9 rules, 8 on"), (30, "30 rules, 27 on")] {
             let page = pretend(n);
@@ -257,6 +272,15 @@ mod tests {
         assert_eq!(rows[0].sentence, "When the PC is locked, turn the desk lamp off, and go back when it ends.");
         for row in &rows {
             assert!(!row.spoken.contains("com.controlspawn"), "{}", row.spoken);
+        }
+    }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        for state in crate::nothing::states() {
+            let page = page(&state);
+            assert!(page.rows.is_empty());
+            crate::nothing::nameless(&crate::nothing::said(&page));
         }
     }
 }

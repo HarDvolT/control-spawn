@@ -9,6 +9,7 @@ use cs_ipc::core::Snapshot;
 use cs_rules::{Rule, Why};
 use serde::Deserialize;
 
+use crate::health::{CoreLink, Service};
 use crate::history::{History, Sample};
 use crate::scene::LIGHTS;
 
@@ -40,9 +41,14 @@ pub struct State {
     /// The user's own rules. Neither the service nor the core has any yet, so only the pretend PC fills this.
     #[serde(skip)]
     pub rules: Option<RuleList>,
-    /// Only the new core answers. Nothing is known about fans and temperatures then.
+    /// Whether the service is heard now. A message that came is fresh.
     #[serde(skip)]
-    pub alone: bool,
+    pub service: Service,
+    #[serde(skip)]
+    pub core_link: CoreLink,
+    /// Why this window may only look. Nothing real says so yet, so only the pretend PC fills this.
+    #[serde(skip)]
+    pub read_only: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -244,4 +250,8 @@ pub struct Health {
     pub mock: bool,
     pub fan_failsafe_active: bool,
     pub handback: Option<String>,
+    pub last_failsafe_reason: Option<String>,
+    /// Today's service doesn't say this, so only the pretend PC fills it.
+    #[serde(skip)]
+    pub bios_lost: bool,
 }

@@ -14,7 +14,7 @@ use cs_model::DeviceId;
 use cs_model::control::{Control, Moment, Source, Until, Want};
 use serde::{Deserialize, Serialize};
 
-use crate::rule::{BadRule, DeviceEvent, Do, Rule, RuleId, WhenOver};
+use crate::rule::{BadRule, DeviceEvent, Do, Rule, RuleId, WhenOver, same_name};
 use crate::saved::fits;
 use crate::watch::{LocalClock, Signal, Watch};
 
@@ -183,6 +183,24 @@ impl Engine {
         }
         self.entries = kept;
         (happened, refused)
+    }
+
+    /// The scene has a new name. A rule that shows it runs on. Call it before [`Engine::set_rules`] with the renamed
+    /// rules, which would end that rule as a changed one, and beside `Control::rename_scene`.
+    pub fn rename_scene(&mut self, from: &str, to: &str) {
+        for e in &mut self.entries {
+            e.rule.rename_scene(from, to);
+        }
+        if let Some(held) = self.held.as_mut().filter(|held| same_name(&held.scene, from)) {
+            held.scene = to.to_owned();
+        }
+        for asked in self.asked.iter_mut().chain(&mut self.later) {
+            if let Source::Scene(name) = &mut asked.source
+                && same_name(name, from)
+            {
+                *name = to.to_owned();
+            }
+        }
     }
 
     /// What to keep for [`Engine::restore`].
@@ -455,8 +473,7 @@ fn by(id: &RuleId) -> Source {
 }
 
 fn find<'a>(scenes: &'a [Scene], name: &str) -> Option<&'a Scene> {
-    let name = name.to_lowercase();
-    scenes.iter().find(|s| s.name.to_lowercase() == name)
+    scenes.iter().find(|s| same_name(&s.name, name))
 }
 
 #[cfg(test)]
@@ -897,6 +914,27 @@ mod tests {
             pc.locked = false;
             pc.tick();
             assert_eq!(pc.shows(1), if then == Stay { 10 } else { 80 });
+        }
+    }
+
+    #[test]
+    fn a_renamed_scene_goes_on_and_still_lets_go_of_a_device() {
+        for then in [GoBackWhenItEnds, Stay] {
+            let mut pc = ends_by(then, to("Night"));
+            pc.tick();
+            pc.engine.rename_scene("night", "Dark");
+            pc.control.rename_scene("Night", "Dark");
+            pc.scenes.iter_mut().filter(|s| s.name == "Night").for_each(|s| s.name = "Dark".into());
+            let mut renamed: Vec<Rule> = pc.engine.entries.iter().map(|e| e.rule.clone()).collect();
+            assert!(renamed.iter().any(|rule| rule.action == to("Dark")));
+            renamed.iter_mut().for_each(|rule| assert!(!rule.rename_scene("Night", "Dark"), "nothing has the old name"));
+            assert_eq!(pc.engine.set_rules(&mut pc.control, renamed), (vec![], vec![]));
+            assert_eq!(pc.tick(), [], "{then:?}: nothing starts or ends");
+            assert_eq!((pc.shows(1), pc.shows(2)), (10, 10));
+            pc.allowed.remove(&lamp(2));
+            pc.tick();
+            assert_eq!(pc.shows(1), 10);
+            assert_ne!(pc.shows(2), 10, "{then:?}");
         }
     }
 

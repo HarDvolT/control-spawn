@@ -484,10 +484,12 @@ impl Core {
         let scenes = self.scenes.as_ref().ok_or_else(unread)?;
         let scene = scenes.find(name).cloned();
         let scene = scene.ok_or_else(|| RpcError::new(rpc::code::INVALID_PARAMS, "There is no scene with that name."))?;
-        let mut skipped = self.hub.start_scene(&scene.name, &scene.lamps);
+        let mut skipped = Vec::new();
+        // First, because it can fail: then no lamp has changed.
+        self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
+        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps));
         self.rules_scene_picked();
         self.keep_control();
-        self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
         Ok(Started { skipped })
     }
 
@@ -540,16 +542,37 @@ impl Core {
 
     fn save_scene(&mut self, scene: Scene) -> Result<(), RpcError> {
         let name = scene.name.clone();
-        match self.change_scenes(|scenes| scenes.put(scene))? {
+        let old = self.scenes.as_ref().and_then(|scenes| scenes.find(&name)).map(|old| old.name.clone());
+        match old {
             // Only the capitals can differ.
-            Some(old) if old != name => self.scene_is_now(&old, Some(&name)),
-            _ => Ok(()),
+            Some(old) if old != name => self.scene_with_new_name(&old, &name, |scenes| scenes.put(scene).map(drop)),
+            _ => self.change_scenes(|scenes| scenes.put(scene)).map(drop),
         }
     }
 
     fn rename_scene(&mut self, name: &str, to: &str) -> Result<(), RpcError> {
-        let old = self.change_scenes(|scenes| scenes.rename(name, to))?;
-        self.scene_is_now(&old, Some(to))
+        // Tried on a copy first, so that a name that can't be used writes nothing.
+        let old = self.scenes.clone().ok_or_else(unread)?.rename(name, to);
+        let old = old.map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why))?;
+        self.scene_with_new_name(&old, to, |scenes| scenes.rename(name, to).map(drop))
+    }
+
+    /// The rules that show the scene get its new name too, or neither has it: nobody would know that a rule died of it.
+    /// Should the power go between the two files, the rule names a scene that isn't there and says so. Picking the scene
+    /// again repairs it.
+    fn scene_with_new_name(
+        &mut self,
+        old: &str,
+        new: &str,
+        change: impl FnOnce(&mut SavedScenes) -> Result<(), Refused>,
+    ) -> Result<(), RpcError> {
+        let rules = self.rename_in_rules(old, new)?;
+        if let Err(why) = self.change_scenes(change) {
+            self.keep_old_rules(rules);
+            return Err(why);
+        }
+        self.renamed_in_rules(rules, old, new);
+        self.scene_is_now(old, Some(new))
     }
 
     fn delete_scene(&mut self, name: &str) -> Result<(), RpcError> {
@@ -863,7 +886,8 @@ fn not_kept(what: &str, why: &io::Error) -> RpcError {
 
 #[cfg(test)]
 mod tests {
-    use cs_model::PartKind;
+    use cs_model::{CapabilityKind, PartKind};
+    use cs_plugin_protocol::messages::HealthState;
 
     use super::*;
     use crate::lights::FRAME;
@@ -1053,6 +1077,22 @@ mod tests {
         std::fs::create_dir(folder.join("scenes.new")).unwrap();
         assert_eq!(core.delete_scene("Mine").unwrap_err().code, rpc::code::INTERNAL);
         assert_eq!(count(&core), Some(7));
+
+        // Neither does a scene start for the lamps when the look of the PC's lights couldn't be kept.
+        core.colour_memory_too();
+        core.lights.are(&[device("memory", PartKind::Memory, 10)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        let lamp: DeviceId = "com.example.lamp:1".parse().unwrap();
+        let now = core.now();
+        let (name, capabilities) = ("Desk".to_owned(), vec![CapabilityKind::Light]);
+        core.hub.heard(Event::Added { device: lamp.clone(), name, model: None, capabilities }, now);
+        core.hub.heard(Event::Health { device: lamp, state: HealthState::Online, reason: None }, now);
+        std::fs::create_dir(folder.join("lights.new")).unwrap();
+        assert_eq!(core.start_scene("Work").unwrap_err().code, rpc::code::INTERNAL);
+        assert_eq!(core.hub.next_change(now), None);
+        std::fs::remove_dir(folder.join("lights.new")).unwrap();
+        core.start_scene("Work").unwrap();
+        assert!(core.hub.next_change(now).is_some());
 
         std::fs::remove_file(folder.join("scenes.json")).unwrap();
         std::fs::create_dir(folder.join("scenes.json")).unwrap();

@@ -92,6 +92,11 @@ impl SavedRules {
         Ok(())
     }
 
+    /// False when no rule shows that scene.
+    pub fn rename_scene(&mut self, from: &str, to: &str) -> bool {
+        self.list.iter_mut().fold(false, |any, rule| rule.rename_scene(from, to) | any)
+    }
+
     pub fn delete(&mut self, id: &RuleId) -> Result<(), String> {
         let at = self.list.iter().position(|rule| rule.id == *id).ok_or("There is no rule with that id.")?;
         self.list.remove(at);

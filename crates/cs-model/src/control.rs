@@ -219,6 +219,11 @@ impl Control {
         self.requests.len() != before
     }
 
+    /// This device isn't a lamp any more. Whatever was asked of the lamp, by hand too, isn't meant for what it is now.
+    pub fn forget(&mut self, device: &DeviceId) {
+        self.requests.retain(|r| r.device != *device);
+    }
+
     /// Drops requests whose time has passed. True when one was dropped.
     pub fn expire(&mut self, now: Moment) -> bool {
         let before = self.requests.len();

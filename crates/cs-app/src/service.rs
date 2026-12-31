@@ -17,12 +17,16 @@ pub enum News {
     State(Box<State>),
     /// It was there and has stopped talking, or it never answered.
     Gone,
+    /// It answers, and speaks another version.
+    Differs,
 }
 
 /// The first push holds an hour of history, about half a megabyte.
 const LONGEST_LINE: usize = 8 * 1024 * 1024;
-/// It pushes once a second.
-const SILENCE: Duration = Duration::from_secs(6);
+/// It pushes once a second. After this long what it said counts as old.
+const SILENCE: Duration = Duration::from_secs(5);
+/// What the service answers a hello of another version, word for word as in `PipeServer.cs`.
+const MISMATCH: &str = "Protocol version or client mismatch.";
 const TRY_AGAIN: [Duration; 4] =
     [Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(5)];
 
@@ -30,6 +34,7 @@ const TRY_AGAIN: [Duration; 4] =
 pub async fn follow(mut tell: impl FnMut(News) -> bool) {
     let mut tries = 0;
     loop {
+        let mut news = News::Gone;
         if let Ok(pipe) = open().await {
             let mut heard = false;
             let end = listen(pipe, |state| {
@@ -37,14 +42,16 @@ pub async fn follow(mut tell: impl FnMut(News) -> bool) {
                 tell(News::State(Box::new(state)))
             })
             .await;
-            if let Ok(End::NobodyLeft) = end {
-                return;
+            match end {
+                Ok(End::NobodyLeft) => return,
+                Ok(End::Differs) => news = News::Differs,
+                Ok(End::Closed) | Err(_) => {}
             }
             if heard {
                 tries = 0;
             }
         }
-        if !tell(News::Gone) {
+        if !tell(news) {
             return;
         }
         sleep(TRY_AGAIN[tries.min(TRY_AGAIN.len() - 1)]).await;
@@ -56,6 +63,7 @@ pub async fn follow(mut tell: impl FnMut(News) -> bool) {
 pub enum End {
     Closed,
     NobodyLeft,
+    Differs,
 }
 
 /// One connection, from hello to its end.
@@ -86,6 +94,9 @@ where
                     if !tell(state) {
                         return Ok(End::NobodyLeft);
                     }
+                }
+                Ok(FromService::Response(answer)) if !answer.ok && answer.error.as_deref() == Some(MISMATCH) => {
+                    return Ok(End::Differs);
                 }
                 Ok(FromService::Response(answer)) if !answer.ok => {
                     return Err(io::Error::other(answer.error.unwrap_or_else(|| "the service said no".into())));
@@ -163,6 +174,14 @@ mod tests {
         assert_eq!(highest(&states[0]), "Highest 41 °C, just now");
         assert_eq!(highest(&states[1]), "Highest 42 °C, just now");
         assert!(states[1].history != states[0].history && states[1].samples.is_empty());
+    }
+
+    #[tokio::test]
+    async fn another_version_is_told_apart_from_trouble() {
+        let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+        let answer = format!("{{\"id\":1,\"ok\":false,\"error\":\"{MISMATCH}\",\"type\":\"response\"}}\n");
+        theirs.write_all(answer.as_bytes()).await.unwrap();
+        assert_eq!(listen(ours, |_| true).await.unwrap(), End::Differs);
     }
 
     #[tokio::test(start_paused = true)]

@@ -223,6 +223,17 @@ pub enum WhenOver {
 }
 
 impl Rule {
+    /// True when the rule shows that scene, and now has its new name.
+    pub fn rename_scene(&mut self, from: &str, to: &str) -> bool {
+        match &mut self.action {
+            Do::Scene(name) if same_name(name, from) => {
+                *name = to.to_owned();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn check(&self) -> Result<(), BadRule> {
         match &self.when {
             When::Time(_) | When::PcLocked | When::GameRuns => {}
@@ -254,6 +265,11 @@ impl Rule {
             _ => Ok(()),
         }
     }
+}
+
+/// Scenes have the same name in any capitals.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// Without `.exe` and spaces around it.

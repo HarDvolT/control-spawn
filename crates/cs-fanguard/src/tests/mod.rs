@@ -127,7 +127,8 @@ fn every_beat_is_answered_and_a_beating_guardian_is_left_alone() {
     assert_eq!(world.watchdog.state(), State::Armed);
     assert_eq!((world.process.kills, world.chip.writes.len()), (0, 0));
     let answers: Vec<String> = (1..=60).map(|n| format!("beat {n}")).collect();
-    assert_eq!(world.pipe.said[1..], answers);
+    assert_eq!(world.pipe.said[..2], ["ready", "armed"]);
+    assert_eq!(world.pipe.said[2..], answers);
 }
 
 #[test]
@@ -203,15 +204,15 @@ fn a_guardian_that_dies_before_the_first_step_still_gets_the_chip_put_back() {
 fn nonsense_and_words_out_of_turn_end_the_guardian() {
     type Case = (fn() -> World, &'static [&'static str]);
     let cases: [Case; 10] = [
-        (World::new, &["armed"]),
-        (World::ready, &["beat 1"]),
+        (World::new, &["armed {t}"]),
+        (World::ready, &["beat 1 {t}"]),
         (World::ready, &["released"]),
         (World::ready, &["hello"]),
-        (World::armed, &["armed"]),
-        (World::armed, &["beat 5", "beat 5"]),
-        (World::armed, &["beat 5", "beat 4"]),
+        (World::armed, &["armed {t}"]),
+        (World::armed, &["beat 5 {t}", "beat 5 {t}"]),
+        (World::armed, &["beat 5 {t}", "beat 4 {t}"]),
         (World::armed, &["stop"]),
-        (World::armed, &["released", "beat 1"]),
+        (World::armed, &["released", "beat 1 {t}"]),
         (World::armed, &["released", "released"]),
     ];
     for (start, lines) in cases {
@@ -234,7 +235,7 @@ fn a_late_guardian_cant_talk_it_out_of_handing_back() {
     world.run(31);
     assert_eq!(world.watchdog.state(), State::HandingBack);
     let said = world.pipe.said.len();
-    for line in ["released", "armed", "beat 9", "stop"] {
+    for line in ["released", "armed {t}", "beat 9 {t}", "stop"] {
         world.send(line);
         assert_eq!(world.step().state, State::HandingBack, "{line}");
     }
@@ -251,7 +252,7 @@ fn released_and_read_back_ends_the_counting() {
     assert_eq!(world.step().state, State::Watching);
     assert_eq!(world.run(600).state, State::Watching);
     // And it may arm again.
-    world.send("armed");
+    world.send_armed();
     assert_eq!(world.step().state, State::Armed);
 }
 
@@ -277,10 +278,10 @@ fn released_over_a_chip_that_is_still_driven_is_not_believed() {
 #[test]
 fn armed_again_before_the_second_look_is_no_false_release() {
     let mut world = World::armed();
-    // Its new speeds are on the chip, and its `armed` hasn't arrived.
+    // The chip reads as driven, and the `armed` that follows arrives a step later.
     world.send("released");
     world.step();
-    world.send("armed");
+    world.send_armed();
     let report = world.step();
     assert_eq!((report.state, report.cause), (State::Armed, None));
 }
@@ -333,7 +334,7 @@ fn words_after_stop_end_the_guardian() {
     world.chip.busy = true;
     world.send("stop");
     world.step();
-    world.send("armed");
+    world.send_armed();
     assert_eq!(world.step().cause, Some(Cause::Nonsense));
     assert!(world.process.ended);
 }
@@ -359,7 +360,7 @@ fn a_guardian_that_hands_back_on_waking_is_not_killed() {
     world.chip.regs = bios();
     world.send("released");
     world.step();
-    world.send("armed");
+    world.send_armed();
     world.step();
     for _ in 0..10 {
         world.send_beat();
@@ -501,6 +502,182 @@ fn a_chip_that_is_gone_is_given_up_only_when_nothing_was_ever_written() {
         world.pipe.closed = true;
         let report = world.run(100);
         assert_eq!(report.state, if wrote { State::HandingBack } else { State::Done });
+    }
+}
+
+/// A beat stamped so long before the step that reads it, as behind a late pipe.
+fn late_beat(world: &mut World, number: u64, ago: u128) {
+    let line = format!("beat {number} {}", world.stamp() - ago);
+    world.send(&line);
+}
+
+#[test]
+fn a_line_counts_from_when_it_was_sent() {
+    let mut world = World::armed();
+    world.run(25);
+    late_beat(&mut world, 1, 2_000);
+    // 2 s old when read, so 1 s is left.
+    assert_eq!(world.step().cause, None);
+    assert_eq!(world.run(9).cause, None);
+    assert_eq!(world.step().cause, Some(Cause::Silent));
+}
+
+/// What seed 7584 of the long run showed: the last beat came 3.7 s late, and the 3 s started again when it did.
+#[test]
+fn a_beat_that_is_older_than_three_seconds_gives_no_more_time() {
+    let mut world = World::armed();
+    world.run(28);
+    late_beat(&mut world, 1, 2_900);
+    assert_eq!(world.step().cause, None, "2.9 s old");
+    assert_eq!(world.step().cause, Some(Cause::Silent));
+
+    let mut world = World::armed();
+    world.run(20);
+    // Stamped before the `armed` that was read: a clock that goes back.
+    late_beat(&mut world, 1, 3_700);
+    assert_eq!(world.step().cause, Some(Cause::Nonsense));
+}
+
+#[test]
+fn an_armed_that_is_too_old_is_not_answered() {
+    for (ago, answered) in [(2_900, true), (3_000, false)] {
+        let mut world = World::ready();
+        let line = format!("armed {}", world.stamp() - ago);
+        world.send(&line);
+        let report = world.step();
+        assert_eq!(world.said("armed"), usize::from(answered), "{ago}");
+        assert_eq!(report.cause, (!answered).then_some(Cause::Silent), "{ago}");
+    }
+}
+
+#[test]
+fn a_time_ahead_of_ours_or_going_back_is_nonsense() {
+    // A step ahead counts as now: the 3 s start at the step that reads it.
+    let mut world = World::armed();
+    let line = format!("beat 1 {}", world.stamp() + 1_000);
+    world.send(&line);
+    assert_eq!(world.step().cause, None);
+    assert_eq!(world.run(29).cause, None);
+    assert_eq!(world.step().cause, Some(Cause::Silent));
+
+    let mut world = World::armed();
+    let line = format!("beat 1 {}", world.stamp() + 1_001);
+    world.send(&line);
+    assert_eq!(world.step().cause, Some(Cause::Nonsense));
+
+    let mut world = World::armed();
+    let at = world.stamp();
+    for (number, at, cause) in [(1, at, None), (2, at, None), (3, at - 1, Some(Cause::Nonsense))] {
+        world.send(&format!("beat {number} {at}"));
+        assert_eq!(world.step().cause, cause, "{number}");
+    }
+
+    // Also from one arming to the next.
+    let mut world = World::armed();
+    world.send_beat();
+    world.step();
+    world.chip.regs = bios();
+    world.send("released");
+    world.step();
+    world.send("armed 1");
+    assert_eq!(world.step().cause, Some(Cause::Nonsense));
+}
+
+#[test]
+fn a_beat_sent_before_a_sleep_and_read_after_it_is_no_hang() {
+    let mut world = World::armed();
+    world.send_beat();
+    world.sleep(8 * 3600);
+    assert_eq!(world.step().cause, None);
+    assert_eq!(world.run(10).cause, None);
+}
+
+#[test]
+fn waiting_is_said_about_once_a_second_until_ready() {
+    let mut world = World::new();
+    world.owner.claim = Claim::Held;
+    world.step();
+    assert_eq!(world.pipe.said, ["waiting"], "at once");
+    world.run(100);
+    assert!((10..=12).contains(&world.said("waiting")), "{:?}", world.pipe.said);
+    world.owner.claim = Claim::Ours;
+    world.step();
+    let waits = world.said("waiting");
+    world.run(100);
+    assert_eq!((world.said("ready"), world.said("waiting")), (1, waits));
+}
+
+#[test]
+fn a_chip_that_takes_no_writes_is_waited_for_aloud() {
+    let mut world = World::new();
+    world.drive();
+    world.chip.busy = true;
+    world.run(100);
+    assert!(!world.said_ready() && world.said("waiting") >= 10);
+    world.chip.busy = false;
+    world.step();
+    assert!(world.said_ready() && world.safe());
+}
+
+#[test]
+fn a_baseline_that_cant_be_read_for_a_moment_is_not_lost() {
+    let mut world = World::new();
+    world.drive();
+    world.store.0.baseline = Stored::Unreadable;
+    assert_eq!(world.run(20).trouble, Some(Trouble::BaselineUnreadable));
+    assert!(!world.said_ready() && world.chip.writes.is_empty());
+    world.store.0.baseline = Stored::Bytes(baseline_bytes(&bios()));
+    world.step();
+    assert!(world.said_ready());
+    assert_eq!(world.chip.regs, bios());
+}
+
+#[test]
+fn a_baseline_that_stays_unreadable_for_two_seconds_is_lost() {
+    let mut world = World::new();
+    world.store.0.baseline = Stored::Unreadable;
+    assert_eq!(world.run(20).trouble, Some(Trouble::BaselineUnreadable));
+    assert!(world.chip.writes.is_empty());
+    world.step();
+    assert!(world.said_ready());
+    assert_eq!(world.chip.regs, [FULL; 7]);
+}
+
+#[test]
+fn a_guardian_that_dies_while_the_baseline_is_unreadable_still_gets_the_chip_put_back() {
+    let mut world = World::new();
+    world.drive();
+    world.store.0.baseline = Stored::Unreadable;
+    world.pipe.closed = true;
+    assert_eq!(world.run(10).state, State::HandingBack);
+    assert!(world.chip.writes.is_empty());
+    finish(&mut world);
+    assert_eq!(world.chip.regs, [FULL; 7]);
+}
+
+#[test]
+fn nothing_is_written_while_todays_service_runs() {
+    let mut world = World::new();
+    world.old_service.running = true;
+    world.drive();
+    assert_eq!(world.run(100).trouble, Some(Trouble::OldServiceRuns));
+    assert!(!world.said_ready() && world.chip.writes.is_empty());
+    world.old_service.running = false;
+    world.step();
+    assert!(world.said_ready() && world.safe());
+}
+
+#[test]
+fn a_guardian_that_goes_while_todays_service_runs_leaves_the_fans_alone() {
+    type Gone = fn(&mut World);
+    let ways: [Gone; 3] = [|w| w.pipe.closed = true, |w| w.process.ended = true, |w| w.send("stop")];
+    for gone in ways {
+        let mut world = World::new();
+        world.old_service.running = true;
+        world.drive();
+        gone(&mut world);
+        finish(&mut world);
+        assert!(world.chip.writes.is_empty());
     }
 }
 

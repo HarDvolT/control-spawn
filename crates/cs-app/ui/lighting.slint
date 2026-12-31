@@ -1,5 +1,6 @@
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Option, Button, Slider, Switch, Entry } from "parts.slint";
+import { EmptyCard, EmptyRow } from "health.slint";
 
 export struct EffectRow { name: string, c0: color, c1: color, c2: color, c3: color, c4: color }
 export struct FoundRow { name: string, words: string, trouble: bool, asks: bool }
@@ -84,16 +85,18 @@ export component ColourPicker inherits VerticalLayout {
 component EffectTile inherits Rectangle {
     in property <EffectRow> effect;
     in property <bool> on;
+    in property <bool> off; // can't be chosen now, and the panel says why
     callback chosen();
     height: 64px;
     border-radius: 16px;
+    opacity: root.off ? 0.5 : 1;
     background: root.on ? Look.text : touch.has-hover ? #FFFFFF12 : transparent;
     animate background { duration: Look.quick; }
     accessible-role: radio-button;
-    accessible-label: root.effect.name;
+    accessible-label: root.off ? root.effect.name + ", not available now" : root.effect.name;
     accessible-checkable: true;
     accessible-checked: root.on;
-    accessible-action-default => { root.chosen(); }
+    accessible-action-default => { if (!root.off) { root.chosen(); } }
     VerticalLayout {
         alignment: center;
         spacing: 9px;
@@ -114,12 +117,13 @@ component EffectTile inherits Rectangle {
         }
     }
     focus := FocusScope {
+        enabled: !root.off;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
             reject
         }
     }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    touch := TouchArea { enabled: !root.off; mouse-cursor: pointer; clicked => { root.chosen(); } }
     if focus.has-focus: Rectangle { border-radius: 16px; border-width: 2px; border-color: #fff; }
 }
 
@@ -168,6 +172,12 @@ component Spot inherits Rectangle {
 
 export component LightingPage inherits Rectangle {
     in property <bool> low;
+    in property <length> top;
+    in property <string> locked; // why nothing can be changed, or empty
+    in property <EmptyRow> empty;
+    callback open-page(int);
+    // A low window with a banner over it: the panel has to draw closer together.
+    private property <bool> tight: root.low && root.top > 84px;
     in property <[EffectRow]> effects; // six for the bar, then the rest
     in property <[FoundRow]> found; // real parts, by the names they give themselves
     in property <bool> can-colour;
@@ -190,7 +200,7 @@ export component LightingPage inherits Rectangle {
 
     private property <bool> more;
     private property <bool> dark: root.look.effect == root.effects.length - 1; // Off is the last one
-    private property <[string]> names: ["Case fans", "Radiator", "Pump", "Memory", "Graphics card", "Board sign"];
+    in property <[string]> names; // of the parts
     // A click beside the dots goes back to the whole PC.
     TouchArea { clicked => { root.more = false; root.pick(-1); } }
 
@@ -205,9 +215,17 @@ export component LightingPage inherits Rectangle {
     }
 
     // Beside the PC only where there is room for it.
+    if root.empty.button != "": EmptyCard {
+        x: 32px;
+        y: root.top;
+        width: 260px;
+        empty: root.empty;
+        act => { root.open-page(root.empty.page); }
+    }
+
     if root.found.length > 0 && root.width >= 1240px && !root.low: Glass {
         x: 32px;
-        y: 104px;
+        y: root.top;
         width: 300px;
         height: min(list.preferred-height, root.height - self.y - 148px);
         TouchArea { }
@@ -222,7 +240,7 @@ export component LightingPage inherits Rectangle {
                     Label { text: "Parts with lights"; font-size: 20px; font-weight: 500; }
                     Label { text: "Found through OpenRGB"; font-size: 14px; color: Look.muted; }
                 }
-                if root.can-colour: VerticalLayout {
+                if root.can-colour && root.locked == "": VerticalLayout {
                     HorizontalLayout {
                         Label { text: "Set their colours here"; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
                         Switch { name: "Set their colours here"; on: root.colours; flipped(on) => { root.set-colours(on); } }
@@ -248,39 +266,40 @@ export component LightingPage inherits Rectangle {
 
     Glass {
         x: root.width - self.width - 32px;
-        y: root.low ? 84px : 104px;
+        y: root.top;
         width: 340px;
         height: panel.preferred-height;
         TouchArea { }
         panel := VerticalLayout {
-            padding: root.low ? 20px : 28px;
-            spacing: root.low ? 10px : 20px;
+            padding: root.tight ? 12px : root.low ? 20px : 28px;
+            spacing: root.tight ? 5px : root.low ? 10px : 20px;
             HorizontalLayout {
                 spacing: 12px;
                 VerticalLayout {
                     horizontal-stretch: 1;
                     Label { text: root.part < 0 ? "Whole PC" : root.names[root.part]; font-size: 24px; font-weight: 500; }
-                    Label {
+                    if !root.tight: Label {
                         text: root.part < 0 ? "Click a dot to pick one part" : root.look.left-alone ? "Keeps its own colours for now" : root.look.missing ? "No lights found here" : root.look.own ? "Has its own look" : "Follows the whole PC";
                         font-size: 14px;
                         color: Look.muted;
                     }
                 }
-                if root.part >= 0 && root.look.own: VerticalLayout {
+                if root.part >= 0 && root.look.own && root.locked == "": VerticalLayout {
                     alignment: center;
                     Button { text: "Follow"; clicked => { root.follow(); } }
                 }
             }
             // Where the list of parts has no room.
-            if root.can-colour && (root.low || root.width < 1240px): HorizontalLayout {
+            if root.locked != "": Label { text: root.locked; color: Look.soft; wrap: word-wrap; overflow: clip; }
+            if root.can-colour && root.locked == "" && (root.low || root.width < 1240px): HorizontalLayout {
                 Label { text: "Set the colours here"; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
                 Switch { height: 30px; name: "Set the colours here"; on: root.colours; flipped(on) => { root.set-colours(on); } }
             }
-            if root.connectors.length > 0 && (root.low || root.width < 1240px): Button {
+            if root.connectors.length > 0 && root.locked == "" && (root.low || root.width < 1240px): Button {
                 text: "How many lights?";
                 clicked => { root.asking = true; }
             }
-            if root.look.picks-colour: ColourPicker {
+            if root.look.picks-colour && root.locked == "": ColourPicker {
                 low: root.low;
                 colour: root.look.colour;
                 code: root.look.code;
@@ -293,7 +312,7 @@ export component LightingPage inherits Rectangle {
                 color: Look.soft;
                 wrap: word-wrap;
             }
-            if !root.dark: VerticalLayout {
+            if !root.dark && root.locked == "": VerticalLayout {
                 HorizontalLayout {
                     Label { text: "Brightness"; font-weight: 500; horizontal-stretch: 1; }
                     Label { text: round(root.look.brightness * 100) + "%"; color: Look.muted; }
@@ -305,7 +324,7 @@ export component LightingPage inherits Rectangle {
                     moved(v) => { root.brightness(v); }
                 }
             }
-            if root.look.effect != 0 && !root.dark: VerticalLayout {
+            if root.look.effect != 0 && !root.dark && root.locked == "": VerticalLayout {
                 HorizontalLayout {
                     Label { text: "Speed"; font-weight: 500; horizontal-stretch: 1; }
                     Label { text: round(root.look.speed * 100) + "%"; color: Look.muted; }
@@ -320,7 +339,7 @@ export component LightingPage inherits Rectangle {
         }
     }
 
-    if root.more: Glass {
+    if root.more && root.locked == "": Glass {
         x: root.width - self.width - 32px;
         y: root.height - 124px - 16px - self.height;
         width: min(720px, root.width - 64px);
@@ -360,9 +379,10 @@ export component LightingPage inherits Rectangle {
                 preferred-width: 0px;
                 effect: root.effects[i];
                 on: root.look.effect == i;
+                off: root.locked != "";
                 chosen => { root.effect(i); }
             }
-            VerticalLayout {
+            if root.locked == "": VerticalLayout {
                 padding-left: 10px;
                 alignment: center;
                 Button {

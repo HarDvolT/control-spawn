@@ -7,3 +7,4 @@ docs/*_log.txt
 docs/*last_message*.md
 docs/live-observe.*
 target/
+__pycache__/

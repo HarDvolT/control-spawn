@@ -61,7 +61,9 @@ pub struct Guard {
     pub orders: Lines,
     /// To the guardian.
     pub replies: Lines,
+    waiting: u32,
     ready: bool,
+    armed: u32,
     answered: Option<u64>,
     /// Its takeover was counted.
     pub counted: bool,
@@ -104,13 +106,19 @@ impl Guards {
         };
         while guard.replies.front().is_some_and(|(due, _)| *due <= now) {
             let Some((_, line)) = guard.replies.pop_front() else { break };
-            if line == "ready" {
-                guard.ready = true;
-            } else if let Some(number) = line.strip_prefix("beat ").and_then(|n| n.parse().ok()) {
-                guard.answered = Some(number);
+            match line.as_str() {
+                "waiting" => guard.waiting += 1,
+                "ready" => guard.ready = true,
+                "armed" => guard.armed += 1,
+                _ => {
+                    if let Some(number) = line.strip_prefix("beat ").and_then(|n| n.parse().ok()) {
+                        guard.answered = Some(number);
+                    }
+                }
             }
         }
-        GuardNews { generation, alive: true, ready: guard.ready, answered: guard.answered }
+        let Guard { waiting, ready, armed, answered, .. } = *guard;
+        GuardNews { generation, alive: true, waiting, ready, armed, answered }
     }
 }
 
@@ -162,7 +170,9 @@ impl GuardLink for Link<'_> {
             fuse: Cell::new(u32::MAX),
             orders: Lines::new(),
             replies: Lines::new(),
+            waiting: 0,
             ready: false,
+            armed: 0,
             answered: None,
             counted: false,
         });
@@ -170,12 +180,12 @@ impl GuardLink for Link<'_> {
         true
     }
 
-    fn armed(&mut self) -> bool {
-        self.send("armed".to_string())
+    fn armed(&mut self, at: Duration) -> bool {
+        self.send(format!("armed {}", at.as_millis()))
     }
 
-    fn beat(&mut self, number: u64) {
-        self.send(format!("beat {number}"));
+    fn beat(&mut self, number: u64, at: Duration) {
+        self.send(format!("beat {number} {}", at.as_millis()));
     }
 
     fn released(&mut self) {
@@ -268,10 +278,26 @@ impl cs_fanguard::FanOwner for OwnerPort<'_> {
     }
 }
 
+/// Today's C# service, which this PC doesn't have.
+pub struct NoOldService;
+
+impl cs_fanguard::OldService for NoOldService {
+    fn running(&mut self) -> bool {
+        false
+    }
+}
+
+/// The clocks, which both programs read: `awake` is the one the lines are stamped with.
 pub struct ClockPort {
     pub awake: Duration,
     pub total: Duration,
     pub wall: UnixMillis,
+}
+
+impl cs_guardian::Clock for ClockPort {
+    fn awake(&mut self) -> Duration {
+        self.awake
+    }
 }
 
 impl cs_fanguard::Clock for ClockPort {

@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Look } from "tokens.slint";
-import { Label, Glass } from "parts.slint";
+import { Label, Glass, Button } from "parts.slint";
+import { EmptyRow } from "health.slint";
 
 // Words only. Nothing on this page can be changed, so nothing on it looks like a control.
 export struct TempRow { name: string, value: string, note: string, hot: bool }
@@ -97,6 +98,10 @@ component FanTile inherits Rectangle {
 
 export component CoolingPage inherits Rectangle {
     in property <bool> low;
+    in property <length> top;
+    in property <bool> old; // the numbers were last seen a while ago
+    in property <EmptyRow> empty;
+    callback open-page(int);
     in property <[TempRow]> temps;
     in property <[FanRow]> fans;
     in property <string> mode;
@@ -113,7 +118,7 @@ export component CoolingPage inherits Rectangle {
     Rectangle { background: #0C0E1680; }
     Glass {
         x: (root.width - self.width) / 2;
-        y: root.low ? 84px : 104px;
+        y: root.top;
         width: min(1040px, root.width - 64px);
         height: root.height - self.y - 28px;
         VerticalLayout {
@@ -132,7 +137,7 @@ export component CoolingPage inherits Rectangle {
                     Image {
                         width: 26px;
                         height: 26px;
-                        source: @image-url("icons/shield.svg");
+                        source: root.safety-mood == 0 ? @image-url("icons/shield.svg") : @image-url("icons/shield-plain.svg"); // no tick for what nobody knows
                         colorize: root.safety-mood == 0 ? Look.ok : root.safety-mood == 1 ? Look.muted : Look.bad;
                     }
                 }
@@ -173,6 +178,7 @@ export component CoolingPage inherits Rectangle {
                         height: self.preferred-height;
                         alignment: start;
                         spacing: 8px;
+                        opacity: root.old ? 0.65 : 1;
                         Label { text: "Temperatures"; font-size: 17px; font-weight: 500; }
                         for row in ceil(root.temps.length / 4): HorizontalLayout {
                             spacing: 8px;
@@ -188,7 +194,11 @@ export component CoolingPage inherits Rectangle {
                             Label { text: "Fans"; font-size: 17px; font-weight: 500; horizontal-stretch: 1; }
                             Label { text: root.mode; color: Look.soft; }
                         }
-                        if root.fans.length == 0: Label { text: "The service reports no fans."; color: Look.muted; }
+                        if root.fans.length == 0: Label { text: root.empty.words; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                        if root.fans.length == 0 && root.empty.button != "": HorizontalLayout {
+                            alignment: start;
+                            Button { text: root.empty.button; clicked => { root.open-page(root.empty.page); } }
+                        }
                         for row in ceil(root.fans.length / 2): HorizontalLayout {
                             spacing: 8px;
                             for i in 2: VerticalLayout {
