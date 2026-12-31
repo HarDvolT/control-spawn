@@ -74,8 +74,22 @@ impl Want {
     fn is_empty(&self) -> bool {
         *self == Want::default()
     }
+    /// Its own fields, and those of `other` where it has none.
+    #[must_use]
+    pub fn or(self, other: Want) -> Want {
+        Want { on: self.on.or(other.on), brightness: self.brightness.or(other.brightness), tone: self.tone.or(other.tone) }
+    }
+    /// Only the fields that `other` sets too.
+    #[must_use]
+    pub fn only(self, other: &Want) -> Want {
+        Want {
+            on: self.on.filter(|_| other.on.is_some()),
+            brightness: self.brightness.filter(|_| other.brightness.is_some()),
+            tone: self.tone.filter(|_| other.tone.is_some()),
+        }
+    }
     /// Forgets the fields that `newer` sets as well.
-    fn yield_to(&mut self, newer: &Want) {
+    pub fn yield_to(&mut self, newer: &Want) {
         if newer.on.is_some() {
             self.on = None;
         }
@@ -97,6 +111,14 @@ struct Request {
     order: u64,
     /// A hand change from before the running scene rule. It waits, and comes back when the rule ends.
     waiting: bool,
+}
+
+/// Everything that was asked of one device, to compare it later or to put it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    requests: Vec<Request>,
+    /// What waits for this rule must not come back without it.
+    scene_rule: Option<String>,
 }
 
 /// The value that shows, and who asked for it.
@@ -200,6 +222,17 @@ impl Control {
         let before = self.requests.len();
         self.requests.retain(|r| r.device != *device || r.source.tier() != Tier::Hand);
         self.requests.len() != before
+    }
+
+    pub fn asked_of(&self, device: &DeviceId) -> Asked {
+        let requests = self.requests.iter().filter(|r| r.device == *device).cloned().collect();
+        Asked { requests, scene_rule: self.scene_rule.clone() }
+    }
+
+    /// As it was then. Only right when nobody but the user asked anything of the device since.
+    pub fn put_back(&mut self, device: &DeviceId, asked: Asked) {
+        self.forget(device);
+        self.requests.extend(asked.requests);
     }
 
     /// This device isn't a lamp any more. Whatever was asked of the lamp, by hand too, isn't meant for what it is now.

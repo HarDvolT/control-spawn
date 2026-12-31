@@ -408,6 +408,7 @@ fn plugins() -> Snapshot {
                 .into_iter()
                 .collect(),
         }),
+        undo: None,
     }
 }
 
