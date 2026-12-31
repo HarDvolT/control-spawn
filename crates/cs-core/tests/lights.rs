@@ -731,3 +731,30 @@ async fn an_effect_arrives_steadily_from_the_box() {
     let boxed = cs_win::Boxed::new(&manifest(), &folder, &root.join("log.txt")).unwrap();
     measure("plugin in its box", boxed).await;
 }
+
+/// OpenRGB opens its door before it looks for lights. While it looks, it says how far it is and names one part after the
+/// other.
+#[tokio::test]
+async fn an_openrgb_that_still_looks_for_lights_is_read_again() {
+    let openrgb = Pretend::default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    let asked = |kind| openrgb.0.lock().unwrap().heard.contains(&kind);
+    eventually("it asks how many there are", || asked(0)).await;
+    let parts = whole_pc().0.lock().unwrap().devices.clone();
+    for part in parts {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut state = openrgb.0.lock().unwrap();
+        state.devices.push(part);
+        let news = [101, 102, 102, 100, 102, 103].map(|kind| theirs::packet(0, kind, &[0; 12][..if kind == 102 { 12 } else { 0 }]));
+        state.talks.as_mut().unwrap().write_all(&news.concat()).unwrap();
+    }
+    let began = Instant::now();
+    until(&door, |s| s.devices.iter().filter(|d| d.zones.is_some() && d.health == Health::Online).count() == 4).await;
+    println!("all four after {:?}", began.elapsed());
+    core.abort();
+}
