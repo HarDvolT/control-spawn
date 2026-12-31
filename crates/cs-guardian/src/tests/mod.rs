@@ -1,3 +1,4 @@
+mod pipe;
 mod pretend;
 mod props;
 

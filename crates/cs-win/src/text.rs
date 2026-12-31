@@ -14,6 +14,11 @@ pub fn pipe_security(account: &str, plugin: &str) -> String {
     format!("D:P(A;;FA;;;{account})(A;;{READ_AND_WRITE};;;{plugin})S:(ML;;NW;;;LW)")
 }
 
+/// Who may open the guardian's pipe: SYSTEM, which makes it, and the core's service. Both as in `pipe_security`.
+pub fn guardian_security(core: &str) -> String {
+    format!("D:P(A;;FA;;;SY)(A;;{READ_AND_WRITE};;;{core})")
+}
+
 pub fn pipe_name(random: [u8; 16]) -> String {
     let mut name = String::from(r"\\.\pipe\controlspawn-plugin-");
     for byte in random {
@@ -85,6 +90,7 @@ mod tests {
     #[test]
     fn only_two_may_open_the_pipe() {
         assert_eq!(pipe_security("S-1-5-21-1", "S-1-15-2-7"), "D:P(A;;FA;;;S-1-5-21-1)(A;;0x12019f;;;S-1-15-2-7)S:(ML;;NW;;;LW)");
+        assert_eq!(guardian_security("S-1-5-80-7"), "D:P(A;;FA;;;SY)(A;;0x12019f;;;S-1-5-80-7)");
     }
 
     #[test]

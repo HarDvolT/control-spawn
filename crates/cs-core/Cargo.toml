@@ -22,6 +22,7 @@ cs-model.workspace = true
 cs-plugin-host.workspace = true
 cs-plugin-protocol.workspace = true
 semver.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

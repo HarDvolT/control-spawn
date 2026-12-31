@@ -5,6 +5,7 @@
 //! asks for it. The order of the steps is in `docs/rust/core-and-plugins.md`, section 3.
 //!
 //! [`hid`] opens the settings channels of USB devices, and [`secret`] locks passwords, both for the core.
+//! [`guardian_pipe`] makes the pipe between the guardian and the core, and each asks who is at the other end.
 //!
 //! On other systems the crate is empty.
 
@@ -36,3 +37,5 @@ mod text;
 pub use boxed::{Boxed, Process};
 #[cfg(windows)]
 pub use container::forget;
+#[cfg(windows)]
+pub use pipe::{account, client_process, guardian_pipe, server_process};

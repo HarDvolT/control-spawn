@@ -377,6 +377,11 @@ impl World {
 
     /// One second later, one step.
     pub fn step(&mut self) -> Report {
+        self.step_by(Guardian::step)
+    }
+
+    /// The same, with the step made by `run`.
+    pub fn step_by(&mut self, run: impl FnOnce(&mut Guardian, &Input, &mut Ports) -> Report) -> Report {
         self.now += Duration::from_secs(1);
         let readings = self.readings();
         let gpu = [GpuTemp { id: 0, kind: GpuKind::Core, celsius: self.gpu, at: self.now }];
@@ -390,8 +395,8 @@ impl World {
             guard: self.guard.news(),
         };
         let before = self.chip.calls;
-        let report =
-            self.guardian.step(&input, &mut Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard });
+        let mut ports = Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard };
+        let report = run(&mut self.guardian, &input, &mut ports);
         // Whatever happens, one step is never more work than this.
         assert!(self.chip.calls - before <= 40, "{} chip calls in a step", self.chip.calls - before);
         self.earlier_speeds = report.earlier_speeds;
