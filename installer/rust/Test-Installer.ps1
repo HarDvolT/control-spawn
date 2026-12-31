@@ -308,6 +308,8 @@ try {
     # is left is a fault.
     $left = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'"
     if ($left -and $left.Loaded) {
+        $log = Join-Path $env:TEMP 'ControlSpawnPreview-setup.log'
+        Assert ([bool](Select-String -LiteralPath $log -SimpleMatch "It is in $profileFolder, Loaded: True" -Quiet)) 'the uninstaller tried to delete the profile'
         Write-Host "NOT DONE YET: the account's profile stays until C7b ($profileFolder, Loaded: $($left.Loaded))"
     } else {
         Assert (!$left) "the service account's profile is gone"
