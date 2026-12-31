@@ -15,7 +15,7 @@ use cs_fan_logic::{
 };
 use cs_hw_nct67xx::{Distrust, NotVerified, State as Files, judge, unconfirmed, verify};
 
-use crate::handback::{Handback, Held, NotWritten, give_back, holds, write};
+use crate::handback::{Handback, Held, NotWritten, give_back, holds, reads_right, write};
 use crate::input::{Input, rpm, speeds, temps};
 use crate::ports::one_call;
 use crate::{ChipError, FanSetting, GuardNews, Ports, Settings, StopSpeed, Stored};
@@ -29,6 +29,8 @@ const GUARD_START: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
 const SOON: Duration = Duration::from_secs(1);
 const LONGEST_BACKOFF: Duration = Duration::from_secs(30);
+/// The longest wait while speeds of ours may still be on the chip.
+const LONGEST_WITH_OURS: Duration = Duration::from_secs(5);
 /// Driving this long without trouble, and the next error waits 1 s again.
 const STEADY: Duration = Duration::from_secs(60);
 
@@ -356,6 +358,7 @@ impl Guardian {
         }
         (self.guard, self.armed) = (None, false);
         self.fault = Some(Fault::GuardLost);
+        self.may_have_written();
         match std::mem::replace(&mut self.phase, Phase::Probing) {
             Phase::Driving(drive) => self.hand_back(drive.to, Then::Backoff, ports),
             Phase::Waiting { .. } => self.back_off(),
@@ -363,13 +366,19 @@ impl Guardian {
         }
     }
 
+    /// Nobody else can hand back speeds of ours while we wait, so that wait is short.
+    fn at_most(&self, wait: Duration) -> Duration {
+        let ours = !self.observe && self.restore_due && self.found != Some(false);
+        if ours { wait.min(LONGEST_WITH_OURS) } else { wait }
+    }
+
     fn read_only(&mut self, why: Reason, again: Duration) {
-        self.phase = Phase::ReadOnly { why, retry: Some(self.now.saturating_add(again)) };
+        self.phase = Phase::ReadOnly { why, retry: Some(self.now.saturating_add(self.at_most(again))) };
     }
 
     fn back_off(&mut self) {
-        let delay = self.backoff;
-        self.backoff = (delay * 2).min(LONGEST_BACKOFF);
+        let delay = self.at_most(self.backoff);
+        self.backoff = (self.backoff * 2).min(LONGEST_BACKOFF);
         self.phase = Phase::Backoff { delay, until: self.now.saturating_add(delay) };
     }
 
@@ -395,6 +404,20 @@ impl Guardian {
         self.phase = Phase::Waiting { to, mark, since: self.now };
     }
 
+    /// FanGuard hands back before it is ready, and one that ends in the middle of that leaves the chip half written. So
+    /// look at it again, and soon.
+    fn may_have_written(&mut self) {
+        self.restore_due = true;
+        // What is known to be there stays known, for the user's warning.
+        if self.found == Some(false) {
+            self.found = None;
+        }
+        let soon = self.now.saturating_add(LONGEST_WITH_OURS);
+        if let Phase::ReadOnly { retry: Some(at), .. } | Phase::Backoff { until: at, .. } = &mut self.phase {
+            *at = (*at).min(soon);
+        }
+    }
+
     fn end_guard(&mut self, ports: &mut Ports) {
         ports.guard.end();
         (self.guard, self.armed) = (None, false);
@@ -402,17 +425,21 @@ impl Guardian {
 
     fn hand_back(&mut self, to: Handback, then: Then, ports: &mut Ports) {
         if give_back(ports.chip, &to) {
-            (self.restore_due, self.found) = (false, Some(false));
-            if self.armed {
-                ports.guard.released();
-                self.armed = false;
-            }
-            self.settle(then, ports);
+            self.handed_back(then, ports);
         } else {
             // What led here says more, when there is something.
             self.fault = self.fault.or(Some(Fault::NotHandedBack));
             self.phase = Phase::HandingBack { to, then };
         }
+    }
+
+    fn handed_back(&mut self, then: Then, ports: &mut Ports) {
+        (self.restore_due, self.found) = (false, Some(false));
+        if self.armed {
+            ports.guard.released();
+            self.armed = false;
+        }
+        self.settle(then, ports);
     }
 
     /// The chip holds nothing of ours here, or there never was anything.
@@ -487,8 +514,23 @@ impl Guardian {
             if !self.guard_holds(input.guard) {
                 return self.await_guard(to, None, ports);
             }
+            // Mostly FanGuard has handed the chip back already. If not, these are fan writes too, and some can get lost.
+            // Should we hang after that, FanGuard has to finish it, and it counts our silence only while armed.
+            let right = reads_right(ports.chip, &to);
+            if !right && !self.armed {
+                if !ports.guard.armed() {
+                    self.end_guard(ports);
+                    return self.fail(Fault::GuardNotReady);
+                }
+                self.armed = true;
+            }
             let leaving = self.leaving.take();
-            self.hand_back(to, leaving.unwrap_or(Then::Probe), ports);
+            let then = leaving.unwrap_or(Then::Probe);
+            if right {
+                self.handed_back(then, ports);
+            } else {
+                self.hand_back(to, then, ports);
+            }
             if self.restore_due || leaving.is_some() {
                 return;
             }
@@ -543,6 +585,7 @@ impl Guardian {
         if !self.guard_holds(input.guard) {
             if input.now.saturating_sub(since) >= GUARD_START {
                 self.end_guard(ports);
+                self.may_have_written();
                 return self.fail(Fault::GuardNotReady);
             }
             self.phase = Phase::Waiting { to, mark, since };

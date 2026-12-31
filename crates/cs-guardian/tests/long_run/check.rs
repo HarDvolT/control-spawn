@@ -40,7 +40,9 @@ impl Pc {
             self.since = [None; 7];
             return Ok(());
         }
-        let allowed = if soon { SOON } else { LATER } + if now < self.guards.lag_until + LAG { LAG } else { 0 };
+        // Until D5: the last late line can still be on its way when the lag ends, and only its arrival starts the 5 s.
+        let lagging = now < self.guards.lag_until + LAG + SOON;
+        let allowed = if soon { SOON } else { LATER } + if lagging { LAG } else { 0 };
         let driving = state == Some(State::Driving);
         let wrong: [bool; 7] = std::array::from_fn(|header| {
             // What the chip changed by itself is nobody's to answer for, but a guardian that drives watches the pump.
