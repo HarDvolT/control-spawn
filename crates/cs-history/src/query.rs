@@ -169,7 +169,8 @@ mod tests {
             prop_assert!(points.len() <= max);
             prop_assert!(points.windows(2).all(|p| p[0].start < p[1].start));
             prop_assert!(points.iter().all(|p| p.values.is_some() || p.missed > 0));
-            prop_assert!(points.iter().filter_map(|p| p.values).all(|v| v.min >= 1.0 && v.max < 90.0));
+            // Kept in half as many bytes, a value just below 90 becomes 90.
+            prop_assert!(points.iter().filter_map(|p| p.values).all(|v| v.min >= 1.0 && v.max <= 90.0));
         }
     }
 }
