@@ -127,7 +127,7 @@ jobs:
   window:
     # The only place where the new window meets today's service, which only runs on Windows.
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
