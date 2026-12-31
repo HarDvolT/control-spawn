@@ -113,6 +113,17 @@ struct Request {
     waiting: bool,
 }
 
+/// One request as it stands, so that it can be kept over a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub device: DeviceId,
+    pub want: Want,
+    pub source: Source,
+    pub until: Until,
+    /// A hand change that a running scene rule has set aside.
+    pub waiting: bool,
+}
+
 /// Everything that was asked of one device, to compare it later or to put it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
@@ -159,8 +170,12 @@ impl Control {
             return;
         }
         // Dragging a slider sends hundreds of these. Replacing the older ones keeps the list as long as it needs to be.
+        // What a lamp was given back after a rule is done with once a person decides, or "Give back" would bring back
+        // something old.
+        let by_hand = source.tier() == Tier::Hand;
         for old in &mut self.requests {
-            if old.device == device && old.source == source && old.until == until {
+            let replaced = old.source == source && old.until == until;
+            if old.device == device && (replaced || (by_hand && old.source == Source::Default)) {
                 old.want.yield_to(&want);
             }
         }
@@ -171,7 +186,8 @@ impl Control {
 
     /// The user picks a scene. That ends hand changes, and a running rule too: the newest choice of a person wins.
     pub fn pick_scene(&mut self, name: &str, wants: impl IntoIterator<Item = (DeviceId, Want)>) {
-        self.requests.retain(|r| !matches!(r.source, Source::Scene(_) | Source::Rule(_)) && !ends_with_scene(r));
+        self.requests
+            .retain(|r| !matches!(r.source, Source::Default | Source::Scene(_) | Source::Rule(_)) && !ends_with_scene(r));
         self.scene_rule = None;
         for (device, want) in wants {
             self.ask(device, want, Source::Scene(name.to_owned()), Until::SourceEnds);
@@ -270,6 +286,43 @@ impl Control {
         let before = self.requests.len();
         self.requests.retain(|r| !matches!(r.until, Until::At(end) if end <= now));
         self.requests.len() != before
+    }
+
+    /// Drops every request that `keep` says no to.
+    pub fn retain(&mut self, mut keep: impl FnMut(&DeviceId, &Source) -> bool) {
+        self.requests.retain(|r| keep(&r.device, &r.source));
+    }
+
+    /// Every request, oldest first.
+    pub fn standing(&self) -> impl Iterator<Item = Standing> + '_ {
+        self.requests.iter().map(|r| Standing {
+            device: r.device.clone(),
+            want: r.want,
+            source: r.source.clone(),
+            until: r.until,
+            waiting: r.waiting,
+        })
+    }
+
+    /// The lock, game or night rule that set the scene.
+    pub fn scene_rule(&self) -> Option<&str> {
+        self.scene_rule.as_deref()
+    }
+
+    /// As it was, from what [`Control::standing`] and [`Control::scene_rule`] said, oldest first.
+    pub fn restore(standing: impl IntoIterator<Item = Standing>, scene_rule: Option<String>) -> Self {
+        let mut control = Self { scene_rule, ..Self::default() };
+        for Standing { device, want, source, until, waiting } in standing {
+            if want.is_empty() {
+                continue;
+            }
+            control.next += 1;
+            let request = Request { device, want, source, until, order: control.next, waiting: false };
+            // Without a scene rule nothing would ever bring a waiting one back.
+            let waiting = waiting && control.scene_rule.is_some() && ends_with_scene(&request);
+            control.requests.push(Request { waiting, ..request });
+        }
+        control
     }
 
     pub fn outcome(&self, device: &DeviceId) -> Outcome<'_> {
@@ -448,6 +501,34 @@ mod tests {
         assert_eq!(brightness(&c), Some(90));
         c.expire(Duration::from_secs(60));
         assert_eq!(brightness(&c), Some(20));
+    }
+
+    #[test]
+    fn what_was_given_back_after_a_rule_is_done_with_once_a_person_decides() {
+        let mut c = Control::default();
+        c.ask(lamp(1), both(true, 50), Source::Default, Until::SourceEnds);
+        c.ask(lamp(2), dim(50), Source::Default, Until::SourceEnds);
+        c.ask(lamp(1), dim(20), Source::App, Until::GiveBack);
+        c.give_back(&lamp(1));
+        assert_eq!(brightness(&c), None, "not the old state");
+        assert!(c.outcome(&lamp(1)).on.is_some(), "what the hand didn't touch stays");
+        c.pick_scene("Work", []);
+        assert_eq!(c.outcome(&lamp(2)).brightness, None);
+    }
+
+    #[test]
+    fn what_stands_can_be_kept_and_restored() {
+        let mut c = Control::default();
+        c.pick_scene("Work", [(lamp(1), both(true, 80))]);
+        c.ask(lamp(1), dim(20), Source::App, Until::GiveBack);
+        c.start_rule("game", [(lamp(1), dim(100))]);
+        let mut again = Control::restore(c.standing(), c.scene_rule().map(str::to_owned));
+        assert_eq!(again.outcome(&lamp(1)), c.outcome(&lamp(1)));
+        again.end_rule("game");
+        assert_eq!(brightness(&again), Some(20), "the hand change waited");
+
+        let lost = Control::restore(c.standing(), None);
+        assert!(lost.standing().all(|s| !s.waiting), "nothing would ever end the wait");
     }
 
     #[test]

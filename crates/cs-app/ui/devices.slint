@@ -9,7 +9,7 @@ export struct LineRow { name: string, value: string }
 export struct PanelRow {
     name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
     pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
-    can-match: bool, can-turn-off: bool, asks: bool, dim: bool, can-retry: bool,
+    can-match: bool, can-turn-off: bool, asks: bool, set-by: string, can-give-back: bool, dim: bool, can-retry: bool,
 }
 
 // The thing itself is the button, with its name above it.
@@ -84,6 +84,7 @@ export component DevicesPage inherits Rectangle {
     callback open-page(int);
     callback ask-off();
     callback turn-off(bool); // the answer to the question
+    callback give-back();
 
 
     // A click on the floor puts the panel away.
@@ -207,6 +208,8 @@ export component DevicesPage inherits Rectangle {
                 Label { text: line.value; font-size: 16px; font-weight: 500; }
             }
             Rectangle { vertical-stretch: 1; min-height: 0px; }
+            if root.panel.set-by != "": Label { text: root.panel.set-by; font-size: 16px; wrap: word-wrap; overflow: clip; }
+            if root.panel.can-give-back: Button { text: "Give back"; clicked => { root.give-back(); } }
             if root.panel.note != "": Label { text: root.panel.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             if root.panel.pc: Button { text: "Readings and history"; clicked => { root.open-page(6); } }
             if root.panel.pc: Button { text: "Open Lighting"; clicked => { root.open-page(3); } }

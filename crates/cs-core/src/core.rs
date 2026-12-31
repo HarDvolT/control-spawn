@@ -30,6 +30,7 @@ use crate::connectors::{At, Step, Tries};
 use crate::desk::Question;
 use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
+use crate::keeper::Keeper;
 use crate::lights::Lights;
 use crate::scenes::{Refused, SavedScenes};
 use crate::service::{self, Resizes, Rules};
@@ -47,6 +48,9 @@ const REPORTS: usize = 64;
 const ASKS: usize = 32;
 /// A plugin that is being ended has a second. More would hold up Windows when the PC shuts down.
 const PLUGINS_END_WITHIN: Duration = Duration::from_secs(3);
+
+/// How often `control.json` is written at most: dragging a slider changes it many times a second.
+const KEEPS_EVERY: Duration = Duration::from_secs(2);
 
 /// How often we look whether another program sets the lights of the PC.
 const LOOKS_AROUND_EVERY: Duration = Duration::from_secs(2);
@@ -106,6 +110,8 @@ pub struct Core {
     /// None when `scenes.json` couldn't be read. Then nothing may write it.
     scenes: Option<SavedScenes>,
     rules: ruling::Ruling,
+    /// Writes `control.json`. None without a store, or when the file couldn't be read: then nothing may write it.
+    keeper: Option<Keeper>,
     undoing: undoing::Undoing,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
@@ -153,6 +159,7 @@ impl Core {
             chosen: SavedLights::default(),
             scenes: Some(SavedScenes::default()),
             rules: ruling::Ruling::default(),
+            keeper: None,
             undoing: undoing::Undoing::default(),
             others_light: None,
             looks_around_at: Moment::ZERO,
@@ -205,7 +212,30 @@ impl Core {
         self.lights.pump(self.chosen.pump_lights);
         self.scenes = store.scenes().ok();
         self.load_rules(&store);
+        self.load_control(&store);
         self.store = Some(store);
+    }
+
+    /// Before the plugins find anything.
+    fn load_control(&mut self, store: &Store) {
+        if let Ok(saved) = store.control() {
+            self.hub.restore(saved);
+            self.keeper = Keeper::start(self.hub.kept(), KEEPS_EVERY, store.control_writer());
+        }
+        // A scene that is gone, because we ended between saving the two files, sets nothing.
+        if let Some(scenes) = &self.scenes {
+            self.hub.control().retain(|_, source| match source {
+                Source::Scene(name) => scenes.find(name).is_some(),
+                _ => true,
+            });
+        }
+    }
+
+    /// Has who is in control written, if that changed. A power cut may lose the last [`KEEPS_EVERY`] of it.
+    fn keep_control(&mut self) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.keep(self.hub.kept());
+        }
     }
 
     /// Two programs that set the same lights make them flicker. As long as this gives a reason, we don't.
@@ -512,6 +542,7 @@ impl Core {
         self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
         skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps, self.now()));
         self.rules_scene_picked();
+        self.keep_control();
         Ok(Started { skipped })
     }
 
@@ -656,6 +687,7 @@ impl Core {
     }
 
     fn send_changes(&mut self) {
+        let mut sent_any = false;
         while let Some(change) = self.hub.next_change(self.now()) {
             let (done, answered) = oneshot::channel();
             let order = Order::Light { device: change.device.clone(), set: change.set.clone(), done };
@@ -673,6 +705,11 @@ impl Core {
                 };
                 (change, went)
             });
+            sent_any = true;
+        }
+        // What a lamp was told counts after a restart, also when it never says that it shows it.
+        if sent_any {
+            self.keep_control();
         }
     }
 
@@ -718,6 +755,7 @@ impl Core {
                 self.hub.heard(event, self.since.elapsed());
             }
         }
+        self.keep_control();
     }
 
     fn asked(&mut self, ask: Ask, answer: Answer) {
@@ -758,6 +796,7 @@ impl Core {
                 if sent { Ok(()) } else { Err(RpcError::new(code::NOT_ALLOWED, "That plugin can't be turned on or off now.")) }
             }
         };
+        self.keep_control();
         // Whoever asked may have gone.
         let _ = answer.send(result.map(|()| json!({})));
     }
@@ -1125,6 +1164,8 @@ mod tests {
         core.start_scene("Work").unwrap();
         assert!(core.hub.next_change(now).is_some());
 
+        // Or it would still write while the folder goes.
+        drop(core);
         std::fs::remove_file(folder.join("scenes.json")).unwrap();
         std::fs::create_dir(folder.join("scenes.json")).unwrap();
         let mut core = open();
@@ -1132,6 +1173,26 @@ mod tests {
         for refused in [core.start_scene("Work").map(drop), core.put_scene(named("Mine")), core.delete_scene("Work")] {
             assert!(refused.unwrap_err().message.contains("couldn't be read"));
         }
+        drop(core);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_window_hears_of_a_damaged_control_json() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-core-control-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("control.json"), "{").unwrap();
+        let (mut core, mut door) = Core::new();
+        core.use_store(Store::new(folder.clone(), NoVault));
+        let note = "Who set each of your lamps couldn't be read. Your lamps stay as they are, and nobody is in control of \
+                    them. The old file is kept as control.damaged.";
+        // Until the first news for a window, which is out before the core waits for anything.
+        core.run(async {
+            door.snapshots.changed().await.unwrap();
+            assert_eq!(door.snapshots.borrow().notes, [note]);
+        })
+        .await;
         std::fs::remove_dir_all(folder).unwrap();
     }
 

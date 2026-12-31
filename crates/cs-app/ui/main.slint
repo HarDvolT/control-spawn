@@ -170,6 +170,7 @@ export component MainWindow inherits Window {
     callback match-lamp(bool);
     callback ask-off();
     callback turn-off(bool);
+    callback give-back();
     in property <[PluginRow]> plugins;
     in property <bool> core; // it answers
     callback turn-plugin(int, bool);
@@ -321,6 +322,7 @@ export component MainWindow inherits Window {
         open-page(i) => { root.go-to(i); }
         ask-off() => { root.ask-off(); }
         turn-off(yes) => { root.turn-off(yes); }
+        give-back() => { root.give-back(); }
     }
 
     if root.page == 2 && root.known: CoolingPage {

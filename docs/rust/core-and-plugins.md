@@ -148,6 +148,8 @@ pub trait Module: Send {
   - A lamp that was away when its rule ended, or while core was stopped, gets back what it had before the rule once it has spoken, and only in the fields that still show what the rule had set. Another value came from somebody else, so it stays.
   - The plugin host passes on the first state after an absence even if it is the same as before. A plugin that doesn't say it again leaves the core waiting: what was waiting stays unsent.
   - Every plugin with a light forgets a change it still held when a lamp counts as gone, so that only the core decides. The plugin kit can't do this or the line above for a plugin: it sees neither what waits inside it nor how old its picture of a lamp is.
+- **Over a restart of core.** Who is in control, what each lamp showed and was told, and which fields it never confirmed are kept in `core\control.json`. A lamp that the file knows counts as one that was away, so the rule above judges it. When a wish was made isn't kept: after a restart it is older than 60 s, so it is never sent again.
+  - The file is written at most every 2 s, on a thread of its own, and once more when core ends. A power cut may lose the last 2 s, never the file.
 - As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
 
 **Scenes** store requests, plus one fan mode that core sends to the guardian. Until Rust drives the fans, a scene has no fan mode. All six of today's scenes stay and show everywhere: page, tray, search and widgets.
@@ -188,7 +190,7 @@ C:\ProgramData\Control Spawn\
   settings.json, secrets\     today's files, left untouched for rollback
   guardian\fans.json          SYSTEM and admins only
   fans\fan-baseline.json      SYSTEM and admins only, shared with the C# version (fans.md)
-  core\settings.json, scenes.json, rules.json, rules-state.json, devices.json, home.json, history.db
+  core\settings.json, scenes.json, rules.json, rules-state.json, control.json, devices.json, home.json, history.db
   core\secrets\               core's service SID, SYSTEM and admins
   core\plugins\<id>\          settings and data of one plugin
   core\local-plugins\<id>\    program files of plugins loaded from a folder, after stage 4

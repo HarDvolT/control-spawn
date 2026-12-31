@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use cs_ipc::core::{RuleNow, RuleSave, SeenRule};
 use cs_ipc::rpc::{self, RpcError};
-use cs_model::control::Moment;
+use cs_model::control::{Moment, Source};
 use cs_model::{DeviceId, LightSet, LightState};
-use cs_rules::{DeviceEvent, Do, Engine, Facts, Happened, Kept, KeptRun, Rule, RuleId, Scene, When};
+use cs_rules::{DeviceEvent, Do, Engine, Facts, Happened, Kept, KeptRun, Rule, RuleId, Scene, When, WhenOver};
 use serde_json::Value;
 
 use super::{Core, not_kept};
@@ -169,7 +169,23 @@ impl Core {
             })
             .collect();
         rules.engine.restore(&kept, now);
+        self.drop_stray_wishes();
         self.tell_rules();
+    }
+
+    /// After a restart: only a rule that runs, or one that stays, still asks for something. The rest would never end.
+    fn drop_stray_wishes(&mut self) {
+        let running: BTreeSet<String> = self.rules.engine.running().map(RuleId::in_control).collect();
+        let stays = self.rules.list().iter().filter(|rule| rule.enabled && rule.then == WhenOver::Stay);
+        let stays: BTreeSet<String> = stays.map(|rule| rule.id.in_control()).collect();
+        let control = self.hub.control();
+        control.retain(|_, source| match source {
+            Source::Rule(name) => running.contains(name) || stays.contains(name),
+            _ => true,
+        });
+        if let Some(gone) = control.scene_rule().filter(|name| !running.contains(*name)).map(str::to_owned) {
+            control.end_rule(&gone);
+        }
     }
 
     pub(super) fn load_rules(&mut self, store: &Store) {
@@ -252,6 +268,7 @@ impl Core {
         self.hub.rules_asked(&wanted, now);
         self.rules.note_runs(now, time);
         self.rules.save(self.store.as_ref());
+        self.keep_control();
         self.tell_rules();
     }
 
@@ -792,6 +809,7 @@ pub(crate) mod tests {
             assert_eq!(pc.state("r"), OVER);
             let sent: Vec<_> = pc.sent().iter().filter_map(|(_, set)| set.brightness.map(|b| b.get())).collect();
             assert_eq!(sent, gets.into_iter().collect::<Vec<_>>(), "{shows} {knows}");
+            drop(pc);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
@@ -1033,6 +1051,7 @@ pub(crate) mod tests {
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.wanted(), pc.pc_lights()), (OVER, Some(50), 1.0));
         assert_eq!(pc.sent().len(), 1);
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1049,6 +1068,7 @@ pub(crate) mod tests {
         let mut pc = Pc::new(&world, Some(&folder), 10);
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.wanted(), pc.pc_lights()), (OVER, Some(50), 1.0));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1072,6 +1092,7 @@ pub(crate) mod tests {
             }
             let ended = RuleNow::Ended { why: Why::TimeUp };
             assert_eq!((pc.state("d"), pc.wanted()), (ended, Some(50)), "{away}");
+            drop(pc);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
@@ -1085,13 +1106,15 @@ pub(crate) mod tests {
         pc.tick(60);
         let ran = pc.seen("t").ran;
         assert!(ran.is_some());
+        assert_eq!(pc.sent().len(), 1);
         drop(pc);
 
         world.0.lock().unwrap().unix = NOON;
-        let mut pc = Pc::new(&world, Some(&folder), 50);
+        let mut pc = Pc::new(&world, Some(&folder), 20);
         pc.tick(1);
         pc.tick(60);
         assert_eq!((pc.seen("t").ran, pc.sent()), (ran, Vec::new()));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1110,6 +1133,46 @@ pub(crate) mod tests {
         let mut pc = Pc::new(&world, Some(&folder), 90);
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.pc_lights(), pc.sent()), (picked, 0.9, Vec::new()));
+        drop(pc);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_restart_keeps_who_is_in_control_and_give_back_shows_what_is_now() {
+        let (world, folder) = (Pretend::at(NOON), folder("control"));
+        let mut pc = Pc::new(&world, Some(&folder), 50);
+        pc.ask(Ask::StartScene(serde_json::from_value(json!({ "name": "Bright" })).unwrap())).unwrap();
+        let set = serde_json::from_value(json!({ "brightness": 30 })).unwrap();
+        pc.ask(Ask::SetLight { device: lamp(), set }).unwrap();
+        assert!(!pc.sent().is_empty());
+        drop(pc);
+
+        let mut pc = Pc::new(&world, Some(&folder), 30);
+        let by = |pc: &Pc| pc.core.hub.snapshot().devices[0].by.clone();
+        assert_eq!((by(&pc), pc.sent()), (Some(cs_ipc::core::By::App), Vec::new()));
+        pc.ask(Ask::GiveBack { device: lamp() }).unwrap();
+        assert_eq!((by(&pc), pc.wanted()), (Some(cs_ipc::core::By::Scene("Bright".into())), Some(90)));
+        drop(pc);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_wish_of_a_rule_that_is_gone_is_dropped_after_a_restart() {
+        let (world, folder) = (Pretend::at(NOON), folder("stray"));
+        let mut pc = Pc::new(&world, Some(&folder), 50);
+        pc.save(rule("s", json!("pcLocked"), set_lamp(20), json!("stay")));
+        // A rule that stays waits to see the PC become locked.
+        pc.tick(1);
+        world.lock(true);
+        pc.tick(1);
+        assert_eq!(pc.wanted(), Some(20));
+        drop(pc);
+
+        // The rule that stays still asks.
+        world.lock(false);
+        assert_eq!(Pc::new(&world, Some(&folder), 20).wanted(), Some(20));
+        std::fs::remove_file(folder.join("rules.json")).unwrap();
+        assert_eq!(Pc::new(&world, Some(&folder), 20).wanted(), None);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1206,6 +1269,7 @@ pub(crate) mod tests {
         let mut pc = Pc::new(&world, Some(&folder), 50);
         pc.tick(1);
         assert_eq!((pc.state("r"), shows(&pc)), (RuleNow::Running, "DARK".into()));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1230,6 +1294,7 @@ pub(crate) mod tests {
                 let kept = std::fs::read_to_string(folder.join("rules.json")).unwrap();
                 assert!(kept.contains("Dim") && !kept.contains("Dark"), "{kept}");
             }
+            drop(pc);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
@@ -1244,6 +1309,7 @@ pub(crate) mod tests {
         let refused = pc.ask(Ask::SaveRule(RuleSave { rule: locked_dims(), was: None })).unwrap_err();
         assert!(refused.message.contains("couldn't be read"));
         assert_eq!(std::fs::read_to_string(folder.join("rules.json")).unwrap(), newer);
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

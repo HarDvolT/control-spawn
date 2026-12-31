@@ -454,6 +454,109 @@ fn a_crash_in_the_middle_of_a_change() {
     }
 }
 
+/// The core starts again with what `control.json` held, and finds the lamp. It hasn't said yet what it shows.
+fn restarted(file: serde_json::Value) -> Room {
+    let mut room = Room { hub: Hub::default(), now: S(1) };
+    room.hub.restore(Saved::read(file).unwrap());
+    room.hub.add_plugin(plugin(), "Lamps".into());
+    room.hub.plugin_state(&plugin(), State::Running { since: S(1) });
+    room.add();
+    room.online();
+    room
+}
+
+#[test]
+fn a_restart_keeps_who_is_in_control_and_what_was_changed_meanwhile_stays() {
+    let mut room = Room::new();
+    room.scene("Work", &every_lamp(dim(80)));
+    room.next();
+    room.arrived();
+    room.shows(json!({ "on": true, "brightness": 80, "color": "#FF0000" }));
+    let file = room.hub.kept();
+
+    // At 15 it was changed in its own app while the core was away.
+    for (shows, by) in [(80, By::Scene("Work".into())), (15, By::Outside)] {
+        let mut again = restarted(file.clone());
+        assert_eq!(again.device().light, LightState::default(), "it hasn't said anything yet");
+        assert_eq!(again.next(), None);
+        again.shows(json!({ "on": true, "brightness": shows, "color": "#FF0000" }));
+        assert_eq!((again.device().by, again.next()), (Some(by), None));
+        again.give_back();
+        assert_eq!(again.device().by, Some(By::Scene("Work".into())));
+        assert_eq!(again.next(), (shows != 80).then(|| json!({ "brightness": 80 })));
+    }
+}
+
+#[test]
+fn a_wish_that_never_arrived_is_old_after_a_restart() {
+    let mut room = Room::new();
+    room.wish(dim(20));
+    let file = room.hub.kept();
+    // However quick the restart was. Whether it did arrive is only known from what the lamp says.
+    for (shows, wanted) in [(50, None), (20, Some(20)), (70, Some(70))] {
+        let mut again = restarted(file.clone());
+        again.shows(json!({ "on": true, "brightness": shows, "color": "#FF0000" }));
+        assert_eq!(again.next(), None, "{shows}");
+        assert_eq!(again.device().wanted.brightness.map(|b| b.get()), wanted, "{shows}");
+    }
+}
+
+#[test]
+fn a_click_before_the_lamp_has_spoken_after_a_restart_is_sent() {
+    let mut room = Room::new();
+    room.wish(set(json!({ "color": "#FF0000" })));
+    room.next().unwrap();
+    room.arrived();
+    let mut again = restarted(room.hub.kept());
+    // What it was told last time is no reason to keep this back: nobody knows what it shows now.
+    again.wish(set(json!({ "color": "#FF0000" })));
+    assert_eq!(again.next(), Some(json!({ "color": "#FF0000" })));
+}
+
+#[test]
+fn a_wish_without_a_picture_of_its_lamp_sends_it_nothing() {
+    let mut room = Room::new();
+    room.scene("Work", &every_lamp(dim(80)));
+    let mut file = room.hub.kept();
+    file.as_object_mut().unwrap().remove("lamps");
+    let mut again = restarted(file);
+    assert_eq!(again.next(), None);
+    again.shows(as_before());
+    assert_eq!(again.next(), None);
+}
+
+#[test]
+fn a_restart_before_the_lamp_is_found_forgets_nothing() {
+    let mut room = Room::new();
+    room.wish(dim(20));
+    let file = room.hub.kept();
+    let mut idle = Hub::default();
+    idle.restore(Saved::read(file.clone()).unwrap());
+    assert_eq!(idle.kept(), file);
+}
+
+#[test]
+fn a_lamp_that_was_removed_and_found_again_gets_a_young_wish() {
+    let mut room = Room::new();
+    room.wish(dim(20));
+    room.heard(Event::Removed(lamp(1)));
+    room.add();
+    room.online();
+    assert_eq!(room.next(), None);
+    room.shows(as_before());
+    assert_eq!(room.next(), Some(json!({ "brightness": 20 })));
+}
+
+#[test]
+fn what_a_rule_gave_back_does_not_hide_beneath_a_scene() {
+    let mut room = Room::new();
+    let before = room.device().light;
+    room.hub.control().pick_scene("Work", [(lamp(1), want(dim(80).get()))]);
+    assert!(room.hub.rest_on(&lamp(1), &before, &LightState::default(), room.now));
+    room.hub.control().end(&Source::Scene("Work".into()));
+    assert_eq!(room.device().wanted.brightness, None, "the scene was deleted, and nothing old comes out");
+}
+
 #[test]
 fn no_room_means_a_little_later_and_no_means_no() {
     let mut room = Room::new();
