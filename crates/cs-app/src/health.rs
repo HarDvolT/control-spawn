@@ -148,8 +148,10 @@ fn too_hot(state: &State) -> Option<String> {
         ("graphics hotspot", system.gpu_hotspot, 105.0),
         ("graphics memory", system.gpu_memory_junction, 105.0),
     ];
-    let hot = parts.into_iter().find_map(|(name, t, limit)| t.filter(|t| *t >= limit).map(|t| format!("{name} {t:.0}°")));
-    hot.or_else(|| state.health.last_failsafe_reason.clone())
+    let hot = parts.into_iter().find_map(|(name, t, limit)| {
+        t.filter(|t| *t >= limit).map(|t| format!("{name} {}", state.scale.short(t)))
+    });
+    hot.or_else(|| state.health.last_failsafe_reason.as_deref().map(|why| state.scale.rewrite(why)))
 }
 
 /// The one message over a page. None when all is well, or when the page has a card that says it.
@@ -204,7 +206,7 @@ pub fn banner(state: &State, page: i32) -> Option<Banner> {
         return say(
             &title,
             "They stay there until it is safe again. Everything else works.",
-            format!("The service says: {reason}."),
+            format!("The service says: {}.", state.scale.rewrite(reason)),
             Action::None,
             true,
         );

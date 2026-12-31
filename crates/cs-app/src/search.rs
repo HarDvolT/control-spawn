@@ -7,6 +7,7 @@ use crate::devices::{self, Device};
 use crate::health::{self, COOLING, DEVICES, LIGHTING, OVERVIEW, PLUGINS, RULES, Service, YOUR_PC};
 use crate::lighting::{self, EFFECTS, PART_NAMES, PARTS};
 use crate::scene::Light;
+use crate::settings::SETTINGS;
 use crate::state::State;
 use crate::view::Icon;
 
@@ -88,6 +89,7 @@ pub fn entries(state: &State, pretend: bool) -> Vec<Entry> {
         page("Alerts", "bell warnings problems trouble wrong notices notifications", ALERTS),
         page("Readings and history", "your pc chart temperature load network", YOUR_PC),
         entry("Desk", "Page", "mouse keyboard headset devices", Go::Half { desk: true }),
+        page("Settings", "celsius fahrenheit degrees motion animation tray notices startup folder", SETTINGS),
         entry("About Control Spawn", "Page", "version licence", Go::About),
     ];
     // Until the PC has answered, nobody knows what else there is.

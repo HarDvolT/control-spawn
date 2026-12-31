@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::alerts::{KINDS, Kind};
+use crate::settings;
 
 /// How Windows knows who sends. It has to be on a Start menu shortcut, which no installer of ours does yet. Without
 /// that Windows drops the notice without a word.
@@ -84,22 +85,15 @@ impl Muted {
         Muted(off.iter().flatten().filter_map(|name| Kind::parse(name)).collect())
     }
 
-    /// Written beside the old file and then put in its place, so half a file is never read.
     pub fn save(&self, file: &Path) -> io::Result<()> {
         let off: Vec<&str> = KINDS.into_iter().filter(|kind| self.has(*kind)).map(Kind::key).collect();
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let new = file.with_extension("new");
-        std::fs::write(&new, serde_json::to_vec(&off)?)?;
-        std::fs::rename(new, file)
+        settings::write_whole(file, &serde_json::to_vec(&off)?)
     }
 }
 
-/// Where the switches are kept: the user's own folder, beside the core's.
+/// Where the switches are kept: beside the window's other settings.
 pub fn file() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("Control Spawn").join("window").join("notices-off.json"))
+    Some(settings::folder()?.join("window").join("notices-off.json"))
 }
 
 #[cfg(test)]

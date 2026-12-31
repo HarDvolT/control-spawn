@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::health::{CoreLink, Service};
 use crate::history::{History, Sample};
+use crate::scale::Scale;
 use crate::scene::LIGHTS;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -49,6 +50,9 @@ pub struct State {
     /// Why this window may only look. Nothing real says so yet, so only the pretend PC fills this.
     #[serde(skip)]
     pub read_only: Option<String>,
+    /// How the user reads temperatures. The numbers in here are Celsius whatever it says.
+    #[serde(skip)]
+    pub scale: Scale,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

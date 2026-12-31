@@ -104,6 +104,7 @@ export component Button inherits Rectangle {
     in property <bool> main;
     callback clicked();
     callback escaped();
+    callback reached(); // by the keyboard, so a list can scroll to it
     height: 44px;
     border-radius: 14px;
     background: root.main ? (touch.has-hover ? #fff : Look.text) : touch.has-hover ? Look.fill-hover : Look.fill;
@@ -128,6 +129,7 @@ export component Button inherits Rectangle {
             if (event.text == Key.Escape) { root.escaped(); return accept; }
             reject
         }
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     // The main button is white, so its ring is dark.

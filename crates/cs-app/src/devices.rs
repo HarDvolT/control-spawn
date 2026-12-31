@@ -6,6 +6,7 @@ use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Phase, Plac
 use crate::health::{self, Service};
 use crate::lighting;
 use crate::room::Thing;
+use crate::scale::Scale;
 use crate::scene::Rgb;
 use crate::state::{Appliance, Lamp, Router, State};
 use crate::view::{Icon, NO_READING, Row, degrees, fans};
@@ -70,6 +71,9 @@ fn finish(mut shown: Device, state: &State) -> Device {
         (shown.panel.lamp, shown.panel.plug, shown.panel.retry) = (None, None, None);
         shown.panel.note = "Controls are off here. The message above says why.";
     }
+    // What a plugin or the service wrote may name a temperature.
+    shown.panel.says = state.scale.rewrite(&shown.panel.says);
+    shown.row.note = state.scale.rewrite(&shown.row.note);
     // Plugins have a pipe of their own, and theirs stay as they are.
     let todays = matches!(shown.panel.source, TODAYS_APP | BUILT_IN);
     if let Some(seen) = health::last_seen(state).filter(|_| todays) {
@@ -148,10 +152,10 @@ fn plugs(state: &State) -> impl Iterator<Item = Device> {
     devices
         .filter(|d| d.capabilities.contains(&CapabilityKind::Switch))
         .filter(|d| !is_lamp(d) && !d.capabilities.contains(&CapabilityKind::Appliance))
-        .map(move |d| stopped(plug(d), d, state))
+        .map(move |d| stopped(plug(d, state.scale), d, state))
 }
 
-fn plug(device: &wire::Device) -> Device {
+fn plug(device: &wire::Device, scale: Scale) -> Device {
     let here = is_here(device);
     // What it said before it went away may not be true any more.
     let state = device.switch.filter(|_| here).unwrap_or_default();
@@ -179,7 +183,7 @@ fn plug(device: &wire::Device) -> Device {
         colours: vec![if here { READY } else { Rgb::DARK }],
         panel: Panel {
             says: device.reason.clone().filter(|_| !here).unwrap_or_else(|| words.into()),
-            lines: state.celsius().map(|c| ("Plug temperature", format!("{c} °C"))).into_iter().collect(),
+            lines: state.celsius().map(|c| ("Plug temperature", scale.long(c.into()))).into_iter().collect(),
             big: state.watts().map(|watts| (watts.to_string(), "watts")),
             note: "Control Spawn can turn it off, never on.",
             source: "Through a plugin",
@@ -204,13 +208,13 @@ fn appliances(state: &State) -> Vec<Device> {
             continue;
         }
         taken += usize::from(same);
-        shown.push(stopped(plugin_appliance(device), device, state));
+        shown.push(stopped(plugin_appliance(device, state.scale), device, state));
     }
-    shown.extend(todays.filter(|a| taken == 0 || !fryer(&a.name)).map(|a| appliance(a, TODAYS_APP)));
+    shown.extend(todays.filter(|a| taken == 0 || !fryer(&a.name)).map(|a| appliance(a, TODAYS_APP, state.scale)));
     shown
 }
 
-fn plugin_appliance(device: &wire::Device) -> Device {
+fn plugin_appliance(device: &wire::Device, scale: Scale) -> Device {
     let state = device.appliance.unwrap_or_default();
     let status = match state.phase {
         Phase::Idle => "Idle",
@@ -236,7 +240,7 @@ fn plugin_appliance(device: &wire::Device) -> Device {
         remaining_minutes: state.minutes_left().map(f64::from),
         warning,
     };
-    hold_back(appliance(&shown, PLUGIN), device, NOT_SUPPORTED.into())
+    hold_back(appliance(&shown, PLUGIN, scale), device, NOT_SUPPORTED.into())
 }
 
 /// Through the plugin when that reads it, or when nobody else does.
@@ -283,7 +287,8 @@ fn pc(state: &State) -> Device {
     let running = state.automations.as_ref().and_then(|a| a.scene.clone());
     let (radiator, case, pump) = fans(&state.fans);
     let speeds = [("Radiator fans", radiator), ("Case fans", case), ("Pump", pump)];
-    let read = |t: Option<f64>| Some(degrees(t)).filter(|words| words != "–").unwrap_or_else(|| NO_READING.into());
+    let read =
+        |t: Option<f64>| Some(degrees(state.scale, t)).filter(|words| words != "–").unwrap_or_else(|| NO_READING.into());
     let mut lines = vec![("Processor", read(state.system.cpu_temp)), ("Graphics", read(state.system.gpu_temp))];
     lines.extend(speeds.into_iter().filter(|(_, speed)| !speed.is_empty()));
     let mut shown = Device {
@@ -493,7 +498,7 @@ fn gear(device: &wire::Device) -> Device {
     }
 }
 
-fn appliance(appliance: &Appliance, source: &'static str) -> Device {
+fn appliance(appliance: &Appliance, source: &'static str, scale: Scale) -> Device {
     let left = appliance.remaining_minutes.filter(|left| *left > 0.0);
     let idle = appliance.status.eq_ignore_ascii_case("idle");
     let value = match left {
@@ -502,7 +507,7 @@ fn appliance(appliance: &Appliance, source: &'static str) -> Device {
         _ if idle => "Ready".into(),
         _ => appliance.status.clone(),
     };
-    let heat = |t: Option<f64>| t.map(|t| format!("{t:.0} °C"));
+    let heat = |t: Option<f64>| t.map(|t| scale.long(t));
     let lines = [("Heat now", heat(appliance.temperature)), ("Set to", heat(appliance.target_temperature))];
     let fryer = appliance.name.to_lowercase().contains("fryer");
     Device {
@@ -906,6 +911,14 @@ mod tests {
         assert_eq!((lamp.color.as_str(), lamp.kelvin, lamp.follow.as_str()), ("#010203", None, "own"));
         change(&mut lamp, &LampChange { on: Some(false), matches_pc: Some(true), ..LampChange::default() });
         assert!(!lamp.on && lamp.matches_pc());
+    }
+
+    #[test]
+    fn temperatures_follow_the_scale() {
+        let mut state = crate::demo::state("Gaming");
+        state.scale = Scale::Fahrenheit;
+        let lines = all(&state).into_iter().find(|d| d.thing == Thing::Pc).unwrap().panel.lines;
+        assert_eq!(lines[..2], [("Processor", "118°".to_owned()), ("Graphics", "126°".to_owned())]);
     }
 
     #[test]

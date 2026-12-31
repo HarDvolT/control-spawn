@@ -1,0 +1,328 @@
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { Look } from "tokens.slint";
+import { Label, Glass, Button } from "parts.slint";
+import { Chip, KindRow } from "alerts.slint";
+
+// The window's own settings and About, beside the PC. What they say comes from settings.rs.
+export struct SettingsRow {
+    fahrenheit: bool, celsius-says: string, fahrenheit-says: string, sample: string,
+    motion: int, motion-words: string,
+    tray-on: bool, tray-can: bool, tray-words: string,
+    start-on: bool, start-can: bool, start-words: string,
+    file: string,
+}
+
+// One of a few, of which one is picked.
+component Choice inherits Rectangle {
+    in property <string> text;
+    in property <string> big; // a large sample over the name, or nothing
+    in property <string> spoken;
+    in property <bool> on;
+    callback chosen();
+    callback reached(); // by the keyboard
+    min-height: max(44px, body.preferred-height);
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 16px;
+    background: root.on ? Look.text : touch.has-hover ? #FFFFFF12 : #FFFFFF0D;
+    animate background { duration: Look.quick; }
+    accessible-role: radio-button;
+    accessible-label: root.spoken;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.chosen(); }
+    body := VerticalLayout {
+        padding: 8px;
+        alignment: center;
+        if root.big != "": Label { text: root.big; font-size: 34px; font-weight: 300; horizontal-alignment: center; color: root.on ? Look.on-white : Look.text; }
+        Label { text: root.text; font-size: 14px; font-weight: 500; horizontal-alignment: center; wrap: word-wrap; overflow: clip; color: root.on ? Look.on-white : Look.soft; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
+            reject
+        }
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    if focus.has-focus: Rectangle { border-radius: 16px; border-width: 2px; border-color: root.on ? #5B6070 : #fff; }
+}
+
+// A thing that is on or off, with what it does under its name. One that can't be changed says why there, and the
+// keyboard still reaches it, so that the reason can be heard.
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <string> words;
+    in property <bool> on;
+    in property <bool> can;
+    callback flipped(bool);
+    callback reached();
+    function flip() { if (root.can) { root.flipped(!root.on); } }
+    min-height: body.preferred-height;
+    border-radius: 16px;
+    background: root.can && touch.has-hover ? #FFFFFF12 : #FFFFFF0D;
+    accessible-role: switch;
+    accessible-label: root.text + ". " + root.words;
+    accessible-enabled: root.can;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.flip(); }
+    body := HorizontalLayout {
+        padding: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Label { text: root.text; font-size: 16px; font-weight: 500; wrap: word-wrap; overflow: clip; color: root.can ? Look.text : Look.muted; }
+            Label { text: root.words; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 52px;
+                height: 30px;
+                border-radius: 15px;
+                opacity: root.can ? 1 : 0.4;
+                background: root.on ? Look.text : Look.fill-hover;
+                Rectangle {
+                    x: root.on ? 25px : 3px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: root.on ? Look.on-white : #fff;
+                    animate x { duration: Look.quick; easing: ease-out; }
+                }
+            }
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.flip(); return accept; }
+            reject
+        }
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    touch := TouchArea { mouse-cursor: root.can ? pointer : default; clicked => { root.flip(); } }
+    if focus.has-focus: Rectangle { border-radius: 16px; border-width: 2px; border-color: #fff; }
+}
+
+// A list that is taller than its place. A control the keyboard moves to shows, and where there is only text the arrows
+// move it.
+component Scroller inherits Rectangle {
+    in property <bool> reads; // only text in it, so it takes the keyboard itself
+    in property <string> name;
+    vertical-stretch: 1;
+    min-height: 0px;
+
+    // Up is positive, as the view moves the other way.
+    function roll(step: length) {
+        scroll.content-y = max(min(0px, scroll.visible-height - scroll.content-height), min(0px, scroll.content-y + step));
+    }
+    // `at` is where the control is in the window.
+    public function reveal(at: length, tall: length) {
+        if (at < scroll.absolute-position.y) { root.roll(scroll.absolute-position.y - at); }
+        else if (at + tall > scroll.absolute-position.y + scroll.visible-height) { root.roll(scroll.absolute-position.y + scroll.visible-height - at - tall); }
+    }
+
+    // Under the list, so the mouse reaches the list first.
+    if root.reads: Rectangle {
+        accessible-role: text;
+        accessible-label: root.name + ". The arrow keys scroll it.";
+        focus := FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) { root.roll(48px); return accept; }
+                if (event.text == Key.DownArrow) { root.roll(-48px); return accept; }
+                if (event.text == Key.PageUp) { root.roll(scroll.visible-height); return accept; }
+                if (event.text == Key.PageDown) { root.roll(-scroll.visible-height); return accept; }
+                if (event.text == Key.Home) { root.roll(100000px); return accept; }
+                if (event.text == Key.End) { root.roll(-100000px); return accept; }
+                reject
+            }
+        }
+        if focus.has-focus: Rectangle { x: -6px; width: parent.width + 12px; border-radius: 12px; border-width: 2px; border-color: #fff; }
+    }
+    // Wider than the header by the bar's own place, which lies in the panel's padding.
+    scroll := ScrollView {
+        x: 0px;
+        y: 0px;
+        width: parent.width + 14px;
+        height: 100%;
+        content-width: self.visible-width;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            // Without a place of its own Slint centres it, and a long list then starts above the top.
+            x: 0px;
+            y: 0px;
+            width: scroll.visible-width - 14px;
+            height: self.preferred-height;
+            alignment: start;
+            spacing: 8px;
+            @children
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <bool> low;
+    in property <length> top;
+    in property <length> panel-width;
+    in property <SettingsRow> settings;
+    in property <[KindRow]> kinds;
+    in property <string> notice-words;
+    in property <int> view; // 0 the settings, 1 About
+    in property <int> licence: -1; // the one whose text shows, or none
+    in property <[string]> licences;
+    in property <[string]> paragraphs;
+    in property <string> version;
+    in property <string> about-words;
+    in property <string> not-inside;
+    callback set-fahrenheit(bool);
+    callback set-motion(int);
+    callback set-tray(bool);
+    callback set-start(bool);
+    callback open-data();
+    callback mute(int, bool); // the kind, and whether it is off
+    callback show-view(int);
+    callback read-licence(int); // -1 to leave it
+
+    private property <length> inside: root.panel-width - (root.low ? 36px : 48px);
+
+    Glass {
+        x: root.width - self.width - 32px;
+        y: root.top;
+        width: root.panel-width;
+        height: root.height - self.y - 28px;
+        VerticalLayout {
+            padding: root.low ? 18px : 24px;
+            spacing: root.low ? 10px : 16px;
+            HorizontalLayout {
+                spacing: 12px;
+                Label {
+                    text: root.licence >= 0 ? "Licence" : root.view == 1 ? "About" : "Settings";
+                    font-size: 24px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.view == 1 || root.licence >= 0: Button {
+                    text: "Back";
+                    clicked => { if (root.licence >= 0) { root.read-licence(-1); } else { root.show-view(0); } }
+                }
+            }
+            if root.licence < 0 && root.settings.file != "": Label { text: root.settings.file; font-size: 14px; color: Look.warn; wrap: word-wrap; overflow: clip; }
+
+            if root.view == 0 && root.licence < 0: choices := Scroller {
+                Label { text: "Temperatures"; font-size: 17px; font-weight: 500; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Choice {
+                        big: root.settings.celsius-says;
+                        text: "Celsius";
+                        spoken: "Temperatures in Celsius";
+                        on: !root.settings.fahrenheit;
+                        chosen => { root.set-fahrenheit(false); }
+                        reached => { choices.reveal(self.absolute-position.y, self.height); }
+                    }
+                    Choice {
+                        big: root.settings.fahrenheit-says;
+                        text: "Fahrenheit";
+                        spoken: "Temperatures in Fahrenheit";
+                        on: root.settings.fahrenheit;
+                        chosen => { root.set-fahrenheit(true); }
+                        reached => { choices.reveal(self.absolute-position.y, self.height); }
+                    }
+                }
+                Label { text: root.settings.sample; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                Rectangle { height: 4px; }
+
+                Label { text: "Motion"; font-size: 17px; font-weight: 500; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    for name[i] in ["As Windows says", "Less motion", "Full motion"]: Choice {
+                        text: name;
+                        spoken: "Motion: " + name;
+                        on: root.settings.motion == i;
+                        chosen => { root.set-motion(i); }
+                        reached => { choices.reveal(self.absolute-position.y, self.height); }
+                    }
+                }
+                Label { text: root.settings.motion-words; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                Rectangle { height: 4px; }
+
+                Label { text: "This window"; font-size: 17px; font-weight: 500; }
+                Toggle {
+                    text: "Close to the tray";
+                    words: root.settings.tray-words;
+                    on: root.settings.tray-on;
+                    can: root.settings.tray-can;
+                    flipped(on) => { root.set-tray(on); }
+                    reached => { choices.reveal(self.absolute-position.y, self.height); }
+                }
+                Toggle {
+                    text: "Start with Windows";
+                    words: root.settings.start-words;
+                    on: root.settings.start-on;
+                    can: root.settings.start-can;
+                    flipped(on) => { root.set-start(on); }
+                    reached => { choices.reveal(self.absolute-position.y, self.height); }
+                }
+                Rectangle { height: 4px; }
+
+                Label { text: "Tell me in Windows about"; font-size: 17px; font-weight: 500; }
+                for line in ceil(root.kinds.length / 3): HorizontalLayout {
+                    spacing: 6px;
+                    for i in 3: VerticalLayout {
+                        width: (root.inside - 12px) / 3;
+                        if line * 3 + i < root.kinds.length: Chip {
+                            kind: root.kinds[line * 3 + i];
+                            flipped(on) => { root.mute(line * 3 + i, !on); }
+                            reached => { choices.reveal(self.absolute-position.y, self.height); }
+                        }
+                    }
+                }
+                Label { text: root.notice-words; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                Rectangle { height: 4px; }
+
+                Label { text: "Your files"; font-size: 17px; font-weight: 500; }
+                Label { text: "What this preview keeps for you lies in one folder. Today's app keeps its own elsewhere."; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                Button {
+                    text: "Open the data folder";
+                    clicked => { root.open-data(); }
+                    reached => { choices.reveal(self.absolute-position.y, self.height); }
+                }
+                Button {
+                    text: "About Control Spawn";
+                    clicked => { root.show-view(1); }
+                    reached => { choices.reveal(self.absolute-position.y, self.height); }
+                }
+            }
+
+            if root.view == 1 && root.licence < 0: about := Scroller {
+                Label { text: "Control Spawn"; font-size: 20px; font-weight: 500; }
+                Label { text: root.version; font-size: 14px; color: Look.muted; }
+                Label { text: root.about-words; color: Look.soft; wrap: word-wrap; overflow: clip; }
+                // Slint's licence asks for this.
+                HorizontalLayout { alignment: start; AboutSlint { width: 150px; height: 90px; } }
+                Label { text: root.not-inside; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                for name[i] in root.licences: Button {
+                    text: name;
+                    clicked => { root.read-licence(i); }
+                    reached => { about.reveal(self.absolute-position.y, self.height); }
+                }
+            }
+
+            if root.licence >= 0: Scroller {
+                reads: true;
+                name: root.licence < root.licences.length ? root.licences[root.licence] : "";
+                for paragraph in root.paragraphs: Text {
+                    text: paragraph;
+                    color: Look.soft;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -30,6 +30,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 serde.workspace = true
 serde_json.workspace = true
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "accessibility"] }
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]

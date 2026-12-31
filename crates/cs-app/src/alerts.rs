@@ -13,6 +13,7 @@ use cs_ipc::core::{Health as CoreHealth, PluginState};
 use crate::devices::{self, Device};
 use crate::health::{COOLING, CoreLink, DEVICES, PLUGINS, Service, YOUR_PC};
 use crate::notices::{Muted, Notice};
+use crate::scale::Scale;
 use crate::state::{Fan, State};
 use crate::view::Icon;
 
@@ -108,6 +109,19 @@ pub struct Trouble {
     pub words: String,
     /// The page that shows more.
     pub page: Option<i32>,
+    /// The temperature its title names, in Celsius.
+    pub reading: Option<f64>,
+}
+
+impl Trouble {
+    /// Its title and words in the user's scale. Kept in Celsius, so what has passed follows a change of scale too.
+    fn said(&self, scale: Scale) -> (String, String) {
+        let title = match self.reading {
+            Some(t) => self.title.replace(&Scale::Celsius.short(t), &scale.short(t)),
+            None => scale.rewrite(&self.title),
+        };
+        (title, scale.rewrite(&self.words))
+    }
 }
 
 struct Say {
@@ -120,7 +134,8 @@ struct Say {
 impl Say {
     fn trouble(self, key: impl Into<String>, title: impl Into<String>, words: impl Into<String>) -> Trouble {
         let Say { kind, severity, source, page } = self;
-        Trouble { key: key.into(), kind, severity, source, title: title.into(), words: words.into(), page }
+        let (title, words) = (title.into(), words.into());
+        Trouble { key: key.into(), kind, severity, source, title, words, page, reading: None }
     }
 }
 
@@ -241,7 +256,8 @@ fn heat(state: &State) -> Vec<Trouble> {
         let t = t.filter(|t| t.is_finite() && *t >= limit)?;
         let trouble = say(Kind::Heat, Severity::Danger, Source::Service, Some(YOUR_PC));
         let words = "Close what is heavy, and check that the fans turn and air can get through.";
-        Some(trouble.trouble(format!("hot:{key}"), format!("The {name} is at {t:.0}°"), words))
+        let title = format!("The {name} is at {}", Scale::Celsius.short(t));
+        Some(Trouble { reading: Some(t), ..trouble.trouble(format!("hot:{key}"), title, words) })
     });
     hot.collect()
 }
@@ -406,8 +422,8 @@ impl Log {
             // Also when its kind is off: switching it on later shouldn't bring up old news.
             entry.told = true;
             if !muted.has(entry.trouble.kind) {
-                let Trouble { kind, title, words, .. } = entry.trouble.clone();
-                notices.push(Notice { kind, title, words });
+                let (title, words) = entry.trouble.said(state.scale);
+                notices.push(Notice { kind: entry.trouble.kind, title, words });
             }
         }
         notices
@@ -485,9 +501,9 @@ fn ago(since: Duration, now: Duration) -> String {
     }
 }
 
-fn item(entry: &Entry, when: String) -> Item {
-    let Trouble { title, words, severity, page, .. } = entry.trouble.clone();
-    Item::new(severity, title, words, when, page)
+fn item(entry: &Entry, when: String, scale: Scale) -> Item {
+    let (title, words) = entry.trouble.said(scale);
+    Item::new(entry.trouble.severity, title, words, when, entry.trouble.page)
 }
 
 /// The service's own memory of its last jump to full speed, which may be older than this window.
@@ -500,7 +516,8 @@ fn last_failsafe(state: &State, log: &Log) -> Option<Item> {
     let (day, clock) = (at.get(..10)?, at.get(11..16)?);
     let why = state.health.last_failsafe_reason.as_deref().unwrap_or("The service gave no reason");
     let title = "All fans went to full speed".into();
-    Some(Item::new(Severity::Look, title, format!("{why}."), format!("On {day} at {clock}"), None))
+    let words = format!("{}.", state.scale.rewrite(why));
+    Some(Item::new(Severity::Look, title, words, format!("On {day} at {clock}"), None))
 }
 
 pub fn page(state: &State, log: &Log, now: Duration) -> Page {
@@ -528,9 +545,10 @@ pub fn page(state: &State, log: &Log, now: Duration) -> Page {
     let danger = open.iter().any(|e| e.trouble.severity == Severity::Danger);
     let current = open.into_iter().map(|e| {
         let said = if e.unheard { "Can't be checked now. Seen " } else { "Since " };
-        item(e, format!("{said}{}", ago(e.since, now)))
+        item(e, format!("{said}{}", ago(e.since, now)), state.scale)
     });
-    let mut lately: Vec<Item> = past.into_iter().map(|(e, over)| item(e, format!("Passed {}", ago(over, now)))).collect();
+    let passed = |(e, over): (&Entry, Duration)| item(e, format!("Passed {}", ago(over, now)), state.scale);
+    let mut lately: Vec<Item> = past.into_iter().map(passed).collect();
     lately.extend(last_failsafe(state, log));
     let memory = if !loading && state.service != Service::Live {
         "Nobody can say what happens to your fans while the service is quiet."
@@ -705,6 +723,23 @@ mod tests {
         state.health.warnings = vec!["The AIO pump has stopped spinning. Check it.".into()];
         state.fans[2].stalled = true;
         assert_eq!(titles(&state), ["The pump is too slow or stands still"]);
+    }
+
+    #[test]
+    fn temperatures_follow_the_scale_also_once_they_have_passed() {
+        let (mut log, muted) = (Log::default(), Muted::default());
+        let mut hot = pretend("limit");
+        hot.scale = Scale::Fahrenheit;
+        let told = log.update(&hot, START, &muted);
+        assert!(told.iter().any(|n| n.title == "The processor is at 196°"), "{told:?}");
+        assert!(told.iter().any(|n| n.title.ends_with("196 °F")), "the service's own reason: {told:?}");
+        let mut fine = demo::state("Gaming");
+        log.update(&fine, after(5), &muted);
+        for (scale, wanted) in [(Scale::Fahrenheit, "196°"), (Scale::Celsius, "91°")] {
+            fine.scale = scale;
+            let lately = page(&fine, &log, after(10)).lately;
+            assert!(lately.iter().any(|i| i.title.ends_with(wanted)), "{wanted}: {lately:?}");
+        }
     }
 
     #[test]

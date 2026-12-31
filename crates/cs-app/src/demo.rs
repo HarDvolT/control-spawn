@@ -173,6 +173,7 @@ pub fn state(scene: &str) -> State {
         service: Service::Live,
         core_link: CoreLink::Fine,
         read_only: None,
+        scale: Default::default(),
         timestamp: String::new(),
         samples: Vec::new(),
         history_is_delta: false,

@@ -69,9 +69,10 @@ component AlertCard inherits Rectangle {
 }
 
 // A kind of trouble, and whether Windows is told about it.
-component Chip inherits Rectangle {
+export component Chip inherits Rectangle {
     in property <KindRow> kind;
     callback flipped(bool);
+    callback reached(); // by the keyboard
     height: 44px;
     border-radius: 14px;
     background: root.kind.on ? Look.fill-hover : touch.has-hover ? #FFFFFF12 : transparent;
@@ -103,6 +104,7 @@ component Chip inherits Rectangle {
             if (event.text == Key.Return || event.text == " ") { root.flipped(!root.kind.on); return accept; }
             reject
         }
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.flipped(!root.kind.on); } }
     if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: #fff; }
