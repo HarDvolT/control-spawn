@@ -1,7 +1,8 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
 use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
-use cs_model::{Battery, CapabilityKind, LightState, Network, PartKind, Pointer, Zone as LightZone, Zones};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Zone as LightZone, Zones};
+use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
 use crate::state::*;
 
@@ -14,7 +15,26 @@ pub fn state(scene: &str) -> State {
         "Night" => ("#2A55E0", 0.6, "Silent", 890.0),
         _ => ("#FF5A1F", 1.0, "Standard", 1268.0),
     };
-    let fan = |header, name: &str, rpm, is_pump| Fan { header, name: name.into(), rpm: Some(rpm), is_pump, stalled: false };
+    // The built-in curves, and what they ask for at the pretend processor temperature below.
+    let (percents, percent) = match mode {
+        "Silent" => ([20.0, 22.0, 25.0, 27.5, 30.0, 42.0, 55.0, 100.0], 24.4),
+        _ => ([26.0, 34.0, 45.0, 52.5, 60.0, 80.0, 100.0, 100.0], 42.8),
+    };
+    let points = [30.0, 40.0, 50.0, 55.0, 60.0, 67.0, 70.0, 100.0].into_iter().zip(percents);
+    let points = points.map(|(at, percent)| Point { temperature: Some(at), percent: Some(percent) }).collect();
+    let setup = FanSetup { points, source: Some("Cpu".into()), minimum: Some(20.0) };
+    let fan = |header, name: &str, rpm, is_pump: bool| Fan {
+        header,
+        name: name.into(),
+        rpm: Some(rpm),
+        is_pump,
+        percent: Some(if is_pump { 100.0 } else { percent }),
+        controllable: Some(!is_pump),
+        curve: (!is_pump).then(|| mode.into()),
+        configuration: (!is_pump).then(|| setup.clone()),
+        following: (!is_pump).then_some(48.0),
+        ..Fan::default()
+    };
     let lamp = |name: &str, color: &str, brightness, follow: &str| Lamp {
         model: "Yeelight".into(),
         name: Some(name.into()),
@@ -35,6 +55,9 @@ pub fn state(scene: &str) -> State {
             gpu_load: Some(31.0),
             net_down_mbps: Some(60.0),
             net_up_mbps: Some(14.0),
+            gpu_hotspot: Some(61.0),
+            board_temp: Some(36.0),
+            ..System::default()
         },
         fans: vec![fan(2, "Radiator", rpm, false), fan(6, "Case fans", rpm / 2.0, false), fan(7, "Pump", 2801.0, true)],
         fan_mode: Some(mode.into()),
@@ -57,7 +80,74 @@ pub fn state(scene: &str) -> State {
         automations: Some(Automations { scene: Some(scene.into()) }),
         health: Health { mock: true, fan_failsafe_active: false, handback: Some("Armed".into()) },
         core: Some(plugins()),
+        rules: Some(rules(PRETEND_RULES)),
     }
+}
+
+/// How many pretend rules differ from each other.
+const PRETEND_RULES: usize = 9;
+
+/// Pretend rules, as many as asked for: the same nine again and again, to look at none, one or thirty.
+pub fn rules(count: usize) -> RuleList {
+    let names = [
+        (DESK, "the desk lamp"),
+        (ROOM, "the room lamp"),
+        (FRYER, "the air fryer"),
+        (FLOOR, "the floor lamp in the far corner beside the tall bookshelf in the living room"),
+        ("gpu", "the graphics card's temperature"),
+        ("room", "the temperature in the small room at the back of the house"),
+    ];
+    let names = names.into_iter().map(|(id, name)| (id.to_owned(), name.to_owned())).collect();
+    let nine = nine_rules().unwrap_or_default();
+    let rules = nine.iter().cycle().take(count).enumerate().filter_map(|(i, seen)| {
+        let id = format!("r{}", i + 1).parse().ok()?;
+        Some(SeenRule { rule: Rule { id, ..seen.rule.clone() }, last: seen.last.clone() })
+    });
+    RuleList { rules: rules.collect(), names }
+}
+
+const DESK: &str = "com.controlspawn.yeelight:pretend-desk";
+const ROOM: &str = "com.controlspawn.yeelight:pretend-room";
+const FLOOR: &str = "com.controlspawn.yeelight:pretend-floor";
+const FRYER: &str = "com.controlspawn.mihome:pretend-fryer";
+
+/// None only if one of the made-up values is wrong, and a test counts them.
+fn nine_rules() -> Option<Vec<SeenRule>> {
+    let set = |device: &str| device.parse::<DeviceId>().ok().map(SetDevice::new);
+    let over = |reading: &str, limit, minutes| When::ReadingOver { reading: reading.into(), limit, minutes, unit: "°C".into() };
+    let scene = |name: &str| Do::Scene(name.into());
+    let seen = |when, action, then, enabled, last| -> Option<SeenRule> {
+        let id = "r".parse().ok()?;
+        Some(SeenRule { rule: Rule { id, enabled, when, action, then }, last })
+    };
+    let at = |time: &str| time.parse().ok().map(When::Time);
+    let ended = |at: &str, why| Last::Ended { at: at.into(), why };
+    use WhenOver::{GoBackAfterMinutes, GoBackWhenItEnds, Stay};
+
+    let off = SetDevice { on: Some(false), ..set(DESK)? };
+    let bright = SetDevice { brightness: Some(100.try_into().ok()?), kelvin: Some(5000.try_into().ok()?), ..set(DESK)? };
+    let green =
+        SetDevice { on: Some(true), brightness: Some(100.try_into().ok()?), color: Some("#00C864".parse().ok()?), ..set(ROOM)? };
+    let red = SetDevice { color: Some("#FF0000".parse().ok()?), ..set(ROOM)? };
+    let lit = SetDevice { on: Some(true), ..set(FLOOR)? };
+    let done = When::Device(DeviceEvent { device: FRYER.parse().ok()?, event: "done".into() });
+    let photo = When::ProgramRuns("photoedit.exe".into());
+    // Unbroken, to see that a long file name wraps.
+    let long = When::ProgramRuns("a-photo-tool-with-a-very-long-file-name-and-no-spaces-at-all-version-2026.exe".into());
+
+    [
+        seen(When::PcLocked, Do::Set(off), GoBackWhenItEnds, true, ended("today at 12:10", Why::Over)),
+        seen(at("23:00")?, scene("Night"), Stay, true, Last::Ran { at: "yesterday at 23:00".into() }),
+        seen(photo, Do::Set(bright), GoBackWhenItEnds, true, Last::Running { since: "14:05".into() }),
+        seen(done, Do::Set(green), GoBackAfterMinutes(2), true, ended("today at 12:42", Why::TimeUp)),
+        seen(over("gpu", 80.0, 5), Do::Set(red), GoBackWhenItEnds, true, Last::NotYet),
+        seen(over("room", 28.0, 10), Do::Set(lit), GoBackWhenItEnds, true, Last::NoReading),
+        seen(When::GameRuns, scene("Gaming"), GoBackWhenItEnds, false, Last::NotYet),
+        seen(at("7:00")?, scene("Focus"), Stay, true, Last::NoScene),
+        seen(long, scene("Work"), GoBackWhenItEnds, true, Last::Waits),
+    ]
+    .into_iter()
+    .collect()
 }
 
 fn plugins() -> Snapshot {
@@ -80,6 +170,7 @@ fn plugins() -> Snapshot {
             pointer: None,
             network: None,
             appliance: None,
+            switch: None,
             zones: None,
         })
     };

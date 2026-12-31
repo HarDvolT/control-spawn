@@ -13,12 +13,15 @@ use serde_json::{Value, json};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::{Error, Host, Plugin, Settings};
 
 /// The host gives us 5 seconds. A clean end of our own is better than being ended.
 const STOP_WITHIN: Duration = Duration::from_secs(4);
+/// A `switch.off` that had to wait this long is dropped. The host gives up after 5 seconds and tells the person, and a
+/// plug must not go off long after that.
+const OFF_STARTS_WITHIN: Duration = Duration::from_secs(4);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Broken {
@@ -36,6 +39,7 @@ enum Work {
     Discover { id: u64 },
     Light { id: u64, device: String, set: LightSet },
     Colors { id: u64, device: String, colors: Vec<Rgb> },
+    SwitchOff { id: u64, device: String, until: Instant },
     Stop,
 }
 
@@ -139,6 +143,7 @@ async fn heard<P: Plugin>(line: &str, host: &Host, work: &mpsc::Sender<Work>) ->
                 Some(ToPlugin::Discover) => queue(work, Work::Discover { id }),
                 Some(ToPlugin::DeviceCommand) => command(id, value).and_then(|c| queue(work, c)),
                 Some(ToPlugin::Colors) => colors(id, value).and_then(|c| queue(work, c)),
+                Some(ToPlugin::SwitchOff) => switch_off(id, value).and_then(|c| queue(work, c)),
                 Some(ToPlugin::SettingsChanged) | None => {
                     Err(RpcError::new(rpc::code::METHOD_NOT_FOUND, "This plugin kit doesn't know that method."))
                 }
@@ -181,6 +186,11 @@ fn colors(id: u64, value: Value) -> Result<Work, RpcError> {
     Ok(Work::Colors { id, device, colors: colors.iter().map(|&[r, g, b]| Rgb { r, g, b }).collect() })
 }
 
+fn switch_off(id: u64, value: Value) -> Result<Work, RpcError> {
+    let msg::SwitchOff { device } = params(value)?;
+    Ok(Work::SwitchOff { id, device, until: Instant::now() + OFF_STARTS_WITHIN })
+}
+
 /// None: the answer comes when the work is done.
 fn queue(work: &mpsc::Sender<Work>, item: Work) -> Result<Option<Value>, RpcError> {
     work.try_send(item).map(|()| None).map_err(|_| Error::other("The plugin is still busy.").into_rpc())
@@ -206,6 +216,8 @@ async fn do_work<P: Plugin>(mut plugin: P, host: Host, mut to_do: mpsc::Receiver
             Work::Discover { id } => (id, plugin.discover(&host).await),
             Work::Light { id, device, set } => (id, plugin.light(&host, &device, set).await),
             Work::Colors { id, device, colors } => (id, plugin.colors(&host, &device, &colors).await),
+            Work::SwitchOff { id, device, until } if Instant::now() < until => (id, plugin.switch_off(&host, &device).await),
+            Work::SwitchOff { id, .. } => (id, Err(Error::other("The plugin was busy, so nothing was sent to the plug."))),
             Work::Stop => return plugin.stop().await,
         };
         let result = result.map(|()| json!({})).map_err(Error::into_rpc);

@@ -4,7 +4,9 @@
 //! time, so a window that missed one has lost nothing.
 
 use cs_model::control::Source;
-use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Rgb, Zones};
+use cs_model::{
+    Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Rgb, Switch, Zones,
+};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -91,6 +93,8 @@ pub struct Device {
     pub network: Option<Network>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appliance: Option<Appliance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<Switch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zones: Option<Zones>,
 }
@@ -206,6 +210,9 @@ pub enum Ask {
     SetLights { on: bool, look: LightsLook },
     #[serde(rename = "device.giveBack")]
     GiveBack { device: DeviceId },
+    /// Turn a plug off, once. Nothing turns one on. Unlike the others it is answered when the plugin has answered.
+    #[serde(rename = "switch.off")]
+    SwitchOff(Plug),
     #[serde(rename = "devices.find")]
     FindDevices {},
     /// On is also "Try again" for a plugin that failed too often.
@@ -213,6 +220,13 @@ pub enum Ask {
     TurnPlugin { plugin: PluginId, on: bool },
     #[serde(rename = "plugin.setUp")]
     SetUpPlugin { plugin: PluginId, answers: Answers },
+}
+
+/// Which plug, and nothing else. Anything more is refused, so no "on" can slip in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plug {
+    pub device: DeviceId,
 }
 
 /// By the name of the field. A field that is missing stays as it is, and an empty one is forgotten.
@@ -235,8 +249,8 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 7] =
-            ["hello", "light.set", "lights.set", "device.giveBack", "devices.find", "plugin.turn", "plugin.setUp"];
+        const METHODS: [&str; 8] =
+            ["hello", "light.set", "lights.set", "device.giveBack", "switch.off", "devices.find", "plugin.turn", "plugin.setUp"];
         if !METHODS.contains(&method) {
             return Err(RpcError::new(code::METHOD_NOT_FOUND, "The core doesn't know that request."));
         }
@@ -267,6 +281,10 @@ mod tests {
                 Ask::GiveBack { device: lamp.clone() },
                 r#"{"jsonrpc":"2.0","id":3,"method":"device.giveBack","params":{"device":"com.example.lamp:aa:bb"}}"#,
             ),
+            (
+                Ask::SwitchOff(Plug { device: lamp.clone() }),
+                r#"{"jsonrpc":"2.0","id":3,"method":"switch.off","params":{"device":"com.example.lamp:aa:bb"}}"#,
+            ),
             (Ask::FindDevices {}, r#"{"jsonrpc":"2.0","id":3,"method":"devices.find","params":{}}"#),
             (
                 Ask::TurnPlugin { plugin: lamp.plugin().clone(), on: false },
@@ -294,6 +312,10 @@ mod tests {
         assert_eq!(code_of("light.set", json!({ "device": "com.example.lamp:1" })), code::INVALID_PARAMS);
         let too_bright = json!({ "device": "com.example.lamp:1", "set": { "brightness": 101 } });
         assert!(Ask::from_request("light.set", too_bright).unwrap_err().message.contains("1 to 100"));
+        let on = json!({ "device": "com.example.plug:1", "on": true });
+        assert_eq!(code_of("switch.off", on), code::INVALID_PARAMS);
+        assert_eq!(code_of("switch.off", json!({ "on": true })), code::INVALID_PARAMS);
+        assert_eq!(code_of("switch.on", json!({ "device": "com.example.plug:1" })), code::METHOD_NOT_FOUND);
     }
 
     #[test]

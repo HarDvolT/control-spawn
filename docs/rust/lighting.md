@@ -73,7 +73,7 @@ So an OpenRGB unpacked into a folder of the user is refused. It has to be in a p
 
 What this doesn't show: that nothing else got into OpenRGB. It loads its own plugins from the user's folder, and another program of the same user can reach into an OpenRGB that doesn't run as admin.
 
-**Open for C4:** core without admin rights isn't expected to be allowed to look at a process of SYSTEM. Then an OpenRGB that runs as its own service is refused. Not tried. It has to be solved before OpenRGB becomes a service.
+**Open for C4:** core without admin rights isn't expected to be allowed to look at a process of SYSTEM. Then an OpenRGB that runs as its own service is refused, and so is one that today's app has started, because today's service runs as SYSTEM. On such a PC the new window shows no lights through OpenRGB. It has to be solved before the plan's stage 4.
 
 #### What fits
 

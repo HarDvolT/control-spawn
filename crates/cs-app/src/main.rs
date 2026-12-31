@@ -1,6 +1,6 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form` and `--size` choose what that is, and `--check` says in
-//! words if today's service answers, and if the plugins beside this program run.
+//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>` and `--size` choose
+//! what that is, and `--check` says in words if today's service answers, and if the plugins beside this program run.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -8,17 +8,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use cs_app::cooling::{self, Cooling};
 use cs_app::core;
 use cs_app::demo;
 use cs_app::devices::{self, Device, LampChange, Which};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
+use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
 use cs_app::state::{Lighting, State};
 use cs_app::view::{self, Home, Icon, Mood};
-use cs_ipc::core::{Ask, Filled, PluginState, Snapshot};
+use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot};
+use cs_model::DeviceId;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -27,7 +30,10 @@ mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{DeviceRow, EffectRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
+use ui::{
+    DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, RuleRow,
+    Stage, TempRow,
+};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
@@ -43,14 +49,17 @@ fn main() -> ExitCode {
     let done = if has("--check") {
         check()
     } else {
+        let pretend = has("--pretend").then(|| Pretend {
+            form: after("--form").and_then(|p| p.parse().ok()),
+            rules: after("--rules").and_then(|p| p.parse().ok()),
+        });
         open(
-            has("--pretend"),
+            pretend,
             after("--picture"),
             after("--size"),
             after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
             after("--scene"),
             has("--desk"),
-            after("--form").and_then(|p| p.parse().ok()),
         )
     };
     match done {
@@ -93,14 +102,19 @@ fn check() -> Result<(), Failed> {
     Ok(())
 }
 
+/// What only the pretend PC can be asked to show.
+struct Pretend {
+    form: Option<i32>,
+    rules: Option<usize>,
+}
+
 fn open(
-    pretend: bool,
+    pretend: Option<Pretend>,
     picture: Option<String>,
     size: Option<String>,
     page: i32,
     scene: Option<String>,
     desk: bool,
-    form: Option<i32>,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
     window.set_page(page);
@@ -114,6 +128,7 @@ fn open(
         core: Mutex::default(),
         asks,
         pretends: AtomicBool::default(),
+        asking: Mutex::default(),
         lights: lights(window.as_weak())?,
     });
     let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
@@ -131,11 +146,16 @@ fn open(
     listen_to_plugins(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let mut core = None;
-    if pretend {
+    if let Some(Pretend { form, rules: count }) = pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
         if let Some(plugin) = form {
             window.invoke_set_up_plugin(plugin);
+        }
+        if let Some(count) = count {
+            let mut state = shown.state().clone();
+            state.rules = Some(demo::rules(count));
+            shown.show(&window, state);
         }
     } else {
         core = start_core();
@@ -201,6 +221,8 @@ struct Shown {
     asks: tokio::sync::mpsc::UnboundedSender<Ask>,
     /// The made-up PC of this window, and nothing real. Today's service can pretend too, but then it is asked and heard.
     pretends: AtomicBool,
+    /// The plug that "Turn it off?" is asked about. By its id: the list can change while the question is open.
+    asking: Mutex<Option<DeviceId>>,
     lights: mpsc::Sender<Wish>,
 }
 
@@ -225,6 +247,8 @@ impl Shown {
         }
         put_plugins(window, &state);
         put(window, view::home(&state));
+        put_cooling(window, cooling::cooling(&state));
+        put_rules(window, rules::page(&state));
         put_look(window, &state.lighting);
         self.draw(window, &state);
         *self.state() = state;
@@ -233,13 +257,26 @@ impl Shown {
     /// The picture for the page that is open, and what the Devices page says.
     fn draw(&self, window: &MainWindow, state: &State) {
         let devices = half(window, state);
-        put_devices(window, &devices);
+        self.put_devices(window, &devices);
         let things = devices.iter().map(|d| d.thing).collect();
         let room = window.get_page() == DEVICES;
         let colours =
             if room { devices.into_iter().flat_map(|d| d.colours).collect() } else { lighting::colours(state).to_vec() };
         // The lights' thread ends with the window.
         let _ = self.lights.send(Wish { things, room, colours });
+    }
+
+    /// The question stays only while the picked thing is still that plug, and can still be turned off.
+    fn put_devices(&self, window: &MainWindow, all: &[Device]) {
+        let picked = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i));
+        let asks = {
+            let mut asking = self.asking();
+            if asking.as_ref() != picked.and_then(|device| device.panel.plug.as_ref()) {
+                *asking = None;
+            }
+            asking.is_some()
+        };
+        put_devices(window, all, asks);
     }
 
     fn pretend(&self, window: &MainWindow, scene: &str) {
@@ -286,6 +323,10 @@ impl Shown {
 
     fn core(&self) -> MutexGuard<'_, Option<Snapshot>> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn asking(&self) -> MutexGuard<'_, Option<DeviceId>> {
+        self.asking.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -402,13 +443,35 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
         let (weak, shown) = (window.as_weak(), shown.clone());
         move || {
             if let Some(window) = weak.upgrade() {
+                // A question that was left open is not asked any more.
+                *shown.asking() = None;
                 shown.draw(&window, &shown.state());
             }
         }
     });
     on_window(window, MainWindow::on_pick_device, shown, |window, shown, device: i32| {
         window.set_device(device);
-        put_devices(window, &half(window, &shown.state()));
+        shown.put_devices(window, &half(window, &shown.state()));
+    });
+    window.on_ask_off({
+        let (weak, shown) = (window.as_weak(), shown.clone());
+        move || {
+            let Some(window) = weak.upgrade() else { return };
+            let all = half(&window, &shown.state());
+            let picked = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i));
+            *shown.asking() = picked.and_then(|device| device.panel.plug.clone());
+            shown.put_devices(&window, &all);
+        }
+    });
+    on_window(window, MainWindow::on_turn_off, shown, |window, shown, yes: bool| {
+        let asked = shown.asking().take();
+        shown.put_devices(window, &half(window, &shown.state()));
+        let Some(device) = asked.filter(|_| yes) else { return };
+        if shown.pretends() {
+            return window.set_hint("This is a pretend plug.".into());
+        }
+        // Sent once. If it doesn't work, the core says so, and that is shown.
+        shown.ask(Ask::SwitchOff(Plug { device }));
     });
     on_window(window, MainWindow::on_choose_half, shown, |window, shown, desk: bool| {
         window.set_desk(desk);
@@ -510,12 +573,57 @@ fn put_plugins(window: &MainWindow, state: &State) {
     window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
 }
 
+/// The Cooling page. It has no callbacks: nothing on it can be changed.
+fn put_cooling(window: &MainWindow, cooling: Cooling) {
+    let temps = cooling.temperatures.into_iter();
+    let temps =
+        temps.map(|temp| TempRow { name: temp.name.into(), value: temp.value.into(), note: temp.note.into(), hot: temp.hot });
+    window.set_temps(ModelRc::new(temps.collect::<VecModel<_>>()));
+    let fans = cooling.fans.into_iter().map(|fan| {
+        let chart = fan.chart.unwrap_or_default();
+        FanRow {
+            name: fan.name.into(),
+            value: fan.value.into(),
+            words: fan.words.into(),
+            trouble: fan.trouble,
+            unknown: fan.unknown,
+            setting: fan.setting.into(),
+            power: fan.power.into(),
+            curve: chart.path.into(),
+            note: fan.note.into(),
+            low: chart.low.into(),
+            high: chart.high.into(),
+            summary: chart.summary.into(),
+            now: chart.now.into(),
+            now_x: chart.now_x.map_or(-1.0, |x| x as f32),
+            spoken: fan.spoken.into(),
+        }
+    });
+    window.set_fans(ModelRc::new(fans.collect::<VecModel<_>>()));
+    window.set_cooling_mode(cooling.mode.into());
+}
+
+/// The Rules page. It has no callbacks: nothing on it can be changed.
+fn put_rules(window: &MainWindow, page: rules::Page) {
+    let rows = page.rows.into_iter().map(|row| RuleRow {
+        sentence: row.sentence.into(),
+        on: row.on,
+        last: row.last.into(),
+        note: row.note.into(),
+        spoken: row.spoken.into(),
+    });
+    window.set_rules(ModelRc::new(rows.collect::<VecModel<_>>()));
+    window.set_rules_words(page.words.into());
+    window.set_rules_count(page.count.into());
+    window.set_rules_empty(page.empty.into());
+}
+
 /// The half of the Devices page that is open.
 fn half(window: &MainWindow, state: &State) -> Vec<Device> {
     if window.get_desk() { devices::on_the_desk(state) } else { devices::all(state) }
 }
 
-fn put_devices(window: &MainWindow, all: &[Device]) {
+fn put_devices(window: &MainWindow, all: &[Device], asks: bool) {
     let things: Vec<Thing> = all.iter().map(|d| d.thing).collect();
     let rows = all.iter().zip(room::places(&things)).map(|(device, place)| {
         let Place { x, y, width, height } = place.unwrap_or_default();
@@ -557,6 +665,8 @@ fn put_devices(window: &MainWindow, all: &[Device]) {
         hue: picked.hue() as f32,
         matches: lamp.is_some_and(|l| l.matches_pc),
         can_match: lamp.is_some_and(|l| l.can_match),
+        can_turn_off: panel.plug.is_some(),
+        asks,
     });
 }
 
@@ -657,6 +767,7 @@ fn put(window: &MainWindow, home: Home) {
                 Icon::Fryer => "fryer",
                 Icon::Router => "router",
                 Icon::Mouse => "mouse",
+                Icon::Plug => "plug",
             }
             .into(),
             name: row.name.into(),

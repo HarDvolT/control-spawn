@@ -40,6 +40,11 @@ pub enum Order {
         colors: HexBytes,
         done: Done,
     },
+    /// A person pressed "Turn off". Refused when the plugin isn't running, and never kept for later.
+    SwitchOff {
+        device: DeviceId,
+        done: Done,
+    },
     Discover {
         done: Done,
     },
@@ -140,7 +145,7 @@ impl<L: Launcher> Runner<L> {
 
     fn while_down(&mut self, order: Order) {
         match order {
-            Order::Light { done, .. } | Order::Colors { done, .. } | Order::Discover { done } => {
+            Order::Light { done, .. } | Order::Colors { done, .. } | Order::SwitchOff { done, .. } | Order::Discover { done } => {
                 // Nobody listening any more is fine.
                 let _ = done.send(Err(RpcError::new(code::OFFLINE, "The plugin isn't running.")));
             }
@@ -248,6 +253,10 @@ impl<L: Launcher> Runner<L> {
                     }
                     Some(Order::Colors { device, colors, done }) => {
                         let call = session.colors(&device, colors, self.since.elapsed());
+                        keep(&mut calls, call, done);
+                    }
+                    Some(Order::SwitchOff { device, done }) => {
+                        let call = session.switch_off(&device, self.since.elapsed());
                         keep(&mut calls, call, done);
                     }
                     Some(Order::Discover { done }) => {

@@ -8,7 +8,7 @@ export struct LineRow { name: string, value: string }
 export struct PanelRow {
     name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
     pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
-    can-match: bool,
+    can-match: bool, can-turn-off: bool, asks: bool,
 }
 
 // The thing itself is the button, with its name above it.
@@ -75,6 +75,8 @@ export component DevicesPage inherits Rectangle {
     callback hue(float);
     callback match(bool);
     callback open-page(int);
+    callback ask-off();
+    callback turn-off(bool); // the answer to the question
 
 
     // A click on the floor puts the panel away.
@@ -205,6 +207,11 @@ export component DevicesPage inherits Rectangle {
             Rectangle { vertical-stretch: 1; min-height: 0px; }
             if root.panel.note != "": Label { text: root.panel.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             if root.panel.pc: Button { text: "Open Lighting"; clicked => { root.open-page(3); } }
+            if root.panel.can-turn-off && !root.panel.asks: Button { text: "Turn off"; clicked => { root.ask-off(); } }
+            if root.panel.asks: Label { text: "Turn it off? You can only turn it on at the plug or in its own app."; font-size: 16px; wrap: word-wrap; overflow: clip; }
+            // Cancel is where the first button was, so a double click turns nothing off.
+            if root.panel.asks: Button { text: "Turn off"; main: true; clicked => { root.turn-off(true); } }
+            if root.panel.asks: Button { text: "Cancel"; clicked => { root.turn-off(false); } }
             Label { text: root.panel.source; font-size: 14px; color: Look.muted; }
         }
     }
