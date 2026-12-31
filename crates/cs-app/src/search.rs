@@ -2,6 +2,7 @@
 //!
 //! What heats, or turns something off for good, is never a command here: its row only opens the page it is on.
 
+use crate::alerts::ALERTS;
 use crate::devices::{self, Device};
 use crate::health::{self, COOLING, DEVICES, LIGHTING, OVERVIEW, PLUGINS, RULES, SCENES, Service, YOUR_PC};
 use crate::lighting::{self, EFFECTS, PART_NAMES, PARTS};
@@ -87,6 +88,8 @@ pub fn entries(state: &State, pretend: bool) -> Vec<Entry> {
         page("Your scenes", "new change edit delete rename save scene", SCENES),
         page("Plugins", "add setup", PLUGINS),
         page("Readings and history", "your pc chart temperature load network", YOUR_PC),
+        // After the readings: with nothing typed only eight show, and the bell has a button on every page.
+        page("Alerts", "bell warnings problems trouble wrong notices notifications", ALERTS),
         entry("Desk", "Page", "mouse keyboard headset devices", Go::Half { desk: true }),
         entry("About Control Spawn", "Page", "version licence", Go::About),
     ];

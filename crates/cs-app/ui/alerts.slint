@@ -1,0 +1,195 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look } from "tokens.slint";
+import { Label, Glass } from "parts.slint";
+
+// The bell's page, beside the PC. What it says comes from alerts.rs.
+export struct AlertRow { level: string, title: string, words: string, when: string, tone: int, page: int, spoken: string }
+export struct KindRow { name: string, on: bool }
+
+// One trouble. It can be reached with the keyboard, and Enter goes to the page that shows more, if there is one.
+component AlertCard inherits Rectangle {
+    in property <AlertRow> alert;
+    in property <bool> past;
+    callback open();
+    callback reached(); // by the keyboard
+    private property <color> tone: root.past ? Look.muted : root.alert.tone == 0 ? Look.bad : root.alert.tone == 1 ? Look.warn : Look.soft;
+    min-height: body.preferred-height;
+    border-radius: 16px;
+    background: #FFFFFF0D;
+    body := VerticalLayout {
+        padding: 14px;
+        alignment: start;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            // A full dot for what is wrong, a hollow one for what has passed.
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    border-width: 2px;
+                    border-color: root.tone;
+                    background: root.past ? transparent : root.tone;
+                }
+            }
+            Label { text: root.alert.level; font-size: 14px; color: root.tone; horizontal-stretch: 1; }
+            if root.alert.page >= 0: Label { text: "Show"; font-size: 14px; color: Look.soft; }
+        }
+        Label { text: root.alert.title; font-size: 16px; font-weight: 500; wrap: word-wrap; overflow: clip; }
+        Label { text: root.alert.words; font-size: 14px; color: root.past ? Look.muted : Look.soft; wrap: word-wrap; overflow: clip; }
+        Label { text: root.alert.when; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+    }
+    // Two of them, because what Narrator calls a thing can't change: one that leads somewhere is a button.
+    if root.alert.page >= 0: Rectangle {
+        border-radius: 16px;
+        background: touch.has-hover ? #FFFFFF0F : transparent;
+        accessible-role: button;
+        accessible-label: root.alert.spoken + " Press Enter to see more.";
+        accessible-action-default => { root.open(); }
+        focus := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == " ") { root.open(); return accept; }
+                reject
+            }
+            changed has-focus => { if (self.has-focus) { root.reached(); } }
+        }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+        if focus.has-focus: Rectangle { border-radius: 16px; border-width: 2px; border-color: #fff; }
+    }
+    if root.alert.page < 0: Rectangle {
+        accessible-role: text;
+        accessible-label: root.alert.spoken;
+        still := FocusScope {
+            changed has-focus => { if (self.has-focus) { root.reached(); } }
+        }
+        if still.has-focus: Rectangle { border-radius: 16px; border-width: 2px; border-color: #fff; }
+    }
+}
+
+// A kind of trouble, and whether Windows is told about it.
+component Chip inherits Rectangle {
+    in property <KindRow> kind;
+    callback flipped(bool);
+    height: 44px;
+    border-radius: 14px;
+    background: root.kind.on ? Look.fill-hover : touch.has-hover ? #FFFFFF12 : transparent;
+    border-width: 1px;
+    border-color: Look.line;
+    accessible-role: checkbox;
+    accessible-label: "Windows notices for " + root.kind.name;
+    accessible-checkable: true;
+    accessible-checked: root.kind.on;
+    accessible-action-default => { root.flipped(!root.kind.on); }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                border-width: 2px;
+                border-color: root.kind.on ? Look.ok : Look.muted;
+                background: root.kind.on ? Look.ok : transparent;
+            }
+        }
+        Label { text: root.kind.name; font-size: 14px; color: root.kind.on ? Look.text : Look.muted; vertical-alignment: center; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.flipped(!root.kind.on); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.flipped(!root.kind.on); } }
+    if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: #fff; }
+}
+
+export component AlertsPage inherits Rectangle {
+    in property <bool> low;
+    in property <length> top;
+    in property <length> panel-width;
+    in property <[AlertRow]> current;
+    in property <string> calm; // said when nothing is wrong
+    in property <[AlertRow]> lately;
+    in property <string> memory;
+    in property <[KindRow]> kinds;
+    in property <string> notice-words;
+    callback open-page(int);
+    callback mute(int, bool); // the kind, and whether it is off
+
+    // So that a card the keyboard moved to shows.
+    function reveal(top: length, tall: length) {
+        if (top + scroll.content-y < 0px) { scroll.content-y = -top; }
+        else if (top + tall + scroll.content-y > scroll.visible-height) { scroll.content-y = min(0px, scroll.visible-height - top - tall); }
+    }
+
+    Glass {
+        x: root.width - self.width - 32px;
+        y: root.top;
+        width: root.panel-width;
+        height: root.height - self.y - 28px;
+        VerticalLayout {
+            padding: root.low ? 18px : 24px;
+            spacing: root.low ? 10px : 16px;
+            Label { text: "Alerts"; font-size: 24px; font-weight: 500; }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 0px;
+                // Wider than the header by the bar's own place, which lies in the panel's padding.
+                scroll := ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width + 14px;
+                    height: 100%;
+                    content-width: self.visible-width;
+                    content-height: list.preferred-height;
+                    list := VerticalLayout {
+                        // Without a place of its own Slint centres it, and a long list then starts above the top.
+                        x: 0px;
+                        y: 0px;
+                        width: scroll.visible-width - 14px;
+                        height: self.preferred-height;
+                        alignment: start;
+                        spacing: 8px;
+                        Label { text: "Now"; font-size: 17px; font-weight: 500; }
+                        if root.calm != "": Label { text: root.calm; color: Look.soft; wrap: word-wrap; overflow: clip; }
+                        for row in root.current: AlertCard {
+                            alert: row;
+                            open => { root.open-page(row.page); }
+                            reached => { root.reveal(self.y, self.height); }
+                        }
+                        Rectangle { height: 8px; }
+                        Label { text: "Lately"; font-size: 17px; font-weight: 500; }
+                        for row in root.lately: AlertCard {
+                            alert: row;
+                            past: true;
+                            open => { root.open-page(row.page); }
+                            reached => { root.reveal(self.y, self.height); }
+                        }
+                        Label { text: root.memory; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Look.line; }
+            Label { text: "Tell me in Windows about"; font-size: 14px; color: Look.soft; }
+            VerticalLayout {
+                spacing: 6px;
+                for line in ceil(root.kinds.length / 3): HorizontalLayout {
+                    spacing: 6px;
+                    for i in 3: VerticalLayout {
+                        width: (root.panel-width - (root.low ? 36px : 48px) - 12px) / 3;
+                        if line * 3 + i < root.kinds.length: Chip {
+                            kind: root.kinds[line * 3 + i];
+                            flipped(on) => { root.mute(line * 3 + i, !on); }
+                        }
+                    }
+                }
+            }
+            Label { text: root.notice-words; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+        }
+    }
+}

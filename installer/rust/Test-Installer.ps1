@@ -241,6 +241,15 @@ function Assert-Running([string]$Folder, [string]$Version) {
     foreach ($inner in $data, "$data\secrets") { Assert-Folder $inner 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators', $account }
 }
 
+# Windows drops a notice without a word when its sender is on no shortcut. Our scripts save this one again and again.
+function Assert-Shortcut([string]$Folder) {
+    $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Control Spawn Preview"
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Control Spawn Preview.lnk")
+    Assert ($link.TargetPath -eq "$app\$Folder\ControlSpawn-Preview.exe") "the Start menu opens the window in $Folder"
+    $item = (New-Object -ComObject Shell.Application).Namespace($menu).ParseName('Control Spawn Preview.lnk')
+    Assert ($item.ExtendedProperty('System.AppUserModel.ID') -eq 'ControlSpawn.Preview') 'the shortcut says who sends the notices'
+}
+
 function Assert-Password {
     $snapshot = Read-Core @($hello) '"method":"snapshot"'
     $plugin = ($snapshot | ConvertFrom-Json).params.plugins | Where-Object id -eq 'com.controlspawn.zlt'
@@ -386,6 +395,7 @@ try {
     Write-Host '== install'
     Assert ((Invoke-Setup '0.0.1') -eq 0) 'setup succeeds'
     Assert-Running 'current' '0.0.1'
+    Assert-Shortcut 'current'
     Assert (!(Test-Path "$data\planted.txt") -and !(Test-Path "$dataRoot\a-link") -and !(Test-Path "$data\a-link")) 'what lay in the data folder before is gone'
     Assert ("$(& fsutil.exe file queryFileID $dataRoot)" -eq $folderId) 'the data folder was kept, not made again'
     Assert ((Get-Content "$outside\theirs.txt") -eq 'not ours either') 'what the links led to is still there'
@@ -404,6 +414,7 @@ try {
     Assert ((Invoke-Setup '0.0.2') -eq 0) 'setup succeeds'
     Assert-Running 'current' '0.0.2'
     Assert ((Get-Content "$app\previous\version.txt") -eq '0.0.1') 'the old version is kept'
+    Assert-Shortcut 'current'
     Assert-Password
 
     Write-Host '== go back'
@@ -411,8 +422,7 @@ try {
     Assert ($LASTEXITCODE -eq 0) 'go back succeeds'
     Assert-Running 'previous' '0.0.1'
     Assert-Password
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Control Spawn Preview\Control Spawn Preview.lnk")
-    Assert ($link.TargetPath -eq "$app\previous\ControlSpawn-Preview.exe") 'the Start menu opens the earlier window'
+    Assert-Shortcut 'previous'
 
     Write-Host '== upgrade from the earlier version'
     Assert ((Invoke-Setup '0.0.2') -eq 0) 'setup succeeds'

@@ -7,6 +7,9 @@
 //! `service-version`, `plugin-stopped` or `damaged-files`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
+//! `--page 8` is the bell's page. With `--pretend`, `--past` gives it a made-up past, and `--state` also takes
+//! `fan-stopped`, `device-silent` and `trouble`. `--mute fans,heat` shows those Windows notices switched off, for this
+//! run only.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
 //! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
 //! that row of the Rules page, or with `-1` for a new one. `--page 7` is "Your scenes", and `--edit-scene` opens its form in
@@ -22,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use cs_app::alerts::{self, KINDS, Severity};
 use cs_app::cooling::{self, Cooling};
 use cs_app::core;
 use cs_app::demo;
@@ -29,6 +33,7 @@ use cs_app::devices::{self, Device, LampChange, Which};
 use cs_app::health::{self, Action, CoreLink, DEVICES, LIGHTING, Service, YOUR_PC};
 use cs_app::history::{self, History, RANGES, Range, Reading};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PART_NAMES, PARTS};
+use cs_app::notices::{self, Muted, Notifier};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
 use cs_app::rule_form::{ACTS, DOES, Draft, ENDS, TRIGGERS};
@@ -54,9 +59,9 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, LineRow, Link,
-    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow, SearchRow,
-    Stage, TempRow,
+    AlertRow, BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, KindRow,
+    LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow,
+    SearchRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -90,6 +95,7 @@ fn main() -> ExitCode {
             history: after("--history"),
             state: after("--state"),
             undo: after("--undo"),
+            past: has("--past"),
         });
         // Without words after it, the search opens empty.
         let search = has("--search").then(|| after("--search").filter(|w| !w.starts_with("--")).unwrap_or_default());
@@ -98,11 +104,11 @@ fn main() -> ExitCode {
         open(
             pretend,
             (reading, range),
-            after("--picture"),
-            after("--size"),
+            (after("--picture"), after("--size")),
             (after("--page").and_then(|p| p.parse().ok()).unwrap_or(0), has("--desk")),
             after("--scene"),
             search,
+            after("--mute"),
         )
     };
     match done {
@@ -176,18 +182,27 @@ struct Pretend {
     state: Option<String>,
     /// A change to show the line of the undo for.
     undo: Option<String>,
+    /// Made-up troubles that have passed, for the bell.
+    past: bool,
 }
 
 fn open(
     pretend: Option<Pretend>,
     chart: (Reading, Range),
-    picture: Option<String>,
-    size: Option<String>,
+    (picture, size): (Option<String>, Option<String>),
     (page, desk): (i32, bool),
     scene: Option<String>,
     search: Option<String>,
+    mute: Option<String>,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
+    // Only the real PC, and not while a picture is taken, reads the switches' file and sends notices.
+    let real = pretend.is_none() && picture.is_none();
+    let settings = notices::file().filter(|_| pretend.is_none() && mute.is_none());
+    let muted = match &mute {
+        Some(names) => Muted::parse(names),
+        None => settings.as_deref().map(Muted::load).unwrap_or_default(),
+    };
     // The plug is in the room, whatever else was asked for. Set before anything is drawn, so the picture waits for it.
     let plug = pretend.as_ref().is_some_and(|p| p.plug);
     window.set_page(if plug { DEVICES } else { page });
@@ -209,6 +224,10 @@ fn open(
         undo: Mutex::default(),
         // A picture can take a while on a busy machine, and its line should still be there.
         holds_undo: picture.is_some(),
+        bell: Mutex::new(Bell { log: alerts::Log::default(), muted, failed: false }),
+        notifier: notices::windows().filter(|_| real),
+        settings,
+        opened: Instant::now(),
         draft: Mutex::default(),
         scene_draft: Mutex::default(),
         asking_rule: Mutex::default(),
@@ -233,10 +252,20 @@ fn open(
     listen_to_scenes(&window, &shown);
     listen_to_notes(&window, &shown);
     listen_to_your_pc(&window, &shown);
+    listen_to_alerts(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
     if let Some(Pretend {
-        form, rules: count, rule, scenes: more, edit_scene, history: kept, state: wrong, undo: change, ..
+        form,
+        rules: count,
+        rule,
+        scenes: more,
+        edit_scene,
+        history: kept,
+        state: wrong,
+        undo: change,
+        past,
+        ..
     }) = pretend
     {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
@@ -246,6 +275,11 @@ fn open(
             let state =
                 demo::in_state(&wrong, chosen).ok_or_else(|| format!("--state takes one of: {}", demo::STATES.join(", ")))?;
             shown.show(&window, state);
+        }
+        if past {
+            let now = shown.clock();
+            shown.bell().log.pretend(now);
+            shown.put_alerts(&window, &shown.state());
         }
         if let Some(kept) = kept {
             let mut state = shown.state().clone();
@@ -356,12 +390,26 @@ struct Shown {
     hits: Mutex<Vec<search::Entry>>,
     undo: Mutex<Undo>,
     holds_undo: bool,
+    bell: Mutex<Bell>,
+    /// Who sends the Windows notices. None for a pretend PC and for a picture.
+    notifier: Option<Box<dyn Notifier>>,
+    /// Where the notices' switches are kept, when they are.
+    settings: Option<std::path::PathBuf>,
+    opened: Instant,
     /// The rule that is being made or changed.
     draft: Mutex<Option<Draft>>,
     /// The scene that is being made or changed.
     scene_draft: Mutex<Option<scene_form::Draft>>,
     /// The rule in the list that "Delete this rule?" is asked about. By its id: the list can change meanwhile.
     asking_rule: Mutex<Option<RuleId>>,
+}
+
+/// What the bell remembers while the window is open.
+struct Bell {
+    log: alerts::Log,
+    muted: Muted,
+    /// Windows didn't take the last notice.
+    failed: bool,
 }
 
 /// A picture and the colours of its lights.
@@ -402,6 +450,7 @@ impl Shown {
             window.set_notes(list);
         }
         put_look(window, &state);
+        self.ring(&state);
         self.draw(window, &state);
         *self.state() = state;
         if window.get_searching() {
@@ -557,6 +606,52 @@ impl Shown {
         let _ = self.lights.send(Wish { things, room, colours });
         put_health(window, state);
         self.put_your_pc(window, state);
+        self.put_alerts(window, state);
+    }
+
+    /// The window's own clock for the bell. A day ahead, so that the pretend past fits before it.
+    fn clock(&self) -> Duration {
+        Duration::from_secs(24 * 60 * 60) + self.opened.elapsed()
+    }
+
+    /// Writes down what is wrong now, and sends the Windows notice that is due.
+    fn ring(&self, state: &State) {
+        let now = self.clock();
+        let due = {
+            let mut bell = self.bell();
+            let Bell { log, muted, .. } = &mut *bell;
+            log.update(state, now, muted)
+        };
+        // Not under the lock: Windows may run the window's own events while it sends.
+        if let Some(notice) = due
+            && let Some(notifier) = self.notifier.as_ref().filter(|_| !self.pretends())
+        {
+            let failed = notifier.show(&notice).is_err();
+            self.bell().failed = failed;
+        }
+    }
+
+    /// The bell's count is on every page. The lists are filled in place, so the keyboard keeps its place in them.
+    fn put_alerts(&self, window: &MainWindow, state: &State) {
+        let bell = self.bell();
+        let page = alerts::page(state, &bell.log, self.clock());
+        window.set_wrong(i32::try_from(page.count).unwrap_or(i32::MAX));
+        window.set_danger(page.danger);
+        window.set_bell_name(page.bell.into());
+        window.set_calm(page.calm.into());
+        window.set_memory(page.memory.into());
+        if let Some(list) = refill(&window.get_alerts(), page.now.into_iter().map(alert_row).collect()) {
+            window.set_alerts(list);
+        }
+        if let Some(list) = refill(&window.get_lately(), page.lately.into_iter().map(alert_row).collect()) {
+            window.set_lately(list);
+        }
+        let kinds = KINDS.map(|kind| KindRow { name: kind.name().into(), on: !bell.muted.has(kind) });
+        if let Some(list) = refill(&window.get_kinds(), kinds.into()) {
+            window.set_kinds(list);
+        }
+        let words = notices::words(self.pretends(), self.notifier.is_some(), bell.failed);
+        window.set_notice_words(words.into());
     }
 
     /// Worked out only while the page is open: a week of readings is a lot to go through every second.
@@ -607,7 +702,10 @@ impl Shown {
     }
 
     fn pretend(&self, window: &MainWindow, scene: &str) {
-        self.pretends.store(true, Ordering::Relaxed);
+        // What was seen of the real PC has no place beside made-up numbers.
+        if !self.pretends.swap(true, Ordering::Relaxed) {
+            self.bell().log = alerts::Log::default();
+        }
         self.show(window, demo::state(scene));
     }
 
@@ -723,6 +821,54 @@ impl Shown {
     fn undo(&self) -> MutexGuard<'_, Undo> {
         self.undo.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn bell(&self) -> MutexGuard<'_, Bell> {
+        self.bell.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn alert_row(item: alerts::Item) -> AlertRow {
+    AlertRow {
+        level: item.level.into(),
+        title: item.title.into(),
+        words: item.words.into(),
+        when: item.when.into(),
+        tone: match item.severity {
+            Severity::Danger => 0,
+            Severity::Broken => 1,
+            Severity::Look => 2,
+        },
+        page: item.page.unwrap_or(-1),
+        spoken: item.spoken.into(),
+    }
+}
+
+/// The switches of the bell, and its clock.
+fn listen_to_alerts(window: &MainWindow, shown: &Arc<Shown>) {
+    let (weak, for_mute) = (window.as_weak(), shown.clone());
+    window.on_mute(move |kind, off| {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(kind) = usize::try_from(kind).ok().and_then(|i| KINDS.get(i)).copied() else { return };
+        let saved = {
+            let mut bell = for_mute.bell();
+            bell.muted.set(kind, off);
+            for_mute.settings.as_ref().map(|file| bell.muted.save(file))
+        };
+        if matches!(saved, Some(Err(_))) {
+            window.set_hint("That couldn't be saved. It holds until the window closes.".into());
+        }
+        for_mute.put_alerts(&window, &for_mute.state());
+    });
+    on_window(
+        window,
+        |window, tick| window.on_tick(move || tick(())),
+        shown,
+        |window, shown, ()| {
+            let state = shown.state().clone();
+            shown.ring(&state);
+            shown.put_alerts(window, &state);
+        },
+    );
 }
 
 fn open_search(window: &MainWindow, shown: &Shown, words: &str) {
