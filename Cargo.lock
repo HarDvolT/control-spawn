@@ -1143,6 +1143,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-hw-nct67xx"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "cs-hw-sensors"
 version = "0.0.0"
 dependencies = [
