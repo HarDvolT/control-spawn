@@ -44,6 +44,9 @@ pub struct Snapshot {
     pub rules: Vec<SeenRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<CanUndo>,
+    /// What the user should know once, in whole sentences. Each stays until [`Ask::CloseNote`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The user's last change of a lamp or of the PC's lights, or the scene they picked, as long as it can be taken back.
@@ -538,6 +541,8 @@ pub enum Ask {
     /// Takes back what [`Snapshot::undo`] offers. Refused when anything else changed it since.
     #[serde(rename = "undo")]
     Undo(UndoStep),
+    #[serde(rename = "note.close")]
+    CloseNote(ClosedNote),
     /// Answered with [`Started`].
     #[serde(rename = "scene.start")]
     StartScene(SceneName),
@@ -587,6 +592,13 @@ pub struct SceneName {
     pub name: String,
 }
 
+/// One of [`Snapshot::notes`], word for word. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClosedNote {
+    pub text: String,
+}
+
 /// A scene to add, or to put in the place of `was`. Anything more is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -617,7 +629,7 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 18] = [
+        const METHODS: [&str; 19] = [
             "hello",
             "rule.save",
             "rule.delete",
@@ -625,6 +637,7 @@ impl Ask {
             "scene.save",
             "scene.delete",
             "scene.first",
+            "note.close",
             "light.set",
             "lights.set",
             "lights.all",
@@ -795,6 +808,7 @@ mod tests {
             ("scene.save", json!({ "scene": { "name": "Sleep" }, "was": scene() })),
             ("scene.delete", json!({ "name": "Night" })),
             ("scene.first", json!({ "name": "Night" })),
+            ("note.close", json!({ "text": "Your scenes couldn't be read." })),
         ] {
             let ask = Ask::from_request(method, params.clone()).unwrap();
             assert_eq!(ask.into_request(1), Message::Request { id: 1, method: method.into(), params });

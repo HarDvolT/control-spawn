@@ -14,7 +14,7 @@ use crate::state::*;
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
 /// What can go wrong, by the names `--state` takes.
-pub const STATES: [&str; 15] = [
+pub const STATES: [&str; 16] = [
     "loading",
     "empty",
     "old",
@@ -30,6 +30,13 @@ pub const STATES: [&str; 15] = [
     "versions",
     "service-version",
     "plugin-stopped",
+    "damaged-files",
+];
+
+/// As the core says it.
+const DAMAGED: [&str; 2] = [
+    "Your scenes couldn't be read. Control Spawn starts with its own six again. The old file is kept as scenes.damaged.",
+    "What you typed in for ZLT 5G router couldn't be read. Type it in again on the page Plugins. The old file is kept as com.controlspawn.zlt.damaged.",
 ];
 
 /// The last minute of the made-up readings.
@@ -82,6 +89,11 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             Arc::make_mut(&mut pc.history).add(END + 60, now);
         }
         "plugin-stopped" => stop_the_plug(&mut pc),
+        "damaged-files" => {
+            if let Some(core) = &mut pc.core {
+                core.notes = DAMAGED.map(String::from).to_vec();
+            }
+        }
         _ => return None,
     }
     Some(pc)
@@ -485,6 +497,7 @@ fn plugins() -> Snapshot {
                 .collect(),
         }),
         undo: None,
+        notes: Vec::new(),
     }
 }
 
