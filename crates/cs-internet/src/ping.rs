@@ -231,7 +231,7 @@ impl Monitor {
     }
 
     /// Sends one ping if it is time, and keeps the answer. Blocks for as long as the ping takes.
-    pub fn tick(&mut self, pinger: &mut impl Ping, clock: &impl Clock) -> Option<Sample> {
+    pub fn tick(&mut self, pinger: &mut (impl Ping + ?Sized), clock: &impl Clock) -> Option<Sample> {
         let at = clock.now();
         if self.paused || at < self.next {
             return None;

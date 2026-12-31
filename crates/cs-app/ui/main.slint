@@ -4,7 +4,7 @@ import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, IconButton, Callout } from "parts.slint";
 import { Search, SearchRow } from "search.slint";
 import { LightingPage, EffectRow, FoundRow, LookRow, ConnectorRow } from "lighting.slint";
-import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
+import { DevicesPage, DeviceRow, PanelRow, LineRow, InternetRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 import { CoolingPage, TempRow, FanRow } from "cooling.slint";
 import { RulesPage, RuleRow, RuleFormRow } from "rules.slint";
@@ -12,7 +12,7 @@ import { ScenesPage, SceneRow, SceneFormRow } from "scenes.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 import { Banner, EmptyCard, Bone, Notes, BannerRow, CardRow, EmptyRow } from "health.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
+export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, InternetRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -170,6 +170,12 @@ export component MainWindow inherits Window {
     callback match-lamp(bool);
     callback ask-off();
     callback turn-off(bool);
+    in property <InternetRow> internet;
+    callback keep-pinging(bool);
+    callback ping-target(bool);
+    callback speed-test();
+    callback speed-answer(bool);
+    callback speed-stop();
     in property <[PluginRow]> plugins;
     in property <bool> core; // it answers
     callback turn-plugin(int, bool);
@@ -321,6 +327,12 @@ export component MainWindow inherits Window {
         open-page(i) => { root.go-to(i); }
         ask-off() => { root.ask-off(); }
         turn-off(yes) => { root.turn-off(yes); }
+        internet: root.internet;
+        keep-pinging(on) => { root.keep-pinging(on); }
+        ping-target(google) => { root.ping-target(google); }
+        speed-test() => { root.speed-test(); }
+        speed-answer(yes) => { root.speed-answer(yes); }
+        speed-stop() => { root.speed-stop(); }
     }
 
     if root.page == 2 && root.known: CoolingPage {

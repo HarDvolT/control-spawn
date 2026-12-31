@@ -2,21 +2,26 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cs_core::core::{Core, Door};
+use cs_core::https::Https;
+use cs_core::internet::Means;
 use cs_core::rules::{Now, Surroundings};
 use cs_core::store::{Store, Vault};
 use cs_core::usb::{Line, Plugged, Usb};
 use cs_core::words::Words;
 use cs_core::{plugins, serve};
+use cs_internet::ping::Ping;
+use cs_internet::speed::Network;
 use cs_plugin_protocol::manifest::Hid;
 use cs_rules::LocalClock;
 use cs_win::service::{self, Service};
-use cs_win::{Boxed, Caller, hid, secret, session};
+use cs_win::{Boxed, Caller, hid, internet, secret, session};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
@@ -89,6 +94,7 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
         core.ask_who_lights(Box::new(|| todays_app_runs().then(|| TODAYS_APP.to_owned())));
         core.use_store(Store::new(data.clone(), WindowsVault));
         core.use_surroundings(Box::new(WindowsSurroundings));
+        core.use_internet(windows_internet());
         for found in plugins::find(&installed)? {
             let manifest = match found.manifest {
                 Ok(manifest) => manifest,
@@ -129,6 +135,28 @@ const TODAYS_APP: &str = "Today's Control Spawn runs and sets the colours. Stop 
 fn todays_app_runs() -> bool {
     let Ok(pipes) = std::fs::read_dir(r"\\.\pipe\") else { return true };
     pipes.flatten().any(|pipe| pipe.file_name().eq_ignore_ascii_case(cs_ipc::app::PIPE_NAME))
+}
+
+/// The real pings and the real speed test. Nothing is sent until a window asks.
+fn windows_internet() -> Means {
+    Means {
+        pinger: Box::new(Echo),
+        network: Arc::new(|| Https::new().map(|https| Box::new(https) as Box<dyn Network>)),
+        // When Windows can't say, it doesn't call the connection metered. The warning before a test stands either way.
+        metered: Arc::new(|| internet::metered().unwrap_or(false)),
+        time: Arc::new(|| {
+            let now = session::local_time();
+            format!("{}:{:02}", now.hour, now.minute)
+        }),
+    }
+}
+
+struct Echo;
+
+impl Ping for Echo {
+    fn ping(&mut self, to: Ipv4Addr, timeout: Duration) -> Option<Duration> {
+        internet::ping(to, timeout)
+    }
 }
 
 /// What the rules go by. It only reads.

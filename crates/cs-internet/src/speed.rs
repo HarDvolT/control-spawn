@@ -212,7 +212,7 @@ pub struct Run {
 
 impl Run {
     /// Runs the test, and blocks until it ends.
-    pub fn run(self, network: &mut impl Network, clock: &impl Clock, progress: impl FnMut(Progress)) -> Report {
+    pub fn run(self, network: &mut (impl Network + ?Sized), clock: &impl Clock, progress: impl FnMut(Progress)) -> Report {
         let mut test = Test { network, clock, progress, stop: &self.stop, used: 0, last_id: 0 };
         let result = test.all();
         Report { used_bytes: test.used, result }
@@ -225,7 +225,7 @@ impl Drop for Run {
     }
 }
 
-struct Test<'a, N, C, P> {
+struct Test<'a, N: ?Sized, C, P> {
     network: &'a mut N,
     clock: &'a C,
     progress: P,
@@ -241,7 +241,7 @@ struct Flight {
     left: u64,
 }
 
-impl<N: Network, C: Clock, P: FnMut(Progress)> Test<'_, N, C, P> {
+impl<N: Network + ?Sized, C: Clock, P: FnMut(Progress)> Test<'_, N, C, P> {
     fn all(&mut self) -> Result<Speeds, Failure> {
         let pings = self.pings();
         self.network.stop_all();

@@ -2,10 +2,12 @@ import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Button, Slider, Switch } from "parts.slint";
 import { ColourPicker } from "lighting.slint";
 import { EmptyCard, EmptyRow } from "health.slint";
+import { InternetPanel, InternetRow, LineRow } from "internet.slint";
+
+export { InternetRow, LineRow }
 
 // A thing in the room. Its place is in the picture's own 1440 by 1040, and without a width it has none.
 export struct DeviceRow { name: string, value: string, trouble: bool, dim: bool, x: float, y: float, width: float, height: float }
-export struct LineRow { name: string, value: string }
 export struct PanelRow {
     name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
     pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
@@ -84,7 +86,12 @@ export component DevicesPage inherits Rectangle {
     callback open-page(int);
     callback ask-off();
     callback turn-off(bool); // the answer to the question
-
+    in property <InternetRow> internet;
+    callback keep-pinging(bool);
+    callback ping-target(bool);
+    callback speed-test();
+    callback speed-answer(bool);
+    callback speed-stop();
 
     // A click on the floor puts the panel away.
     TouchArea { clicked => { root.pick(-1); } }
@@ -129,7 +136,12 @@ export component DevicesPage inherits Rectangle {
         width: 340px;
         height: root.height - self.y - 28px;
         TouchArea { }
-        VerticalLayout {
+        // With the ping and the speed test under it, the router's panel is longer than a low window.
+        scroll := Flickable {
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
+        body := VerticalLayout {
+            height: max(scroll.height, self.preferred-height);
             padding: root.low ? 20px : 28px;
             spacing: root.low ? 10px : 20px;
             HorizontalLayout {
@@ -146,14 +158,14 @@ export component DevicesPage inherits Rectangle {
                 opacity: root.panel.dim ? 0.55 : 1;
                 alignment: start;
                 spacing: 9px;
-                height: root.low ? 60px : 110px;
+                height: root.low || root.internet.shown ? 60px : 110px;
                 accessible-role: text;
                 accessible-label: "Signal, " + root.panel.bars + " of 5";
                 for i in 5: VerticalLayout {
                     alignment: end;
                     Rectangle {
                         width: 22px;
-                        height: (root.low ? 60px : 100px) * (0.28 + 0.18 * i);
+                        height: (root.low || root.internet.shown ? 60px : 100px) * (0.28 + 0.18 * i);
                         border-radius: 5px;
                         background: i < root.panel.bars ? Look.text : #FFFFFF2E;
                     }
@@ -206,6 +218,14 @@ export component DevicesPage inherits Rectangle {
                 Label { text: line.name; font-size: 16px; color: Look.muted; horizontal-stretch: 1; }
                 Label { text: line.value; font-size: 16px; font-weight: 500; }
             }
+            if root.internet.shown: InternetPanel {
+                line: root.internet;
+                keep(on) => { root.keep-pinging(on); }
+                target(google) => { root.ping-target(google); }
+                test() => { root.speed-test(); }
+                answer(yes) => { root.speed-answer(yes); }
+                stop() => { root.speed-stop(); }
+            }
             Rectangle { vertical-stretch: 1; min-height: 0px; }
             if root.panel.note != "": Label { text: root.panel.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             if root.panel.pc: Button { text: "Readings and history"; clicked => { root.open-page(6); } }
@@ -217,6 +237,7 @@ export component DevicesPage inherits Rectangle {
             if root.panel.asks: Button { text: "Turn off"; main: true; clicked => { root.turn-off(true); } }
             if root.panel.asks: Button { text: "Cancel"; clicked => { root.turn-off(false); } }
             Label { text: root.panel.source; font-size: 14px; color: Look.muted; }
+        }
         }
     }
 

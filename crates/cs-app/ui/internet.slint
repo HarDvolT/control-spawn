@@ -1,0 +1,75 @@
+import { Look } from "tokens.slint";
+import { Label, Tab, Button, Switch } from "parts.slint";
+
+export struct LineRow { name: string, value: string }
+// The ping and the speed test. `asks` is 0 for no question, 1 about the data, 2 about a metered connection.
+export struct InternetRow {
+    shown: bool, ping-words: string, pings: [LineRow], google: bool, keeps: bool,
+    words: string, results: [LineRow], running: bool, fraction: float, controls: bool,
+    asks: int, question: string, who: string,
+}
+
+component Fact inherits HorizontalLayout {
+    in property <LineRow> line;
+    Label { text: root.line.name; font-size: 16px; color: Look.muted; horizontal-stretch: 1; }
+    Label { text: root.line.value; font-size: 16px; font-weight: 500; }
+}
+
+export component InternetPanel inherits VerticalLayout {
+    in property <InternetRow> line;
+    callback keep(bool);
+    callback target(bool); // true for 8.8.8.8
+    callback test();
+    callback answer(bool);
+    callback stop();
+    spacing: 8px;
+
+    Label { text: "Ping"; font-size: 18px; font-weight: 500; }
+    if root.line.ping-words != "": Label { text: root.line.ping-words; color: Look.muted; }
+    for fact in root.line.pings: Fact { line: fact; }
+    if root.line.controls: HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        Tab { text: "1.1.1.1"; current: !root.line.google; chosen => { root.target(false); } }
+        Tab { text: "8.8.8.8"; current: root.line.google; chosen => { root.target(true); } }
+    }
+    if root.line.controls: HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Label { text: "Keep measuring"; font-weight: 500; }
+            Label { text: "Also while this is closed"; font-size: 14px; color: Look.muted; }
+        }
+        Switch { name: "Keep measuring"; on: root.line.keeps; flipped(on) => { root.keep(on); } }
+    }
+
+    Label { text: "Speed test"; font-size: 18px; font-weight: 500; }
+    Label { text: root.line.words; color: Look.muted; wrap: word-wrap; overflow: clip; }
+    for fact in root.line.results: Fact { line: fact; }
+    if root.line.running: Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: #FFFFFF38;
+        accessible-role: progress-indicator;
+        accessible-label: "Speed test";
+        accessible-value: round(root.line.fraction * 100) + "%";
+        Rectangle {
+            x: 0;
+            width: parent.width * root.line.fraction;
+            border-radius: 3px;
+            background: #fff;
+        }
+    }
+    if root.line.controls && root.line.running: Button { text: "Stop"; clicked => { root.stop(); } }
+    if root.line.controls && !root.line.running && root.line.asks == 0: Button { text: "Speed test"; clicked => { root.test(); } }
+    // Cancel is where the button was, so a double click starts nothing.
+    if root.line.asks != 0: Button { text: "Cancel"; clicked => { root.answer(false); } }
+    if root.line.asks == 1: Label { text: root.line.question; font-size: 16px; wrap: word-wrap; overflow: clip; }
+    if root.line.asks == 1: Button { text: "Start the test"; main: true; clicked => { root.answer(true); } }
+    // Elsewhere than the first yes, so the same double click can't give this one.
+    if root.line.asks == 2: Button { text: "Use metered data"; main: true; clicked => { root.answer(true); } }
+    if root.line.asks == 2: Label { text: root.line.question; font-size: 16px; wrap: word-wrap; overflow: clip; }
+
+    Label { text: root.line.who; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+}

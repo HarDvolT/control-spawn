@@ -39,6 +39,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, door: Door) -> io
     tell(&mut writer, &first).await?;
     // Answers that wait for a plugin. Waiting for them here would hold up the news and every other request.
     let mut later = JoinSet::new();
+    // Kept while this window shows the ping. It goes with the connection, however that ends.
+    let mut _looking = None;
     loop {
         // Both can be dropped halfway without losing anything: the decoder keeps the bytes it has.
         tokio::select! {
@@ -49,10 +51,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, door: Door) -> io
                     Ok(Message::Request { id, method, params }) => {
                         let ask = limit.allow(start.elapsed()).and_then(|()| Ask::from_request(&method, params));
                         let result = match ask {
-                            Ok(ask @ Ask::SwitchOff(_)) => {
+                            Ok(ask @ (Ask::SwitchOff(_) | Ask::StartSpeedTest { .. })) => {
                                 let door = door.clone();
                                 later.spawn(async move { (id, door.reply(ask).await) });
                                 continue;
+                            }
+                            Ok(Ask::ShowInternet { shows }) => {
+                                _looking = shows.then(|| door.look());
+                                Ok(json!({}))
                             }
                             Ok(ask) => door.reply(ask).await,
                             Err(error) => Err(error),

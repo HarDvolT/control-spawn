@@ -40,6 +40,7 @@ pub struct Hub {
     notes: Vec<String>,
     rules: Vec<SeenRule>,
     undo: Option<CanUndo>,
+    internet: Option<wire::Internet>,
     changed: bool,
     told: Snapshot,
 }
@@ -224,6 +225,14 @@ impl Hub {
     pub fn can_undo(&mut self, undo: Option<CanUndo>) {
         if self.undo != undo {
             self.undo = undo;
+            self.changed = true;
+        }
+    }
+
+    /// The ping and the speed test. The hub only passes them on.
+    pub fn internet(&mut self, internet: &wire::Internet) {
+        if self.internet.as_ref() != Some(internet) {
+            self.internet = Some(internet.clone());
             self.changed = true;
         }
     }
@@ -666,7 +675,8 @@ impl Hub {
         let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
         let (scenes, rules, undo) = (self.scenes.clone(), self.rules.clone(), self.undo.clone());
         let notes = self.notes.clone();
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo, notes }
+        let internet = self.internet.clone();
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo, notes, internet }
     }
 }
 
