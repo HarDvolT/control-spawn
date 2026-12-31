@@ -187,7 +187,7 @@ mod tests {
         });
         assert_eq!(end.await.unwrap(), End::NobodyLeft);
         let look = LightsLook::default();
-        let lights = Lights { on: false, look, own: Default::default(), parts: Vec::new(), waits: None };
+        let lights = Lights { on: false, look, own: Default::default(), parts: Vec::new(), waits: None, connectors: Vec::new() };
         let first = Snapshot { lights: Some(lights), ..Snapshot::default() };
         assert_eq!(heard, [News::Snapshot(first), News::Refused("That device isn't there any more.".into())]);
         core.abort();

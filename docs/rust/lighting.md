@@ -2,7 +2,7 @@
 
 Part of the [Rust plan](README.md). Asked for by the owner on 2026-12-30: PC lighting hardware goes through plugins, OpenRGB first, our own Rust plugin later, both side by side.
 
-**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB and lets only listed messages through ([how](../../plugins/openrgb/README.md)). It sends no colour while today's service runs, because two programs at once make the lights flicker. A part of the PC can have a look of its own ([how](#which-lights-are-which-part)). Tried with a pretend OpenRGB only. Not there yet: effects that follow a temperature, the sound or the screen, telling OpenRGB how many lights hang on a connector, and a check which program is behind the port. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
+**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB and lets only listed messages through ([how](../../plugins/openrgb/README.md)). It sends no colour while today's service runs, because two programs at once make the lights flicker. A part of the PC can have a look of its own ([how](#which-lights-are-which-part)). The user can say [how many lights hang on a connector](#how-many-lights-hang-on-a-connector). Tried with a pretend OpenRGB only. Not there yet: effects that follow a temperature, the sound or the screen, and a check which program is behind the port. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
 
 ## 1. Who does what
 
@@ -50,7 +50,17 @@ pub enum SharedBus { Gpu, Smbus } // sensors read on it too, so core takes turns
 
 - Board, memory, graphics card, cooler, strip and case go to **Lighting**. The rest goes to **Desk**. The user can move a device, and that choice is kept.
 - `Live` carries what `DeviceFramePacer` knows today: 60 frames a second for the board, 30 for RAM, 6 for the graphics card with 120 ms of rest. A plugin can ask for less than core's limit for that part, never for more.
-- A connector with no fixed number of lights says how many it can have (`most`). Asking the user for the count comes next.
+- A connector with no fixed number of lights says how many it can have (`most`). The window asks the user for the count.
+
+### How many lights hang on a connector
+
+The Lighting page offers "How many lights?" for a connector with none. Core keeps the number in `lights.json` and has OpenRGB told. Each try sets the whole device up again, so:
+
+- **One try** after the user saved a number, as soon as core sets the lights of the PC.
+- **One more** each time the device comes back and says 0 again, as after a new start of OpenRGB that forgot it. Core can't see OpenRGB start, so a device that went away and came back counts, and so does a new start of core.
+- **A number that wasn't taken is never tried again.** The window says so, until the user saves one. The same goes for a try that core or OpenRGB didn't live through.
+
+The way there uses nothing new in the plugin protocol. Core adds `resize` (`device`, `zone`, `lights`, `try`) to the plugin's settings. The plugin sends OpenRGB's message 1000, reads the list again, and says `tried` with that zone ([`zones@1`](../../contracts/zones@1.schema.json)). Core lets message 1000 through once for each try: alone, of the exact length, with the zone and number it named, and no more than the connector's `most`. It doesn't check which device it is for, because it doesn't know OpenRGB's numbers.
 
 ## 3. How colours travel
 
@@ -73,7 +83,7 @@ OpenRGB stays a separate, unchanged program with its own background service ([wh
 So core opens the connection and passes the bytes through:
 1. The manifest asks for `"local.service": "openrgb"`. That name is fixed in core's code, with one address: 127.0.0.1, port 6742. Official plugins only.
 2. Core checks that the program behind the port is the OpenRGB we installed. Any other program on the port gets nothing. **Not yet:** today core talks to whatever answers there. This has to come before colours are on by default.
-3. **Core lets through lighting messages only.** It reads the header of each message (kind, device, size) and refuses a kind that isn't on the list, a device that isn't there, or a size that doesn't fit the device. **Not yet:** core checks that a message is whole and has 1,024 lights at most, but not the device's number or how many lights it has. The list is what today's client sends: say hello, list devices, set the size of a light connector, switch to direct colours, choose a mode, set colours. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused.
+3. **Core lets through lighting messages only.** It reads the header of each message (kind, device, size) and refuses a kind that isn't on the list, a device that isn't there, or a size that doesn't fit the device. **Not yet:** core checks that a message is whole and has 1,024 lights at most, but not the device's number or how many lights it has. The list is: say hello, list devices, switch to direct colours, set colours, and [once for each try](#how-many-lights-hang-on-a-connector) set the size of a light connector. Choosing another mode is not on it yet. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused.
 
 If that turns out too slow in a game, core builds the colour messages itself from the finished frame, and the plugin keeps the rest. The sandbox stays closed either way: we don't use Windows' switch.
 

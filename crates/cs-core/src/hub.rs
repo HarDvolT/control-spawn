@@ -14,6 +14,8 @@ use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::HealthState;
 
+use crate::connectors::Seen;
+
 /// A lamp that shows something else this soon after our own change is still busy with ours: it fades, or it answers late.
 const SETTLES_WITHIN: Duration = Duration::from_secs(5);
 /// How long a change waits that the plugin had no room for.
@@ -25,6 +27,8 @@ pub struct Hub {
     plugins: BTreeMap<PluginId, Plugin>,
     devices: BTreeMap<DeviceId, Known>,
     lights: Option<wire::Lights>,
+    /// Part of `lights`, but it follows the devices, so it comes on its own.
+    offered: Vec<wire::Connector>,
     changed: bool,
     told: Snapshot,
 }
@@ -101,6 +105,32 @@ impl Hub {
     pub fn lights(&mut self, lights: wire::Lights) {
         self.lights = Some(lights);
         self.changed = true;
+    }
+
+    /// The connectors the window can ask about. The hub only passes them on.
+    pub fn offer(&mut self, connectors: Vec<wire::Connector>) {
+        if self.offered != connectors {
+            self.offered = connectors;
+            self.changed = true;
+        }
+    }
+
+    /// Every connector of a device that answers: the device, the zone, and how many lights it has now.
+    pub fn connectors(&self) -> impl Iterator<Item = (&DeviceId, u8, u16)> {
+        let here = self.devices.iter().filter(|(_, known)| matches!(known.health, Health::Online | Health::Slow));
+        here.flat_map(|(id, known)| {
+            let zones = known.zones.iter().flat_map(Zones::zones).zip(0_u8..);
+            zones.filter(|(zone, _)| zone.most.is_some()).map(move |(zone, number)| (id, number, zone.lights))
+        })
+    }
+
+    /// One connector, if its device answers.
+    pub fn connector(&self, device: &DeviceId, zone: u8) -> Option<Seen> {
+        let known = self.devices.get(device).filter(|known| matches!(known.health, Health::Online | Health::Slow))?;
+        let zones = known.zones.as_ref()?;
+        let found = zones.zones().get(usize::from(zone))?;
+        let others = zones.lights() - usize::from(found.lights);
+        Some(Seen { lights: found.lights, most: found.most?, tried: found.tried, others })
     }
 
     /// The user changes a light.
@@ -335,7 +365,8 @@ impl Hub {
             why: plugin.why.clone(),
             setup: plugin.setup.clone(),
         });
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights: self.lights.clone() }
+        let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights }
     }
 }
 

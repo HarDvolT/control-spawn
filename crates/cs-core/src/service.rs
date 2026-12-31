@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use cs_ipc::rpc::{self, RpcError};
@@ -27,9 +28,60 @@ const LONGEST_WAIT: Duration = Duration::from_secs(2);
 /// A plugin that is alive asks every few seconds.
 const HANGS_UP_AFTER: Duration = Duration::from_secs(15);
 
+// ---- How many lights hang on a connector: message 1000. ----
+//
+// Each one sets the whole device up again, so it isn't on the list of [`may_pass`]. The core names one zone and one
+// number here, and one message with exactly those takes them away.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resize {
+    pub zone: u32,
+    pub lights: u32,
+    /// The most the connector says it can have.
+    pub most: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct Resizes(Mutex<Option<Resize>>);
+
+impl Resizes {
+    pub fn allow(&self, resize: Resize) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(resize);
+    }
+
+    /// Takes back what wasn't used. True if there was something: then nothing went out.
+    pub fn take_back(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take().is_some()
+    }
+
+    /// True for the one message that was allowed, alone and whole, and only once. Which device it is for isn't checked:
+    /// the core doesn't know OpenRGB's numbers.
+    fn passes(&self, bytes: &[u8], colours: bool) -> bool {
+        // A header of 16 bytes, then the zone and the number.
+        let Ok(message) = <&[u8; 24]>::try_from(bytes) else { return false };
+        let field = |at: usize| u32::from_le_bytes([message[at], message[at + 1], message[at + 2], message[at + 3]]);
+        let mut allowed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let named =
+            allowed.is_some_and(|resize| (field(16), field(20)) == (resize.zone, resize.lights) && resize.lights <= resize.most);
+        let fine = colours && named && &message[..4] == b"ORGB" && (field(8), field(12)) == (1000, 8);
+        if fine {
+            *allowed = None;
+        }
+        fine
+    }
+}
+
+// ----
+
 /// Answers one plugin's questions, one after the other, until nobody can ask any more. It waits for OpenRGB, so it
 /// needs a thread of its own. Without `colours`, nothing that changes a light goes out.
-pub fn answer(address: SocketAddr, colours: &AtomicBool, questions: &Receiver<Question>, answers: &mpsc::Sender<Order>) {
+pub fn answer(
+    address: SocketAddr,
+    colours: &AtomicBool,
+    resizes: &Resizes,
+    questions: &Receiver<Question>,
+    answers: &mpsc::Sender<Order>,
+) {
     let mut line: Option<(u64, TcpStream)> = None;
     loop {
         match questions.recv_timeout(HANGS_UP_AFTER) {
@@ -38,6 +90,10 @@ pub fn answer(address: SocketAddr, colours: &AtomicBool, questions: &Receiver<Qu
                 line.take_if(|(old, _)| *old != run);
                 let result = match ask {
                     Ask::Service(request) => may_pass(&request.message.0, colours.load(Ordering::Relaxed))
+                        .or_else(|why| {
+                            let resize = resizes.passes(&request.message.0, colours.load(Ordering::Relaxed));
+                            if resize { Ok(()) } else { Err(why) }
+                        })
                         .map_err(|why| RpcError::new(code::NOT_ALLOWED, why))
                         .and_then(|()| talk(address, run, &mut line, &request))
                         .map(|received| json!(received)),
@@ -177,6 +233,47 @@ mod tests {
         for bad in [&bad[..], &[message(1051, 6), message(1100, 1)]].concat() {
             assert!(may_pass(&bad, true).is_err(), "{bad:?}");
         }
+    }
+
+    /// Message 1000 with these numbers.
+    fn resize(zone: u32, lights: u32) -> Vec<u8> {
+        let mut whole = message(1000, 8);
+        whole[16..20].copy_from_slice(&zone.to_le_bytes());
+        whole[20..24].copy_from_slice(&lights.to_le_bytes());
+        whole
+    }
+
+    #[test]
+    fn one_named_resize_passes_once() {
+        let resizes = Resizes::default();
+        assert!(!resizes.passes(&resize(1, 30), true), "nothing was allowed");
+        resizes.allow(Resize { zone: 1, lights: 30, most: 120 });
+        let good = resize(1, 30);
+        let mut longer = good.clone();
+        longer.push(0);
+        let mut other_size = good.clone();
+        other_size[12] = 9;
+        let mut other_kind = good.clone();
+        other_kind[8..12].copy_from_slice(&1002_u32.to_le_bytes());
+        let mut not_openrgb = good.clone();
+        not_openrgb[0] = b'X';
+        let twice = [good.clone(), good.clone()].concat();
+        let behind = [message(0, 0), good.clone()].concat();
+        for bad in [resize(0, 30), resize(1, 31), longer, good[..23].to_vec(), other_size, other_kind, not_openrgb, twice, behind]
+        {
+            assert!(!resizes.passes(&bad, true), "{bad:?}");
+        }
+        assert!(!resizes.passes(&good, false), "somebody else has the lights");
+        assert!(may_pass(&good, true).is_err(), "it isn't on the list");
+        assert!(resizes.passes(&good, true));
+        assert!(!resizes.passes(&good, true), "only once");
+        assert!(!resizes.take_back(), "it is used up");
+
+        // A number over the most never passes, whoever named it.
+        resizes.allow(Resize { zone: 1, lights: 121, most: 120 });
+        assert!(!resizes.passes(&resize(1, 121), true));
+        assert!(resizes.take_back());
+        assert!(!resizes.passes(&resize(1, 121), true));
     }
 
     #[test]

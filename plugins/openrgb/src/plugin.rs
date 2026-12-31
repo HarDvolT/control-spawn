@@ -1,10 +1,12 @@
-//! Reads which lights OpenRGB knows, keeps the list right, and passes on the colours that the app sends.
+//! Reads which lights OpenRGB knows, keeps the list right, passes on the colours that the app sends, and tells OpenRGB
+//! how many lights hang on a connector when the app asks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use cs_plugin_sdk::prelude::{self as sdk, CapabilityKind, Device, HealthState, Host, LogLevel, PartKind, Plugin};
+use serde::Deserialize;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until};
@@ -21,7 +23,25 @@ const LIST_SETTLES: Duration = Duration::from_secs(1);
 pub struct OpenRgb {
     calls_again_after: Duration,
     now: Arc<Notify>,
-    watch: Option<(JoinHandle<()>, mpsc::Sender<Frame>)>,
+    watch: Option<(JoinHandle<()>, mpsc::Sender<Order>)>,
+}
+
+/// What the task that has the connection is asked to do.
+enum Order {
+    Colors(Frame),
+    Resize(Resize),
+}
+
+/// `resize` in the settings: the user said how many lights hang on a connector. The app asks once for each try.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resize {
+    device: String,
+    zone: u8,
+    lights: u16,
+    /// Said back with the zone, so the app knows that this try is over.
+    #[serde(rename = "try")]
+    number: u32,
 }
 
 /// The colours of one device, on their way to the task that has the connection.
@@ -61,8 +81,20 @@ impl Plugin for OpenRgb {
         let Some((_, frames)) = &self.watch else { return Err(sdk::Error::Offline) };
         let (done, sent) = oneshot::channel();
         let colors = colors.iter().map(|c| Rgb { r: c.r, g: c.g, b: c.b }).collect();
-        frames.send(Frame { device: device.into(), colors, done }).await.map_err(|_| sdk::Error::Offline)?;
+        let frame = Order::Colors(Frame { device: device.into(), colors, done });
+        frames.send(frame).await.map_err(|_| sdk::Error::Offline)?;
         sent.await.unwrap_or(Err(sdk::Error::Offline))
+    }
+
+    async fn settings_changed(&mut self, host: &Host, settings: &sdk::Settings) {
+        let Some(resize) = settings.get("resize") else { return };
+        let Ok(resize) = Resize::deserialize(resize) else {
+            return host.log(LogLevel::Warning, "The app asked for a connector in a way this plugin doesn't know.").await;
+        };
+        if let Some((_, orders)) = &self.watch {
+            // Without the task nothing is there to resize, and the app sees that by the devices.
+            let _ = orders.send(Order::Resize(resize)).await;
+        }
     }
 
     async fn stop(&mut self) {
@@ -72,12 +104,12 @@ impl Plugin for OpenRgb {
     }
 }
 
-async fn watch(host: Host, now: Arc<Notify>, mut frames: mpsc::Receiver<Frame>, calls_again_after: Duration) {
-    let mut lights = Lights { host: &host, known: BTreeSet::new(), here: Vec::new(), shown: BTreeMap::new() };
+async fn watch(host: Host, now: Arc<Notify>, mut orders: mpsc::Receiver<Order>, calls_again_after: Duration) {
+    let mut lights = Lights { host: &host, known: BTreeSet::new(), here: Vec::new(), shown: BTreeMap::new(), tried: None };
     let mut oldest = false;
     let mut said = String::new();
     loop {
-        let Err(why) = follow(&host, &now, &mut frames, &mut lights, oldest).await;
+        let Err(why) = follow(&host, &now, &mut orders, &mut lights, oldest).await;
         // The oldest OpenRGB doesn't answer a greeting, so that one is left out the next time.
         oldest = !oldest && why == Trouble::Protocol(Error::NoGreeting);
         if oldest {
@@ -99,7 +131,10 @@ async fn watch(host: Host, now: Arc<Notify>, mut frames: mpsc::Receiver<Frame>, 
                 () = now.notified() => break,
                 () = sleep_until(again) => break,
                 // Nobody asks for more once the plugin ends, and then this task is ended too.
-                Some(frame) = frames.recv() => drop(frame.done.send(Err(sdk::Error::Offline))),
+                // A connector can't be set now. The app sees that the devices are away.
+                Some(order) = orders.recv() => if let Order::Colors(frame) = order {
+                    let _ = frame.done.send(Err(sdk::Error::Offline));
+                },
             }
         }
     }
@@ -131,12 +166,13 @@ impl From<sdk::Error> for Trouble {
 async fn follow(
     host: &Host,
     now: &Notify,
-    frames: &mut mpsc::Receiver<Frame>,
+    orders: &mut mpsc::Receiver<Order>,
     lights: &mut Lights<'_>,
     oldest: bool,
 ) -> Result<Never, Trouble> {
     // OpenRGB sets the devices up again for each connection.
     lights.shown.clear();
+    lights.tried = None;
     let (mut client, mut send) = if oldest { Client::connect_oldest() } else { Client::connect() };
     let mut fresh = true;
     let mut answer_by = Instant::now();
@@ -154,13 +190,19 @@ async fn follow(
                     send = client.refresh()?;
                     continue;
                 }
-                Some(next) = frames.recv() => match lights.colors(&mut client, &next) {
-                    Ok(bytes) => {
-                        send = bytes;
-                        frame = Some(next);
-                    }
-                    Err(error) => {
-                        let _ = next.done.send(Err(error));
+                Some(order) = orders.recv() => match order {
+                    Order::Colors(next) => match lights.colors(&mut client, &next) {
+                        Ok(bytes) => {
+                            send = bytes;
+                            frame = Some(next);
+                        }
+                        Err(error) => {
+                            let _ = next.done.send(Err(error));
+                            continue;
+                        }
+                    },
+                    Order::Resize(wanted) => {
+                        send = lights.resize(&mut client, wanted).await?;
                         continue;
                     }
                 },
@@ -208,9 +250,33 @@ struct Lights<'a> {
     here: Vec<String>,
     /// What was sent last over this connection. A device that is missing isn't set to our colours yet.
     shown: BTreeMap<String, Vec<Rgb>>,
+    /// The device, zone and number of a try to set a connector, until the list that shows its end is read.
+    tried: Option<(String, u8, u32)>,
 }
 
 impl Lights<'_> {
+    /// Tells OpenRGB once. Gives the message that asks for the list again, which says whether it was taken.
+    async fn resize(&mut self, client: &mut Client, wanted: Resize) -> Result<Vec<u8>, Trouble> {
+        // The app only names a device it was told about. One that is gone was said to be offline.
+        let Some(number) = self.here.iter().position(|id| *id == wanted.device) else { return Ok(Vec::new()) };
+        // A number that OpenRGB's own limits don't allow isn't sent, and the list then says that nothing changed.
+        if let Ok(message) = client.resize_zone(number, wanted.zone.into(), wanted.lights.into()) {
+            // Alone: the core lets it through only like that.
+            match self.host.ask_service(&message, false, Duration::ZERO).await {
+                Ok(bytes) => {
+                    let _ = client.receive(&bytes)?;
+                }
+                Err(sdk::Error::Offline) => return Err(Trouble::Away),
+                Err(error) => self.host.log(LogLevel::Warning, format!("The connector wasn't set: {error}")).await,
+            }
+            // The device is set up again: it forgets our mode, and a question in this time can stay unanswered.
+            self.shown.remove(&wanted.device);
+            sleep(LIST_SETTLES).await;
+        }
+        self.tried = Some((wanted.device, wanted.zone, wanted.number));
+        Ok(client.refresh()?)
+    }
+
     /// The messages that put these colours on a device.
     fn colors(&self, client: &mut Client, frame: &Frame) -> sdk::Result<Vec<u8>> {
         let number = self.here.iter().position(|id| *id == frame.device).ok_or(sdk::Error::Offline)?;
@@ -241,7 +307,8 @@ impl Lights<'_> {
             let model = one_line(&device.vendor);
             let new = Device::new(&id, name, OpenRgb::CAPABILITIES);
             self.host.add(if model.is_empty() { new } else { new.model(model) }).await?;
-            match zones(device) {
+            let tried = self.tried.as_ref().filter(|(of, ..)| *of == id).map(|&(_, zone, number)| (zone, number));
+            match zones(device, tried) {
                 Some(zones) => {
                     self.host.zones(&id, &zones).await;
                     self.host.online(&id).await;
@@ -261,6 +328,7 @@ impl Lights<'_> {
             self.host.log(LogLevel::Warning, "OpenRGB is running, but it found no lights.").await;
         }
         self.known.extend(here);
+        self.tried = None;
         Ok(())
     }
 
@@ -272,11 +340,12 @@ impl Lights<'_> {
 }
 
 /// None when the app has no room for it, or there is nothing on it.
-fn zones(device: &Controller) -> Option<sdk::Zones> {
-    let zones = device.zones.iter().zip(1..).map(|(zone, number)| {
-        let name = Some(one_line(&zone.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Zone {number}"));
+fn zones(device: &Controller, tried: Option<(u8, u32)>) -> Option<sdk::Zones> {
+    let zones = device.zones.iter().zip(0_u32..).map(|(zone, index)| {
+        let name = Some(one_line(&zone.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Zone {}", index + 1));
         let most = (zone.max > zone.min).then(|| zone.max.try_into().unwrap_or(u16::MAX));
-        Some(sdk::Zone { name, lights: zone.count.try_into().ok()?, most })
+        let tried = tried.filter(|&(of, _)| u32::from(of) == index).map(|(_, number)| number);
+        Some(sdk::Zone { name, lights: zone.count.try_into().ok()?, most, tried })
     });
     sdk::Zones::new(part(device.kind), zones.collect::<Option<_>>()?).ok()
 }
@@ -361,11 +430,30 @@ mod tests {
 
     #[test]
     fn a_zone_without_a_name_gets_a_number() {
-        let found = zones(&device("Pretend board", "", &[48, 0])).unwrap();
-        let found: Vec<_> = found.zones().iter().map(|z| (z.name.as_str(), z.lights)).collect();
-        assert_eq!(found, [("Zone 1", 48), ("Zone 2", 0)]);
+        let found = zones(&device("Pretend board", "", &[48, 0]), Some((1, 7))).unwrap();
+        let found: Vec<_> = found.zones().iter().map(|z| (z.name.as_str(), z.lights, z.tried)).collect();
+        assert_eq!(found, [("Zone 1", 48, None), ("Zone 2", 0, Some(7))]);
         for too_many in [&[2000][..], &[70_000], &[]] {
-            assert!(zones(&device("Pretend strip", "", too_many)).is_none());
+            assert!(zones(&device("Pretend strip", "", too_many), None).is_none());
+        }
+    }
+
+    #[test]
+    fn a_wrong_request_for_a_connector_is_refused() {
+        let good = serde_json::json!({ "device": "690f4ebc1c6c7bcc", "zone": 1, "lights": 30, "try": 1 });
+        assert!(Resize::deserialize(&good).is_ok());
+        for (name, wrong) in [
+            ("device", serde_json::json!(5)),
+            ("zone", serde_json::json!(256)),
+            ("zone", serde_json::json!(-1)),
+            ("lights", serde_json::json!(65_536)),
+            ("lights", serde_json::json!("30")),
+            ("try", serde_json::json!(null)),
+            ("more", serde_json::json!(1)),
+        ] {
+            let mut bad = good.clone();
+            bad[name] = wrong;
+            assert!(Resize::deserialize(&bad).is_err(), "{bad}");
         }
     }
 

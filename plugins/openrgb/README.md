@@ -4,7 +4,7 @@ OpenRGB is a separate program that knows how to drive the lights of many PC part
 
 It opens no connection. The app connects to OpenRGB, sends the bytes and hands the answers back.
 
-**As a plugin it finds the lights and passes on the colours that the core draws.** The core lets colour messages through only when the user switched that on and today's app doesn't run: two programs at once would make the lights flicker.
+**As a plugin it finds the lights, passes on the colours that the core draws, and tells OpenRGB how many lights hang on a connector when the user said so.** The core lets colour and resize messages through only when the user switched that on and today's app doesn't run: two programs at once would make the lights flicker.
 
 ## Tested or not
 
@@ -56,7 +56,7 @@ Version 6 gives each device a fixed number, so a device can't be mixed up when t
 
 ## How to use the messages
 
-`plugin.rs` does all of these except the last.
+`plugin.rs` does all of these. It resizes only when core asks, [once for each try](../../docs/rust/lighting.md#how-many-lights-hang-on-a-connector).
 
 1. `Client::connect` gives the first bytes. Everything that comes back goes into `receive`, which says what to send and what happened.
 2. If nothing comes within `reply_timeout`, call `no_answer`. `NoGreeting` means: new connection, then `connect_oldest`.

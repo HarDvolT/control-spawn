@@ -135,6 +135,7 @@ fn plugins() -> Snapshot {
             name: (*name).into(),
             lights: *lights,
             most: name.starts_with("Connector").then_some(120),
+            tried: None,
         });
         let zones = zones.collect();
         let found = device(&id, name, "Pretend", vec![CapabilityKind::Zones])?;
@@ -169,6 +170,12 @@ fn plugins() -> Snapshot {
             own: Default::default(),
             parts: crate::lighting::PARTS.map(crate::lighting::named).to_vec(),
             waits: None,
+            // The board's third connector has no lights.
+            connectors: "com.controlspawn.openrgb:board"
+                .parse::<cs_model::DeviceId>()
+                .map(|device| core::Connector { device, zone: 3, asked: None })
+                .into_iter()
+                .collect(),
         }),
     }
 }

@@ -38,6 +38,10 @@ pub struct Zone {
     /// Only for a connector, where the user has to say how many lights hang on it: the most it can have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub most: Option<u16>,
+    /// The number that came with core's last request to set this connector's lights, once the plugin has tried it and
+    /// read the list again. `lights` then says whether it was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -81,14 +85,14 @@ mod tests {
     /// What the schema can't say.
     #[test]
     fn all_lights_count_together() {
-        let zone = |lights| Zone { name: "Connector".into(), lights, most: Some(1024) };
+        let zone = |lights| Zone { name: "Connector".into(), lights, most: Some(1024), tried: None };
         assert_eq!(Zones::new(PartKind::Board, vec![zone(1000), zone(24)]).unwrap().lights(), 1024);
         assert_eq!(Zones::new(PartKind::Board, vec![zone(1000), zone(25)]), Err(BadZones::TooMany));
     }
 
     #[test]
     fn a_zone_name_cannot_turn_the_text_around() {
-        let zone = |name: &str| vec![Zone { name: name.into(), lights: 1, most: None }];
+        let zone = |name: &str| vec![Zone { name: name.into(), lights: 1, most: None, tried: None }];
         assert_eq!(Zones::new(PartKind::Board, zone("Logo\u{202e}")).unwrap().zones()[0].name, "Logo");
         assert_eq!(Zones::new(PartKind::Board, zone("\u{200f}")), Err(BadZones::Name));
     }
