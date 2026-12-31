@@ -90,7 +90,7 @@ impl Guardian {
                 world.clock.awake += std::time::Duration::from_secs(seconds);
             }
             Event::Arm if acts && !self.armed && world.said_ready() => {
-                world.send("armed");
+                world.send_armed();
                 self.armed = true;
             }
             Event::Drive(header, duty) if acts && self.armed => {
@@ -111,7 +111,7 @@ impl Guardian {
                 self.stopped = true;
             }
             Event::Nonsense(which) if acts => {
-                let line = ["", "beat", "armed ", "ready", "beat 0", "released"][usize::from(which)];
+                let line = ["", "armed", "armed 0", "ready", "beat 0 {t}", "released"][usize::from(which)];
                 world.send(line);
                 // "released" out of turn is nonsense. In turn it is a false release.
                 self.armed &= line != "released";

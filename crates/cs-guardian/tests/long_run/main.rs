@@ -65,7 +65,9 @@ impl Pc {
         (disk.full, disk.folder_open, disk.foreign_owner) = (0, 0, 0);
         (disk.baseline_unreadable, disk.mark_unreadable) = (0, 0);
         let guards = &mut self.guards;
-        (guards.start_broken, guards.slow_start, guards.lag_until, guards.unkillable) = (0, 0, 0, 0);
+        (guards.start_broken, guards.unkillable) = (0, 0);
+        // Not zero: a fan left wrong before now had the longer time.
+        (guards.slow_start, guards.lag_until) = (guards.slow_start.min(self.now), guards.lag_until.min(self.now));
         for guard in &mut guards.list {
             guard.frozen = 0;
             guard.fuse.set(u32::MAX);
@@ -132,6 +134,9 @@ fn days_of_random_faults_leave_no_fan_behind() {
                             results.0.events += stats.events;
                             results.0.sleeps += stats.sleeps;
                             results.0.reboots += stats.reboots;
+                            for (longest, day) in results.0.longest.iter_mut().zip(stats.longest) {
+                                *longest = day.max(*longest);
+                            }
                         }
                         Err(story) => {
                             failed.store(true, Ordering::Relaxed);
@@ -153,8 +158,12 @@ fn days_of_random_faults_leave_no_fan_behind() {
     assert!(total.takeovers > 0 && total.sleeps > 0 && total.reboots > 0, "{total:?}");
 }
 
+// The days below were found wrong once. What a guardian and FanGuard do changes which random numbers are drawn when, so
+// after a change to either, a seed's day may no longer hold what it showed. Each has a small test of its own as well.
+
 /// A day the check once called wrong. The guardian hung at 1889.6 s while lines took 3.7 s: its last beat, sent at 1889.0 s,
-/// came at 1892.7 s, and 3 s later FanGuard gave the fans back. They were slowed without a guardian for 6.0 s.
+/// came at 1892.7 s, and 3 s later FanGuard gave the fans back. They were slowed without a guardian for 6.0 s. Since lines
+/// carry their time this is `a_beat_that_is_older_than_three_seconds_gives_no_more_time` in cs-fanguard.
 #[test]
 fn a_guardian_that_hangs_behind_a_late_beat() {
     if let Err(story) = run(7584, DAY) {
@@ -163,7 +172,7 @@ fn a_guardian_that_hangs_behind_a_late_beat() {
 }
 
 /// A guardian that restored an earlier run's speeds without having armed FanGuard. One write was lost, it hung, and its fan
-/// stayed on manual with nobody to finish it.
+/// stayed on manual with nobody to finish it. Also `a_restore_waits_for_the_answer_to_armed`.
 #[test]
 fn a_guardian_that_hangs_while_it_restores() {
     if let Err(story) = run(35821, DAY) {
@@ -172,7 +181,8 @@ fn a_guardian_that_hangs_while_it_restores() {
 }
 
 /// The chip took no write for 7 minutes. When it did again, the guardian was in a wait of 30 s, its next FanGuard hung, and it
-/// waited 30 s again, with a fan of an earlier run at 40%.
+/// waited 30 s again, with a fan of an earlier run at 40%. Also `the_wait_stays_short_while_an_earlier_runs_speeds_may_be_on_the_chip`,
+/// `a_guard_that_says_waiting_is_left_alone` and `a_chip_that_takes_no_writes_is_waited_for_aloud`.
 #[test]
 fn a_guardian_that_waits_while_a_fan_is_left_slow() {
     if let Err(story) = run(45364, DAY) {

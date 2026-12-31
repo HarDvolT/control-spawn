@@ -29,6 +29,8 @@ enum Event {
     GuardDies,
     GuardSilent,
     GuardSlow,
+    GuardMute,
+    GuardDeaf,
     Suspend,
     Resume,
     Restart,
@@ -65,6 +67,8 @@ fn event() -> impl Strategy<Value = Event> {
         1 => Just(Event::GuardDies),
         1 => Just(Event::GuardSilent),
         1 => Just(Event::GuardSlow),
+        1 => Just(Event::GuardMute),
+        1 => Just(Event::GuardDeaf),
         1 => Just(Event::Suspend),
         1 => Just(Event::Resume),
         1 => Just(Event::Restart),
@@ -103,6 +107,8 @@ fn apply(world: &mut World, event: Event) {
         Event::GuardDies => world.guard.alive = false,
         Event::GuardSilent => world.guard.answers = false,
         Event::GuardSlow => world.guard.gets_ready = !world.guard.gets_ready,
+        Event::GuardMute => world.guard.says_waiting = !world.guard.says_waiting,
+        Event::GuardDeaf => world.guard.answers_armed = !world.guard.answers_armed,
         Event::Suspend => world.suspend(),
         Event::Resume => world.guardian.resume(),
         // A service that starts takes its first step at once. FanGuard of the dead one covers a chip it can't identify.
@@ -166,7 +172,7 @@ proptest! {
             prop_assert!(world.count("write") == 0 || world.store.baseline != Stored::Missing);
         }
         world.chip.heal();
-        world.guard.gets_ready = true;
+        (world.guard.gets_ready, world.guard.answers_armed) = (true, true);
         end(&mut world, how);
         world.chip.heal();
         // A handback that is still waiting gets its chance. Nothing else may follow an error or a lost guard.
