@@ -373,14 +373,24 @@ fn a_change_taken_back_while_the_lamp_is_away_reaches_it() {
 }
 
 #[test]
-fn what_the_rules_give_back_before_the_lamp_speaks_is_sent_unless_somebody_changed_it() {
-    for (brightness, sent) in [(50, true), (70, false)] {
+fn after_the_rules_a_lamp_gets_back_only_what_still_shows_theirs() {
+    // The rule set 20, over 50. Another value came from somebody else.
+    for (brightness, sent) in [(20, true), (70, false)] {
         let mut room = Room::new();
-        room.away_for(5);
-        assert!(room.hub.rest_on(&lamp(1), &light(json!({ "brightness": 20 }))));
-        assert_eq!(room.next(), None, "it hasn't said anything yet");
+        room.hub.control().start_rule("r", [(lamp(1), want(dim(20).get()))]);
+        room.next().unwrap();
+        room.arrived();
+        room.shows(json!({ "on": true, "brightness": 20, "color": "#FF0000" }));
+        room.health(HealthState::Offline);
+        room.hub.control().end_rule("r");
+        let (before, set) = (light(json!({ "brightness": 50 })), light(json!({ "brightness": 20 })));
+        let rest = |room: &mut Room| room.hub.rest_on(&lamp(1), &before, &set, room.now);
+        assert!(!rest(&mut room), "it is away");
+        room.online();
+        assert!(!rest(&mut room), "it hasn't said anything yet");
         room.shows(json!({ "on": true, "brightness": brightness, "color": "#FF0000" }));
-        assert_eq!(room.next(), sent.then(|| json!({ "brightness": 20 })), "{brightness}");
+        assert!(rest(&mut room));
+        assert_eq!(room.next(), sent.then(|| json!({ "brightness": 50 })), "{brightness}");
     }
 }
 

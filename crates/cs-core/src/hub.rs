@@ -72,7 +72,7 @@ struct Known {
     told: LightState,
     /// When we last had to do with each field.
     sent: Times,
-    /// When a person or a scene asked for a field that the lamp hasn't confirmed since.
+    /// When a person, a scene or a rule asked for a field that the lamp hasn't confirmed since.
     asked: Times,
     /// From when it stops being reachable until it has said again what it shows.
     left: Option<Left>,
@@ -96,8 +96,6 @@ struct Left {
     spoke: bool,
     /// Set once it is back: what was asked for since then, which goes out although it hasn't spoken.
     back: Option<Fields>,
-    /// What the rules gave back to it before it spoke. It goes out unless somebody else changed the lamp.
-    rest: Fields,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -283,20 +281,62 @@ impl Hub {
         })
     }
 
-    /// The rules are done with this lamp. Under everything else it has what it had before them. False when it doesn't
-    /// answer, or is no lamp: then it has to wait.
-    pub fn rest_on(&mut self, device: &DeviceId, state: &LightState) -> bool {
-        let here = |known: &Known| matches!(known.health, Health::Online | Health::Slow);
-        if !self.devices.get(device).is_some_and(|known| known.is_lamp() && known.heard && here(known)) {
+    /// What the rules set on this lamp now.
+    pub fn set_by_rules(&self, device: &DeviceId) -> LightState {
+        shown(&by_rules(&self.control, device))
+    }
+
+    /// What each lamp should show, for [`Hub::rules_asked`] after the rules had their turn.
+    pub fn wanted_of_lamps(&self) -> BTreeMap<DeviceId, Want> {
+        self.rule_lamps().map(|lamp| (lamp.clone(), wanted(&self.control, lamp))).collect()
+    }
+
+    /// What rules started or ended since `before` is on its way like a wish of the user, so a short gap in the Wi-Fi
+    /// doesn't lose it. For a lamp that is away only what they started: when they end, [`Hub::rest_on`] looks first.
+    pub fn rules_asked(&mut self, before: &BTreeMap<DeviceId, Want>, now: Moment) {
+        for (device, before) in before {
+            let Some(known) = self.devices.get_mut(device) else { continue };
+            let mut new = changes(before, &wanted(&self.control, device));
+            if known.left.is_some() {
+                new = new.only(&by_rules(&self.control, device));
+            }
+            known.notes(&new, now);
+        }
+    }
+
+    /// The rules are done with this lamp. Under everything else it has what it had before them, but only in the fields
+    /// where it still shows what they had `set`: another value came from somebody else. False when it doesn't answer,
+    /// hasn't said yet what it shows, or is no lamp: then it has to wait.
+    pub fn rest_on(&mut self, device: &DeviceId, before: &LightState, set: &LightState, now: Moment) -> bool {
+        let Some(known) = self.devices.get_mut(device) else { return false };
+        if !(known.is_lamp() && known.heard && known.here() && known.left.is_none()) {
             return false;
         }
-        let new = want(state);
-        if let Some(left) = self.devices.get_mut(device).and_then(|known| known.left.as_mut()) {
-            left.rest.on |= new.on.is_some();
-            left.rest.brightness |= new.brightness.is_some();
-            left.rest.tone |= new.tone.is_some();
-        }
-        self.control.ask(device.clone(), new, Source::Default, Until::SourceEnds);
+        let (before, set) = (want(before), want(set));
+        let (shows, told, above) = (want(&known.shows), want(&known.told), wanted(&self.control, device));
+        let rests = Want {
+            on: rests(before.on, set.on, shows.on, told.on, above.on),
+            brightness: rests(before.brightness, set.brightness, shows.brightness, told.brightness, above.brightness),
+            tone: rests(before.tone, set.tone, shows.tone, told.tone, above.tone),
+        };
+        self.control.ask(device.clone(), rests, Source::Default, Until::SourceEnds);
+        // A lamp that came back like this counts as told what is wanted, so that nobody is overruled. Here it is known
+        // that only a rule wanted what it shows.
+        let wanted = wanted(&self.control, device);
+        let again = Want {
+            on: wanted.on.filter(|w| known.asked.on.is_none() && set.on.is_some() && shows.on == set.on && set.on != Some(*w)),
+            brightness: wanted.brightness.filter(|w| {
+                known.asked.brightness.is_none()
+                    && set.brightness.is_some()
+                    && shows.brightness == set.brightness
+                    && set.brightness != Some(*w)
+            }),
+            tone: wanted
+                .tone
+                .filter(|w| known.asked.tone.is_none() && set.tone.is_some() && shows.tone == set.tone && set.tone != Some(*w)),
+        };
+        known.forgets(&shown(&again));
+        known.notes(&again, now);
         self.changed = true;
         true
     }
@@ -353,12 +393,7 @@ impl Hub {
 
     /// After the user gave a lamp back or took a change back: what shows now is as much their wish as a click.
     fn asks_what_shows(&mut self, device: &DeviceId, before: &Want, now: Moment) {
-        let after = wanted(&self.control, device);
-        let new = Want {
-            on: after.on.filter(|_| after.on != before.on),
-            brightness: after.brightness.filter(|_| after.brightness != before.brightness),
-            tone: after.tone.filter(|_| after.tone != before.tone),
-        };
+        let new = changes(before, &wanted(&self.control, device));
         if let Some(known) = self.devices.get_mut(device) {
             known.asks(&new, now);
         }
@@ -633,24 +668,29 @@ impl Known {
             // It left again before it said anything, so the old picture still counts.
             Some(left) => left.back = None,
             None => {
-                self.left = Some(Left { showed: self.shows.clone(), spoke: false, back: None, rest: Fields::default() });
+                self.left = Some(Left { showed: self.shows.clone(), spoke: false, back: None });
             }
         }
     }
 
     /// Notes what a person or a scene has just asked for.
     fn asks(&mut self, new: &Want, now: Moment) {
-        let can_show = self.here() && self.left.is_none();
-        let (shows, told) = (want(&self.shows), want(&self.told));
-        self.asked.on = waits(new.on, shows.on, told.on, self.asked.on, can_show, now);
-        self.asked.brightness = waits(new.brightness, shows.brightness, told.brightness, self.asked.brightness, can_show, now);
-        self.asked.tone = waits(new.tone, shows.tone, told.tone, self.asked.tone, can_show, now);
+        self.notes(new, now);
         let Some(fresh) = self.left.as_mut().and_then(|left| left.back.as_mut()) else { return };
         fresh.on |= new.on.is_some();
         fresh.brightness |= new.brightness.is_some();
         fresh.tone |= new.tone.is_some();
         // What it was told before it left says nothing about what it shows now.
         self.forgets(&shown(new));
+    }
+
+    /// Notes that this is on its way from now on. It still waits for the first words of a lamp that is back.
+    fn notes(&mut self, new: &Want, now: Moment) {
+        let can_show = self.here() && self.left.is_none();
+        let (shows, told) = (want(&self.shows), want(&self.told));
+        self.asked.on = waits(new.on, shows.on, told.on, self.asked.on, can_show, now);
+        self.asked.brightness = waits(new.brightness, shows.brightness, told.brightness, self.asked.brightness, can_show, now);
+        self.asked.tone = waits(new.tone, shows.tone, told.tone, self.asked.tone, can_show, now);
     }
 
     fn quiet(&self, sent: Option<Moment>, now: Moment) -> bool {
@@ -763,7 +803,6 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         wanted: asked_for.on,
         asked: known.asked.on,
         fresh: fresh.on,
-        rested: left.rest.on,
         quiet: known.quiet(known.sent.on, now),
     }
     .verdict(now);
@@ -774,7 +813,6 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         wanted: asked_for.brightness,
         asked: known.asked.brightness,
         fresh: fresh.brightness,
-        rested: left.rest.brightness,
         quiet: known.quiet(known.sent.brightness, now),
     }
     .verdict(now);
@@ -785,7 +823,6 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         wanted: asked_for.tone,
         asked: known.asked.tone,
         fresh: fresh.tone,
-        rested: left.rest.tone,
         quiet: known.quiet(known.sent.tone, now),
     }
     .verdict(now);
@@ -828,7 +865,6 @@ struct Heard<T> {
     wanted: Option<T>,
     asked: Option<Moment>,
     fresh: bool,
-    rested: bool,
     quiet: bool,
 }
 
@@ -845,7 +881,6 @@ impl<T: Copy + PartialEq> Heard<T> {
         match self.asked.filter(|_| self.wanted.is_some()) {
             Some(at) if now.saturating_sub(at) <= STILL_SENT => Verdict::Send,
             _ if changed => Verdict::Changed,
-            None if self.rested && self.wanted.is_some() => Verdict::Send,
             Some(_) => Verdict::Dropped,
             None => Verdict::Stays,
         }
@@ -882,6 +917,37 @@ fn waits<T: Copy + PartialEq>(
     }
     let shown_already = can_show && shows == new && told.is_none_or(|told| new == Some(told));
     (!shown_already).then_some(now)
+}
+
+/// What a lamp has in one field after the rules. What something else wants shows anyway, so there it changes nothing.
+fn rests<T: Copy + PartialEq>(
+    before: Option<T>,
+    set: Option<T>,
+    shows: Option<T>,
+    told: Option<T>,
+    above: Option<T>,
+) -> Option<T> {
+    let still_theirs = set.is_some() && (shows == set || told == set);
+    before.filter(|_| still_theirs || shows == before || above.is_some())
+}
+
+/// The fields of `after` that weren't so before.
+fn changes(before: &Want, after: &Want) -> Want {
+    Want {
+        on: after.on.filter(|_| after.on != before.on),
+        brightness: after.brightness.filter(|_| after.brightness != before.brightness),
+        tone: after.tone.filter(|_| after.tone != before.tone),
+    }
+}
+
+fn by_rules(control: &Control, device: &DeviceId) -> Want {
+    let outcome = control.outcome(device);
+    let rule = |by: &Source| matches!(by, Source::Rule(_));
+    Want {
+        on: outcome.on.filter(|won| rule(won.by)).map(|won| won.value),
+        brightness: outcome.brightness.filter(|won| rule(won.by)).map(|won| won.value),
+        tone: outcome.tone.filter(|won| rule(won.by)).map(|won| won.value),
+    }
 }
 
 /// What the lamp says now, if it is a change and not ours. Its first words only say how it is.
