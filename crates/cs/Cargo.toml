@@ -1,0 +1,31 @@
+[package]
+name = "cs"
+description = "The tool for plugin authors: makes a new plugin, and tests one the way the app would talk to it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-ipc.workspace = true
+cs-model.workspace = true
+# No sandbox here: an author tries their own program, on any system.
+cs-plugin-host = { workspace = true, features = ["unboxed"] }
+cs-plugin-protocol.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
+
+[dev-dependencies]
+cs-plugin-sdk.workspace = true
+
+# The plugin `cs plugin new` makes, built as it is, so it can't go stale and the tests can run it.
+[[example]]
+name = "made-plugin"
+path = "template/main.rs"
