@@ -259,4 +259,13 @@ mod tests {
             assert!(!row.spoken.contains("com.controlspawn"), "{}", row.spoken);
         }
     }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        for state in crate::nothing::states() {
+            let page = page(&state);
+            assert!(page.rows.is_empty());
+            crate::nothing::nameless(&crate::nothing::said(&page));
+        }
+    }
 }

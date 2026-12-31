@@ -1,6 +1,7 @@
 //! Talks to the new core, which runs the plugins, and keeps trying when it isn't there.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot};
@@ -13,7 +14,8 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
-    Snapshot(Snapshot),
+    /// Boxed: it is far larger than the other news.
+    Snapshot(Box<Snapshot>),
     /// It said no, in words for the user.
     Refused(String),
     Gone,
@@ -22,15 +24,27 @@ pub enum News {
 /// The core's service, where installer/rust set one up.
 pub const SERVICE: &str = "ControlSpawnCore";
 
-/// Whether the core of this PC is a service. When Windows can't say, it counts as one: that is the careful answer.
+/// Whether the core of this PC is a service.
 #[cfg(windows)]
 pub fn is_a_service() -> bool {
-    cs_win::service_installed(SERVICE).unwrap_or(true)
+    counts_as_service(cs_win::service_installed(SERVICE))
 }
 
 #[cfg(not(windows))]
 pub fn is_a_service() -> bool {
     false
+}
+
+/// An installed service counts, running or not. When Windows can't say, there is one too: that is the careful answer.
+pub fn counts_as_service(installed: io::Result<bool>) -> bool {
+    installed.unwrap_or(true)
+}
+
+/// The core that a window may start: the one beside it, if one lies there. None where the core is a service, wherever
+/// the window came from: while the service is down, ours would take its pipe's name and keep it out.
+pub fn own_core(service: bool, window: &Path) -> Option<PathBuf> {
+    let program = window.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
+    (!service && program.is_file()).then_some(program)
 }
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
@@ -83,7 +97,7 @@ where
                 lines.push(&chunk[..n]);
                 while let Some(line) = lines.next_line().map_err(io::Error::other)? {
                     let news = match Message::parse(&line).map_err(io::Error::other)? {
-                        Message::Notification { params, .. } => News::Snapshot(serde_json::from_value(params)?),
+                        Message::Notification { params, .. } => News::Snapshot(Box::new(serde_json::from_value(params)?)),
                         Message::Reply { result: Err(error), .. } => News::Refused(error.message),
                         // A newer core may say more than we know.
                         Message::Reply { .. } | Message::Request { .. } => continue,
@@ -186,6 +200,22 @@ mod tests {
         assert_eq!(waiting[4..], [part(LightPart::Pump, 0.2), part(LightPart::Board, 0.3), every(0.5)]);
     }
 
+    #[test]
+    fn a_window_starts_a_core_only_where_windows_says_there_is_no_service() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-own-core-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let window = folder.join("ControlSpawn-Preview.exe");
+        let core = folder.join(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
+        let start = |installed| own_core(counts_as_service(installed), &window);
+        let _ = std::fs::remove_file(&core);
+        assert_eq!(start(Ok(false)), None, "no core lies there");
+        std::fs::write(&core, "").unwrap();
+        assert_eq!(start(Ok(false)), Some(core.clone()));
+        assert_eq!(start(Ok(true)), None, "installed, running or not, and wherever this window lies");
+        assert_eq!(start(Err(io::Error::other("no answer"))), None, "Windows can't say");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     /// With the real core on the other end.
     #[tokio::test]
     async fn hears_the_core_and_its_refusals() {
@@ -202,10 +232,10 @@ mod tests {
         });
         assert_eq!(end.await.unwrap(), End::NobodyLeft);
         let look = LightsLook::default();
-        let (own, parts, left_alone, connectors) = Default::default();
-        let lights = Lights { on: false, look, own, parts, left_alone, waits: None, connectors };
-        let first = Snapshot { lights: Some(lights), ..Snapshot::default() };
-        assert_eq!(heard, [News::Snapshot(first), News::Refused("That device isn't there any more.".into())]);
+        let (own, parts, left_alone, connectors, from_scene) = Default::default();
+        let lights = Lights { on: false, look, own, parts, left_alone, waits: None, connectors, from_scene };
+        let first = Snapshot { lights: Some(lights), scenes: cs_core::scenes::six(), ..Snapshot::default() };
+        assert_eq!(heard, [News::Snapshot(Box::new(first)), News::Refused("That device isn't there any more.".into())]);
         core.abort();
     }
 }

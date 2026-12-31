@@ -51,10 +51,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, door: Door) -> io
                         let result = match ask {
                             Ok(ask @ Ask::SwitchOff(_)) => {
                                 let door = door.clone();
-                                later.spawn(async move { (id, door.ask(ask).await.map(|()| json!({}))) });
+                                later.spawn(async move { (id, door.reply(ask).await) });
                                 continue;
                             }
-                            Ok(ask) => door.ask(ask).await.map(|()| json!({})),
+                            Ok(ask) => door.reply(ask).await,
                             Err(error) => Err(error),
                         };
                         Message::Reply { id, result }
