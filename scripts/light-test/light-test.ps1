@@ -21,14 +21,15 @@ function Note([string]$Text, [string]$Color = 'Gray') {
     try { Add-Content -LiteralPath "$own\asked.txt" -Value $Text -Encoding UTF8 } catch { }
 }
 
-# What is typed is read in the background, so that Enter counts during every wait.
+# What is typed is read in the background, so that Enter counts during every wait. No other part may use the name
+# "typing": at the top level that is the same variable, and Enter would do nothing.
 $keyboard = New-Object IO.StreamReader ([Console]::OpenStandardInput())
-$script:line = $null
+$script:typing = $null
 function Read-Typed {
-    if (!$script:line) { $script:line = $keyboard.ReadLineAsync() }
-    if (!$script:line.IsCompleted) { return $null }
-    $typed = "$($script:line.Result)".Trim()
-    $script:line = $null
+    if (!$script:typing) { $script:typing = $keyboard.ReadLineAsync() }
+    if (!$script:typing.IsCompleted) { return $null }
+    $typed = "$($script:typing.Result)".Trim()
+    $script:typing = $null
     return $typed
 }
 
@@ -456,7 +457,7 @@ try {
     elseif (!$found.Lines) { Note "OpenRGB found $($found.Devices) parts with lights, but was still busy with them." 'Yellow' }
     else {
         Note "OpenRGB found $($found.Devices) parts with lights. Behind each zone is its number of lights:"
-        foreach ($line in $found.Lines) { Note $line }
+        foreach ($part in $found.Lines) { Note $part }
     }
     # Through Explorer, so the new window runs as you and not as an administrator.
     Start-Process explorer.exe -ArgumentList "`"$preview`""
