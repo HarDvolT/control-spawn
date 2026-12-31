@@ -3,10 +3,13 @@
 //! Everything may be missing. A missing reading stays missing: it is never 0.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use cs_ipc::core::Snapshot;
 use cs_rules::{Rule, Why};
 use serde::Deserialize;
+
+use crate::history::{History, Sample};
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -21,6 +24,15 @@ pub struct State {
     pub scenes: Option<Vec<Scene>>,
     pub automations: Option<Automations>,
     pub health: Health,
+    /// When the service put this message together.
+    pub timestamp: String,
+    /// The history in this message: all of it first, then with `history_is_delta` only what is new.
+    #[serde(rename = "history")]
+    pub samples: Vec<Sample>,
+    pub history_is_delta: bool,
+    /// All that was heard, kept from message to message.
+    #[serde(skip)]
+    pub history: Arc<History>,
     /// What the new core says. It comes over a pipe of its own, and not at all when no core runs.
     #[serde(skip)]
     pub core: Option<Snapshot>,
