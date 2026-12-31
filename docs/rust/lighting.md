@@ -58,7 +58,7 @@ OpenRGB stays a separate, unchanged program with its own background service ([wh
 
 So core opens the connection and passes the bytes through:
 1. The manifest asks for `"local.service": "openrgb"`. That name is fixed in core's code, with one address: 127.0.0.1, port 6742. Official plugins only.
-2. **Before each new connection core looks who listens** ([below](#who-listens)). Any other program on the port gets nothing.
+2. **Before each new connection core looks who listens** ([below](#who-listens)). A wrong program on the port gets nothing. One that Windows hides from core is only asked about its lights.
 3. **Core lets through lighting messages only, and only ones that fit.** The list: say hello, ask for the devices, switch to direct colours, set the colours of a device or a zone. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused. Choosing a mode and setting the size of a light connector aren't on the list yet, because the plugin doesn't send them.
 
 #### Who listens
@@ -67,13 +67,24 @@ So core opens the connection and passes the bytes through:
 - That process's file, and every folder above it, may be changed only by admins, SYSTEM or TrustedInstaller, by Windows' own permission lists. A link anywhere on the way means no, and so does a drive that isn't inside the PC. Further up, adding new things is allowed, as the root of drive C does.
 - The file is named `OpenRGB.exe`. Only admins could have put it there. Without this, any program of Windows that can be made to listen, such as PowerShell, would pass.
 - Once connected, and before a byte is sent, core looks again: the same process still listens, and it has the other end of this connection.
-- Whatever can't be found out means no. The plugin shows a sentence that says what to do.
+
+The look has three answers:
+
+| Answer | When | What goes out |
+|---|---|---|
+| **Proven** | The file and the rights to it are fine | The listed messages that fit |
+| **Hidden** | Windows says "access denied" when core opens that one process or asks for its path, and nothing else is wrong | Only the version, our name, how many devices, and what each is. No colours, no direct mode |
+| **Wrong** | The program is shown and isn't OpenRGB in a protected place, two programs listen, or it is another program after connecting. Also whatever else can't be found out | Nothing: no connection, not one byte |
+
+The guard in core holds a hidden program to that list for every message, so a plugin with a bug can't send colours either. With the lights switched on, core draws none and the window says why: the lights are shown but can't be changed yet, because OpenRGB was started by today's app or by Windows. For Wrong the plugin shows a sentence that says what to do.
+
+While a connection is hidden, core looks again, at most every 5 s. When the program is proven by then, core closes the connection and forgets all it learned on it. The plugin calls again by itself and reads the list anew, so a list from an unproven program never decides where a colour goes. An OpenRGB that is closed and started again ends the connection anyway.
 
 So an OpenRGB unpacked into a folder of the user is refused. It has to be in a place like `C:\Program Files`.
 
-What this doesn't show: that nothing else got into OpenRGB. It loads its own plugins from the user's folder, and another program of the same user can reach into an OpenRGB that doesn't run as admin.
+What this doesn't show: that nothing else got into OpenRGB. It loads its own plugins from the user's folder, and another program of the same user can reach into an OpenRGB that doesn't run as admin. And a hidden program is not known to be OpenRGB at all. Whatever it says about its devices is read within the guard's limits, and their names reach the window as short plain text.
 
-**Open for C4:** core without admin rights isn't expected to be allowed to look at a process of SYSTEM. Then an OpenRGB that runs as its own service is refused, and so is one that today's app has started, because today's service runs as SYSTEM. On such a PC the new window shows no lights through OpenRGB. It has to be solved before the plan's stage 4.
+**Open for C4:** core without admin rights isn't expected to be allowed to look at a process of SYSTEM. Then an OpenRGB that runs as its own service is hidden, and so is one that today's app has started, because today's service runs as SYSTEM. On such a PC the new window shows the lights and can't change them. It has to be solved before the plan's stage 4. Not tried on a real PC.
 
 #### What fits
 

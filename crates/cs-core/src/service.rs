@@ -1,5 +1,6 @@
 //! Talks to OpenRGB for its plugin. Windows doesn't let a boxed plugin reach a program on the same PC, so the core has
 //! the connection. It looks who listens before it connects, and at every message before it goes out ([`OpenRgb`]).
+//! A program that Windows hides from us may only be asked about its lights ([`Program::Hidden`]).
 //!
 //! What comes back is read for one thing: which devices there are, with how many zones and lights. Everything else in
 //! it is the plugin's job, and that is what its box is for.
@@ -10,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cs_ipc::rpc::{self, RpcError};
 use cs_plugin_host::runner::Order;
@@ -29,6 +30,19 @@ const CONNECTS_WITHIN: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(2);
 /// A plugin that is alive asks every few seconds.
 const HANGS_UP_AFTER: Duration = Duration::from_secs(15);
+/// How often we look again at a hidden program. Each look reads Windows' tables, so not for every message.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// What the user reads while OpenRGB is only asked.
+pub const HIDDEN: &str = "The lights are shown, but can't be changed yet: OpenRGB was started by today's app or by Windows.";
+
+/// What a check found out about the program that listens. A wrong one is a [`No`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    /// It is OpenRGB, and only admins can change it.
+    Proven,
+    /// Windows refuses to show it, and nothing else is wrong. Nothing that writes may go to it.
+    Hidden,
+}
 
 /// Why there is no connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +57,7 @@ pub enum No {
 /// The second look, once the connection is there. It gets our end of it.
 pub type Again = Box<dyn FnOnce(SocketAddr) -> Result<(), No>>;
 /// The first look, before a connection to this address.
-pub type Check = fn(SocketAddr) -> Result<Again, No>;
+pub type Check = fn(SocketAddr) -> Result<(Program, Again), No>;
 
 /// Checks that tests put in place of the real one, for their pretend OpenRGB.
 static INSTEAD: Mutex<BTreeMap<SocketAddr, Check>> = Mutex::new(BTreeMap::new());
@@ -61,9 +75,10 @@ fn check_of(address: SocketAddr) -> Check {
 }
 
 /// The real check: one program listens, only admins can change its file, and it is OpenRGB. The same program has to
-/// be there, and at the other end, once we are connected.
+/// be there, and at the other end, once we are connected. When Windows won't let us see the file, the rest still has
+/// to hold, and the program counts as hidden.
 #[cfg(windows)]
-fn who_listens(address: SocketAddr) -> Result<Again, No> {
+fn who_listens(address: SocketAddr) -> Result<(Program, Again), No> {
     use std::collections::BTreeSet;
 
     let port = address.port();
@@ -79,30 +94,37 @@ fn who_listens(address: SocketAddr) -> Result<Again, No> {
     };
     // Held until the second look, so that no newer program can get its number.
     let program = cs_win::Running::open(id);
-    let program = program.and_then(|program| program.path().map(|path| (program, path)));
-    let (program, path) = program.map_err(|why| {
-        No::Because(format!("Start OpenRGB yourself, not as a service or another user. Windows hides it: {why}"))
-    })?;
-    match cs_win::protected::changeable(&path) {
-        Ok(None) => {}
-        Ok(Some(open)) => {
-            return Err(No::Because(format!(
-                r"Install OpenRGB in C:\Program Files. The program on port {port} can be changed without admin rights: {}",
-                open.display()
-            )));
-        }
+    let program = match program.and_then(|program| program.path().map(|path| (program, path))) {
+        Ok(program) => Some(program),
+        // Such as a program of SYSTEM, when we aren't an admin. Any other error is a no.
+        Err(why) if why.kind() == io::ErrorKind::PermissionDenied => None,
         Err(why) => {
-            return Err(No::Because(format!(
-                r"Install OpenRGB in C:\Program Files. Who may change the program on port {port} can't be read: {why}"
-            )));
+            return Err(No::Because(format!("Start OpenRGB again. Which program listens on port {port} can't be read: {why}")));
+        }
+    };
+    if let Some((_, path)) = &program {
+        match cs_win::protected::changeable(path) {
+            Ok(None) => {}
+            Ok(Some(open)) => {
+                return Err(No::Because(format!(
+                    r"Install OpenRGB in C:\Program Files. The program on port {port} can be changed without admin rights: {}",
+                    open.display()
+                )));
+            }
+            Err(why) => {
+                return Err(No::Because(format!(
+                    r"Install OpenRGB in C:\Program Files. Who may change the program on port {port} can't be read: {why}"
+                )));
+            }
+        }
+        // Windows has other programs that only admins can change and that anybody can make listen, such as PowerShell.
+        if !path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("OpenRGB.exe")) {
+            let path = path.display();
+            return Err(No::Because(format!("Close the program on port {port}, then start OpenRGB. It is {path}")));
         }
     }
-    // Windows has other programs that only admins can change and that anybody can make listen, such as PowerShell.
-    if !path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("OpenRGB.exe")) {
-        let path = path.display();
-        return Err(No::Because(format!("Close the program on port {port}, then start OpenRGB. It is {path}")));
-    }
-    Ok(Box::new(move |ours: SocketAddr| {
+    let shown = if program.is_some() { Program::Proven } else { Program::Hidden };
+    let again = move |ours: SocketAddr| -> Result<(), No> {
         let same = cs_win::tcp::listeners(port).map_err(cant_see)? == BTreeSet::from([id])
             && cs_win::tcp::other_end(port, ours.port()).map_err(cant_see)? == Some(id);
         drop(program);
@@ -111,11 +133,12 @@ fn who_listens(address: SocketAddr) -> Result<Again, No> {
         } else {
             Err(No::Because(format!("Start OpenRGB again: another program took port {port} while we connected.")))
         }
-    }))
+    };
+    Ok((shown, Box::new(again)))
 }
 
 #[cfg(not(windows))]
-fn who_listens(_: SocketAddr) -> Result<Again, No> {
+fn who_listens(_: SocketAddr) -> Result<(Program, Again), No> {
     Err(No::Because("Use Windows: only there can Control Spawn see which program listens.".into()))
 }
 
@@ -124,11 +147,21 @@ struct Line {
     run: u64,
     open: TcpStream,
     knows: OpenRgb,
+    program: Program,
+    /// Only for a hidden one.
+    looks_again_at: Instant,
 }
 
 /// Answers one plugin's questions, one after the other, until nobody can ask any more. It waits for OpenRGB, so it
-/// needs a thread of its own. Without `colours`, nothing that changes a light goes out.
-pub fn answer(address: SocketAddr, colours: &AtomicBool, questions: &Receiver<Question>, answers: &mpsc::Sender<Order>) {
+/// needs a thread of its own. Without `colours`, nothing that changes a light goes out. It sets `hidden` while the
+/// program it talks to is hidden.
+pub fn answer(
+    address: SocketAddr,
+    colours: &AtomicBool,
+    hidden: &AtomicBool,
+    questions: &Receiver<Question>,
+    answers: &mpsc::Sender<Order>,
+) {
     let mut line: Option<Line> = None;
     loop {
         match questions.recv_timeout(HANGS_UP_AFTER) {
@@ -138,7 +171,8 @@ pub fn answer(address: SocketAddr, colours: &AtomicBool, questions: &Receiver<Qu
                 let result = match ask {
                     Ask::Service(request) => {
                         let colours = colours.load(Ordering::Relaxed);
-                        talk(address, &check_of(address), run, &mut line, &request, colours).map(|received| json!(received))
+                        let check = check_of(address);
+                        talk(address, &check, run, &mut line, &request, colours, hidden).map(|received| json!(received))
                     }
                     _ => Err(RpcError::new(rpc::code::INTERNAL, "That isn't about a program.")),
                 };
@@ -146,42 +180,60 @@ pub fn answer(address: SocketAddr, colours: &AtomicBool, questions: &Receiver<Qu
                     return;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => line = None,
+            Err(RecvTimeoutError::Timeout) => {
+                line = None;
+                hidden.store(false, Ordering::Relaxed);
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
 }
 
 /// A new connection, only to a program that passes the check before and after.
-fn connect(address: SocketAddr, check: &dyn Fn(SocketAddr) -> Result<Again, No>, run: u64) -> Result<Line, RpcError> {
-    let again = check(address).map_err(refused)?;
+fn connect(address: SocketAddr, check: &dyn Fn(SocketAddr) -> Result<(Program, Again), No>, run: u64) -> Result<Line, RpcError> {
+    let (program, again) = check(address).map_err(refused)?;
     let open = TcpStream::connect_timeout(&address, CONNECTS_WITHIN).map_err(|error| offline(&error))?;
     let ours = open.local_addr().map_err(|error| offline(&error))?;
     // Dropped on a no, before a single byte went out.
     again(ours).map_err(refused)?;
     // Small messages, each waiting for its answer.
     open.set_nodelay(true).and_then(|()| open.set_write_timeout(Some(CONNECTS_WITHIN))).map_err(|error| offline(&error))?;
-    Ok(Line { run, open, knows: OpenRgb::default() })
+    let looks_again_at = Instant::now() + LOOKS_AGAIN_AFTER;
+    Ok(Line { run, open, knows: OpenRgb::default(), program, looks_again_at })
 }
 
 fn talk(
     address: SocketAddr,
-    check: &dyn Fn(SocketAddr) -> Result<Again, No>,
+    check: &dyn Fn(SocketAddr) -> Result<(Program, Again), No>,
     run: u64,
     line: &mut Option<Line>,
     ask: &ServiceRequest,
     colours: bool,
+    hidden: &AtomicBool,
 ) -> Result<ServiceAnswer, RpcError> {
     if ask.fresh {
         *line = None;
-        *line = Some(connect(address, check, run)?);
+        let made = connect(address, check, run);
+        // Before the plugin hears an answer, so that the core knows before it draws the first colour.
+        hidden.store(made.as_ref().is_ok_and(|made| made.program == Program::Hidden), Ordering::Relaxed);
+        *line = Some(made?);
     }
     // After any error the plugin has to call again. Nobody knows what of it arrived.
     let mut open = line.take().ok_or_else(|| RpcError::new(code::OFFLINE, "The connection was closed."))?;
-    if let Err(why) = open.knows.outgoing(&ask.message.0, colours) {
+    if open.program == Program::Hidden && Instant::now() >= open.looks_again_at {
+        // On a no the connection is dropped, and a wrong program gets not one byte more.
+        let (program, _) = check(address).map_err(refused)?;
+        if program == Program::Proven {
+            // What the guard learned goes with the connection, so the list is read anew. `hidden` stays until then.
+            return Err(not_allowed("Reading OpenRGB's lights again."));
+        }
+        open.looks_again_at = Instant::now() + LOOKS_AGAIN_AFTER;
+    }
+    let proven = open.program == Program::Proven;
+    if let Err(why) = open.knows.outgoing(&ask.message.0, colours && proven) {
         // Nothing was sent, so the connection is as good as before.
         *line = Some(open);
-        return Err(not_allowed(why));
+        return Err(not_allowed(if proven { why } else { HIDDEN }));
     }
     let wait = Duration::from_millis(ask.wait_ms.into()).min(LONGEST_WAIT);
     let received = exchange(&mut open.open, &ask.message.0, wait).map_err(|error| offline(&error))?;
@@ -247,33 +299,159 @@ mod tests {
         (listener, address)
     }
 
-    fn yes(_: SocketAddr) -> Result<Again, No> {
-        Ok(Box::new(|_: SocketAddr| Ok(())))
+    fn found(program: Program) -> Result<(Program, Again), No> {
+        Ok((program, Box::new(|_: SocketAddr| Ok(()))))
+    }
+
+    fn yes(_: SocketAddr) -> Result<(Program, Again), No> {
+        found(Program::Proven)
+    }
+
+    fn unseen(_: SocketAddr) -> Result<(Program, Again), No> {
+        found(Program::Hidden)
+    }
+
+    fn packet(kind: u32, data: &[u8]) -> Vec<u8> {
+        let fields = [0, kind, data.len() as u32].map(u32::to_le_bytes).concat();
+        [&b"ORGB"[..], &fields, data].concat()
+    }
+
+    fn send(message: Vec<u8>, fresh: bool) -> ServiceRequest {
+        ServiceRequest { message: HexBytes(message), fresh, wait_ms: 2000 }
+    }
+
+    /// An OpenRGB with one device of one light, as the oldest version describes it. It takes this many connections, one
+    /// after the other, and tells the kind of each message it got.
+    fn one_light(connections: usize) -> (SocketAddr, Receiver<u32>, usize) {
+        let (listener, address) = pretend();
+        let (tell, told) = std::sync::mpsc::channel();
+        // Kind of device, five empty texts, no modes, one zone of one light, no names of lights, one colour.
+        let mut device = [0u8; 4].to_vec();
+        device.extend([1, 0, 0].repeat(5));
+        device.extend([0; 6]);
+        device.extend([1, 0, 1, 0, 0]);
+        // The zone: its kind, the fewest, the most and its lights now.
+        device.extend([1, 1, 1, 1].map(u32::to_le_bytes).concat());
+        // No grid, no names of lights, and one colour.
+        device.extend([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        let device = [&(device.len() as u32 + 4).to_le_bytes()[..], &device].concat();
+        let answer = packet(1, &device);
+        let long = answer.len();
+        std::thread::spawn(move || {
+            for _ in 0..connections {
+                let mut theirs = listener.accept().unwrap().0;
+                let mut head = [0; 16];
+                while theirs.read_exact(&mut head).is_ok() {
+                    let field = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
+                    let mut data = vec![0; field(12) as usize];
+                    theirs.read_exact(&mut data).unwrap();
+                    tell.send(field(8)).unwrap();
+                    if field(8) == 1 {
+                        theirs.write_all(&answer).unwrap();
+                    }
+                }
+            }
+        });
+        (address, told, long)
+    }
+
+    /// Asks about the device until the whole answer is there. `fresh` starts a new connection first.
+    fn learn(address: SocketAddr, check: Check, line: &mut Option<Line>, hidden: &AtomicBool, long: usize, fresh: bool) {
+        let mut ask = send(packet(1, &[]), fresh);
+        let mut got = 0;
+        while got < long {
+            got += talk(address, &check, 1, line, &ask, true, hidden).unwrap().received.0.len();
+            ask = send(Vec::new(), false);
+        }
+    }
+
+    /// "Take our colours from now on", and one colour. Both change a light.
+    fn writes() -> [Vec<u8>; 2] {
+        [packet(1100, &[]), packet(1050, &[10, 0, 0, 0, 1, 0, 9, 9, 9, 0])]
+    }
+
+    #[test]
+    fn a_hidden_program_is_asked_and_never_told() {
+        for (check, told) in [(unseen as Check, false), (yes as Check, true)] {
+            let (address, heard, long) = one_light(1);
+            let (mut line, hidden) = (None, AtomicBool::new(false));
+            learn(address, check, &mut line, &hidden, long, true);
+            assert_eq!(hidden.load(Ordering::Relaxed), !told);
+            for message in writes() {
+                let result = talk(address, &check, 1, &mut line, &send(message, false), true, &hidden);
+                let refused = result.err().map(|error| (error.code, error.message));
+                assert_eq!(refused, (!told).then(|| (code::NOT_ALLOWED, HIDDEN.to_owned())));
+            }
+            drop(line);
+            let expected: &[u32] = if told { &[1, 1100, 1050] } else { &[1] };
+            assert_eq!(heard.iter().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn a_hidden_program_that_is_shown_is_connected_to_anew() {
+        let (address, heard, long) = one_light(2);
+        let (mut line, hidden) = (None, AtomicBool::new(false));
+        learn(address, unseen, &mut line, &hidden, long, true);
+        let [direct, colour] = writes();
+        // Not for every message: it isn't time to look yet.
+        talk(address, &yes, 1, &mut line, &send(Vec::new(), false), true, &hidden).unwrap();
+        line.as_mut().unwrap().looks_again_at = Instant::now();
+        let error = talk(address, &yes, 1, &mut line, &send(colour.clone(), false), true, &hidden).unwrap_err();
+        assert_eq!(error.code, code::NOT_ALLOWED);
+        assert!(line.is_none(), "and with it everything the guard learned");
+        assert!(hidden.load(Ordering::Relaxed), "no colour is drawn before there is a new connection");
+
+        talk(address, &yes, 1, &mut line, &question(true), true, &hidden).unwrap();
+        assert!(!hidden.load(Ordering::Relaxed));
+        talk(address, &yes, 1, &mut line, &send(direct, false), true, &hidden).expect_err("the old list is gone");
+        learn(address, yes, &mut line, &hidden, long, false);
+        talk(address, &yes, 1, &mut line, &send(colour, false), true, &hidden).unwrap();
+        drop(line);
+        assert_eq!(heard.iter().collect::<Vec<_>>(), [1, 0, 1, 1050]);
+    }
+
+    #[test]
+    fn a_hidden_program_that_turns_out_wrong_gets_nothing_more() {
+        let (address, heard, long) = one_light(1);
+        let (mut line, hidden) = (None, AtomicBool::new(false));
+        learn(address, unseen, &mut line, &hidden, long, true);
+        line.as_mut().unwrap().looks_again_at = Instant::now();
+        let wrong = |_: SocketAddr| Err::<(Program, Again), _>(No::Because("Another one.".into()));
+        // A question about the list, which a hidden program would still get.
+        let error = talk(address, &wrong, 1, &mut line, &send(packet(0, &[]), false), true, &hidden).unwrap_err();
+        assert_eq!(error.message, "Another one.");
+        assert!(line.is_none());
+        assert_eq!(heard.iter().collect::<Vec<_>>(), [1]);
     }
 
     #[test]
     fn a_no_before_means_no_connection() {
         let (listener, address) = pretend();
         listener.set_nonblocking(true).unwrap();
-        let mut line = None;
+        let (mut line, hidden) = (None, AtomicBool::new(true));
         for (no, code, words) in [
             (No::Nobody, code::OFFLINE, "OpenRGB isn't running on this PC."),
             (No::Because("Do this.".into()), code::NOT_ALLOWED, "Do this."),
         ] {
-            let check = |_: SocketAddr| Err::<Again, _>(no.clone());
-            let error = talk(address, &check, 1, &mut line, &question(true), false).unwrap_err();
+            let check = |_: SocketAddr| Err::<(Program, Again), _>(no.clone());
+            let error = talk(address, &check, 1, &mut line, &question(true), false, &hidden).unwrap_err();
             assert_eq!((error.code, error.message.as_str()), (code, words));
         }
         assert!(line.is_none());
+        assert!(!hidden.load(Ordering::Relaxed), "a wrong one isn't called hidden");
         assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]
     fn a_no_afterwards_drops_the_connection_before_anything_is_sent() {
         let (listener, address) = pretend();
-        let mut line = None;
-        let check = |_: SocketAddr| Ok::<Again, No>(Box::new(|_: SocketAddr| Err(No::Because("Another one.".into()))));
-        let error = talk(address, &check, 1, &mut line, &question(true), false).unwrap_err();
+        let (mut line, hidden) = (None, AtomicBool::new(false));
+        let check = |_: SocketAddr| {
+            let again: Again = Box::new(|_: SocketAddr| Err(No::Because("Another one.".into())));
+            Ok::<_, No>((Program::Hidden, again))
+        };
+        let error = talk(address, &check, 1, &mut line, &question(true), false, &hidden).unwrap_err();
         assert_eq!(error.message, "Another one.");
         assert!(line.is_none());
         let mut theirs = listener.accept().unwrap().0;
@@ -290,14 +468,15 @@ mod tests {
         let check = |_: SocketAddr| {
             looks.set(looks.get() + 1);
             let tell = tell.clone();
-            Ok::<Again, No>(Box::new(move |ours: SocketAddr| {
+            let again: Again = Box::new(move |ours: SocketAddr| {
                 tell.send(ours).unwrap();
                 Ok(())
-            }))
+            });
+            Ok::<_, No>((Program::Proven, again))
         };
-        let mut line = None;
+        let (mut line, hidden) = (None, AtomicBool::new(false));
         for (fresh, after) in [(true, 1), (false, 1), (true, 2)] {
-            talk(address, &check, 1, &mut line, &question(fresh), false).unwrap();
+            talk(address, &check, 1, &mut line, &question(fresh), false, &hidden).unwrap();
             assert_eq!(looks.get(), after);
         }
         for ours in [told.recv().unwrap(), told.recv().unwrap()] {
@@ -308,12 +487,12 @@ mod tests {
     #[test]
     fn colours_for_a_device_nobody_told_about_are_refused() {
         let (_listener, address) = pretend();
-        let mut line = None;
-        talk(address, &yes, 1, &mut line, &question(true), true).unwrap();
+        let (mut line, hidden) = (None, AtomicBool::new(false));
+        talk(address, &yes, 1, &mut line, &question(true), true, &hidden).unwrap();
         // "Take our colours from now on", for the first device.
         let mut message = question(false);
         message.message.0[8..12].copy_from_slice(&1100u32.to_le_bytes());
-        let error = talk(address, &yes, 1, &mut line, &message, true).unwrap_err();
+        let error = talk(address, &yes, 1, &mut line, &message, true, &hidden).unwrap_err();
         assert_eq!(error.code, code::NOT_ALLOWED);
         assert!(line.is_some(), "nothing was sent, so it can go on");
     }
