@@ -4935,6 +4935,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "shelly"
+version = "0.1.0"
+dependencies = [
+ "cs-core",
+ "cs-ipc",
+ "cs-model",
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
