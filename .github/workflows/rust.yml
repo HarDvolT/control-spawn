@@ -105,13 +105,24 @@ jobs:
           Copy-Item target/release/controlspawn-core.exe out/
           $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
           try {
+            # It mostly takes 4 seconds, and once took more than the 20 that --check waits.
+            for ($second = 0; !([IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\controlspawn'); $second++) {
+              if ($service.HasExited) { throw "the service ended with $($service.ExitCode)" }
+              if ($second -ge 90) { throw "the service has no pipe after $second seconds" }
+              Start-Sleep 1
+            }
+            "The service took $second seconds."
             # A program without a console: only a pipe makes PowerShell wait for it and see what it says.
             foreach ($arguments in @("--check"), @("--picture", "out/live.png"), @("--picture", "out/plugins.png", "--page", "5"), @("--pretend", "--picture", "out/pretend.png")) {
               & out/ControlSpawn-Preview.exe @arguments 2>&1 | Out-Host
               if ($LASTEXITCODE -ne 0) { throw "$arguments ended with $LASTEXITCODE" }
             }
             foreach ($picture in "live", "plugins", "pretend") { if (!(Test-Path "out/$picture.png")) { throw "no $picture picture" } }
-          } finally { Stop-Process $service; Get-Content service.log -Tail 20 }
+          } finally {
+            if (!$service.HasExited) { Stop-Process $service }
+            Get-Content service.log -Tail 20
+            Get-ChildItem src/ControlSpawn.Service/bin/Debug/net10.0-windows/mock-logs -File -ErrorAction SilentlyContinue | Get-Content -Tail 20
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
