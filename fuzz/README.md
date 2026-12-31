@@ -42,6 +42,8 @@ New inputs go to the first folder (`corpus/`, not committed). The seeds are only
 | `zlt_replies` | The ZLT router's replies |
 | `openrgb` | An OpenRGB server's bytes |
 
+GitHub builds these targets with every change, but runs none of them.
+
 The top of each file in `fuzz_targets/` says how its input is laid out. Binary seeds are written as `hex:` text.
 
 ## A finding

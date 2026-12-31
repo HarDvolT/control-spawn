@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**", "installer/rust/**", scripts/release-build.py, scripts/test_release_build.py]
+    paths: ["**.rs", "**/Cargo.toml", "**/Cargo.lock", clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", docs/rust/make-a-case.md, "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**", "installer/rust/**", scripts/release-build.py, scripts/test_release_build.py]
 permissions:
   contents: read
 # A newer commit makes the older run pointless, and the machines are few.
@@ -24,9 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - name: what the window needs to build on Linux
+      - name: what the window and the fuzz targets need to build on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libssl-dev pkg-config
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -37,6 +37,11 @@ jobs:
       - name: tests of our scripts
         if: runner.os == 'Windows'
         run: python -m unittest discover -s scripts -p "test_*.py"
+      # A project of its own, which nothing else here builds. Only that it builds: a real run takes hours.
+      - name: fuzz targets still build
+        if: runner.os == 'Linux'
+        working-directory: fuzz
+        run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
       # Our own plugins are held to the same test as anybody's. Not mihome and yeelight: they search the network as soon
       # as they start, and the test has no sandbox to stop them.
       - name: cs plugin test for our own plugins
@@ -158,13 +163,24 @@ jobs:
           Copy-Item target/release/controlspawn-core.exe out/
           $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
           try {
+            # It mostly takes 4 seconds, and once took more than the 20 that --check waits.
+            for ($second = 0; !([IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\controlspawn'); $second++) {
+              if ($service.HasExited) { throw "the service ended with $($service.ExitCode)" }
+              if ($second -ge 90) { throw "the service has no pipe after $second seconds" }
+              Start-Sleep 1
+            }
+            "The service took $second seconds."
             # A program without a console: only a pipe makes PowerShell wait for it and see what it says.
             foreach ($arguments in @("--check"), @("--picture", "out/live.png"), @("--picture", "out/plugins.png", "--page", "5"), @("--pretend", "--picture", "out/pretend.png")) {
               & out/ControlSpawn-Preview.exe @arguments 2>&1 | Out-Host
               if ($LASTEXITCODE -ne 0) { throw "$arguments ended with $LASTEXITCODE" }
             }
             foreach ($picture in "live", "plugins", "pretend") { if (!(Test-Path "out/$picture.png")) { throw "no $picture picture" } }
-          } finally { Stop-Process $service; Get-Content service.log -Tail 20 }
+          } finally {
+            if (!$service.HasExited) { Stop-Process $service }
+            Get-Content service.log -Tail 20
+            Get-ChildItem src/ControlSpawn.Service/bin/Debug/net10.0-windows/mock-logs -File -ErrorAction SilentlyContinue | Get-Content -Tail 20
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
