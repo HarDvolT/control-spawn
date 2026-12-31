@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
+use cs_core::service::check_in_tests;
 use cs_ipc::core::{Ask, Health, LightsLook, Snapshot};
 use cs_model::{PartKind, Rgb};
 use cs_plugin_host::runner::Launcher;
@@ -118,11 +119,17 @@ fn free_place() -> SocketAddr {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
 }
 
+/// The core looks for OpenRGB here, and takes this test for it. The real check would refuse a test.
+fn pretend_at(core: &mut Core, place: SocketAddr) {
+    core.find_openrgb_at(place);
+    check_in_tests(place, |_| Ok(Box::new(|_: SocketAddr| Ok(()))));
+}
+
 #[tokio::test]
 async fn the_lights_are_found_and_left_alone() {
     let (manifest, place) = (manifest(), free_place());
     let (mut core, door) = Core::new();
-    core.find_openrgb_at(place);
+    pretend_at(&mut core, place);
     core.add_plugin(&manifest, InMemory, String::new());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let core = tokio::spawn(core.run(async { drop(stopped.await) }));
@@ -163,6 +170,23 @@ async fn the_lights_are_found_and_left_alone() {
     assert_eq!(heard, [0, 1, 40, 50], "only questions");
 }
 
+/// The real check, all the way through. This test listens, and it lies in a folder that whoever built it may change.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_program_that_anyone_could_change_gets_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (mut core, door) = Core::new();
+    core.find_openrgb_at(listener.local_addr().unwrap());
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    let advice = r"Install OpenRGB in C:\Program Files.";
+    let told = |s: &Snapshot| s.plugins.iter().any(|p| p.why.as_deref().is_some_and(|why| why.starts_with(advice)));
+    assert!(until(&door, told).await.devices.is_empty());
+    core.abort();
+    assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock, "nobody connected");
+}
+
 /// A board with a sign and two connectors, two sticks of memory and a graphics card, about as many lights as a real PC.
 fn whole_pc() -> Pretend {
     let of_kind = |kind: u8, zones: &[(u32, u32, u32)]| {
@@ -188,7 +212,7 @@ async fn colours_reach_every_device_and_stop_for_today_s_app() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let others = Arc::new(Mutex::new(Some("Somebody else has them.")));
     let (mut core, door) = Core::new();
-    core.find_openrgb_at(listener.local_addr().unwrap());
+    pretend_at(&mut core, listener.local_addr().unwrap());
     openrgb.listen(listener);
     let theirs = others.clone();
     core.ask_who_lights(Box::new(move || theirs.lock().unwrap().map(str::to_owned)));
@@ -246,7 +270,7 @@ async fn measure(name: &str, launcher: impl Launcher + 'static) {
     let openrgb = whole_pc();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let (mut core, door) = Core::new();
-    core.find_openrgb_at(listener.local_addr().unwrap());
+    pretend_at(&mut core, listener.local_addr().unwrap());
     openrgb.listen(listener);
     core.add_plugin(&manifest(), launcher, std::env::temp_dir().display().to_string());
     let core = tokio::spawn(core.run(std::future::pending()));

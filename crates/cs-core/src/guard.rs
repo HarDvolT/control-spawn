@@ -1,9 +1,11 @@
-//! Checks what a plugin says to a USB device, and what it gets to hear. No I/O.
+//! Checks what a plugin says to a USB device or to OpenRGB, and what it gets to hear from a device. No I/O.
 //!
 //! These are lists of what may pass, never of what may not. A maker's settings channel can also carry typed keys, new
 //! firmware and a reset, and there is no complete list of those.
 
 use std::collections::BTreeMap;
+
+use cs_model::MOST_LIGHTS;
 
 const LONG_REPORT: u8 = 0x11;
 const LONG: usize = 20;
@@ -120,11 +122,504 @@ impl Hidpp20 {
     }
 }
 
+const HEADER: usize = 16;
+const MAGIC: &[u8] = b"ORGB";
+/// The newest way of describing a device that we can read.
+const NEWEST: u32 = 3;
+/// The same limits as the plugin's.
+const MOST_DEVICES: u32 = 256;
+const LONGEST_MESSAGE: usize = 4 * 1024 * 1024;
+
+/// Kinds of message, by OpenRGB's numbers.
+const COUNT: u32 = 0;
+const DESCRIBE: u32 = 1;
+const VERSION: u32 = 40;
+const NAME: u32 = 50;
+const LIST_CHANGED: u32 = 100;
+const COLORS: u32 = 1050;
+const ZONE_COLORS: u32 = 1051;
+const DIRECT_MODE: u32 = 1100;
+
+const NOT_WHOLE: &str = "That isn't a whole message.";
+const NOT_LISTED: &str = "Plugins may not send that to OpenRGB.";
+const NOT_THERE: &str = "OpenRGB has no such device or zone, or it wasn't asked about it yet.";
+const WRONG_LIGHTS: &str = "The device or zone has another number of lights.";
+const UNREADABLE: &str = "OpenRGB sent something that can't be read.";
+
+/// How many lights a device has, and each of its zones.
+#[derive(Debug, PartialEq, Eq)]
+struct Shape {
+    zones: Vec<u32>,
+    lights: u32,
+}
+
+/// The guard for one connection to OpenRGB. OpenRGB can do much more than set colours, such as save into a chip and
+/// change its settings, so only listed messages pass. And a message has to fit what OpenRGB itself said on this
+/// connection about its devices.
+#[derive(Debug, Default)]
+pub struct OpenRgb {
+    /// The version OpenRGB says it speaks. 0 for the oldest, which doesn't say.
+    speaks: u32,
+    /// Whether we asked how many devices there are, since the list last changed.
+    counting: bool,
+    count: Option<u32>,
+    /// The devices we asked about since the list last changed, and with which version.
+    asked: BTreeMap<u32, u32>,
+    devices: BTreeMap<u32, Shape>,
+    /// The start of an answer we read, whose end hasn't arrived yet.
+    buffer: Vec<u8>,
+    /// What is still to come of an answer we don't read.
+    skip: usize,
+}
+
+/// The number at this place, if the bytes are there.
+fn number(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
+}
+
+impl OpenRgb {
+    /// Before bytes go out: whole messages, all of them fine, or none is sent. Without `colours`, nothing that changes
+    /// a light passes.
+    pub fn outgoing(&mut self, mut bytes: &[u8], colours: bool) -> Result<(), &'static str> {
+        let (mut counting, mut asked) = (false, Vec::new());
+        while !bytes.is_empty() {
+            let (head, rest) = bytes.split_first_chunk::<HEADER>().ok_or(NOT_WHOLE)?;
+            let field = |at: usize| number(head, at).unwrap_or_default();
+            let (device, kind, size) = (field(4), field(8), field(12) as usize);
+            if !head.starts_with(MAGIC) || size > rest.len() {
+                return Err(NOT_WHOLE);
+            }
+            let data = &rest[..size];
+            match kind {
+                COUNT if size == 0 => counting = true,
+                DESCRIBE if size == 0 || size == 4 => {
+                    let version = number(data, 0).unwrap_or(0);
+                    if version > NEWEST {
+                        return Err(NOT_LISTED);
+                    }
+                    if device >= self.count.unwrap_or(MOST_DEVICES).min(MOST_DEVICES) {
+                        return Err(NOT_THERE);
+                    }
+                    asked.push((device, version));
+                }
+                VERSION if size == 4 && number(data, 0).is_some_and(|version| version <= NEWEST) => {}
+                NAME if size <= 64 => {}
+                COLORS if colours => {
+                    let lights = says(data, 0)?;
+                    if self.shape(device)?.lights != lights {
+                        return Err(WRONG_LIGHTS);
+                    }
+                }
+                ZONE_COLORS if colours => {
+                    let lights = says(data, 4)?;
+                    let zone = number(data, 4).ok_or(NOT_LISTED)?;
+                    let zones = &self.shape(device)?.zones;
+                    if *zones.get(zone as usize).ok_or(NOT_THERE)? != lights {
+                        return Err(WRONG_LIGHTS);
+                    }
+                }
+                // Take our colours from now on.
+                DIRECT_MODE if colours && size == 0 => {
+                    self.shape(device)?;
+                }
+                _ => return Err(NOT_LISTED),
+            }
+            bytes = &rest[size..];
+        }
+        self.counting |= counting;
+        self.asked.extend(asked);
+        Ok(())
+    }
+
+    fn shape(&self, device: u32) -> Result<&Shape, &'static str> {
+        self.devices.get(&device).ok_or(NOT_THERE)
+    }
+
+    /// What came back, in pieces of any size. After an error the connection is of no use.
+    pub fn incoming(&mut self, mut bytes: &[u8]) -> Result<(), &'static str> {
+        loop {
+            let skipped = self.skip.min(bytes.len());
+            (self.skip, bytes) = (self.skip - skipped, &bytes[skipped..]);
+            let head = HEADER.saturating_sub(self.buffer.len()).min(bytes.len());
+            self.buffer.extend(&bytes[..head]);
+            bytes = &bytes[head..];
+            if self.buffer.len() < HEADER {
+                return Ok(());
+            }
+            let field = |at: usize| number(&self.buffer, at).unwrap_or_default();
+            let (device, kind, size) = (field(4), field(8), field(12) as usize);
+            if !self.buffer.starts_with(MAGIC) || size > LONGEST_MESSAGE {
+                return Err(UNREADABLE);
+            }
+            let wanted = match kind {
+                COUNT => self.counting,
+                DESCRIBE => self.asked.contains_key(&device),
+                VERSION => true,
+                _ => false,
+            };
+            if !wanted {
+                if kind == LIST_CHANGED {
+                    self.forget();
+                }
+                self.buffer.clear();
+                self.skip = size;
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                continue;
+            }
+            // It grows with what is really there, not with the size it says.
+            let more = (HEADER + size - self.buffer.len()).min(bytes.len());
+            self.buffer.extend(&bytes[..more]);
+            bytes = &bytes[more..];
+            if self.buffer.len() < HEADER + size {
+                return Ok(());
+            }
+            let whole = std::mem::take(&mut self.buffer);
+            self.heard(kind, device, &whole[HEADER..]);
+        }
+    }
+
+    fn heard(&mut self, kind: u32, device: u32, data: &[u8]) {
+        let alone = number(data, 0).filter(|_| data.len() == 4);
+        match kind {
+            VERSION => self.speaks = alone.unwrap_or(0),
+            COUNT => self.count = alone,
+            _ => {
+                let version = self.asked.get(&device).copied().unwrap_or(0).min(self.speaks);
+                // One that can't be read counts as not there.
+                match shape(data, version) {
+                    Some(shape) => drop(self.devices.insert(device, shape)),
+                    None => drop(self.devices.remove(&device)),
+                }
+            }
+        }
+    }
+
+    /// Its numbers may mean other devices now. An answer to an older question no longer counts.
+    fn forget(&mut self) {
+        self.counting = false;
+        self.count = None;
+        self.asked.clear();
+        self.devices.clear();
+    }
+}
+
+/// How many lights a message with colours is for. It says its own length, then `before` other bytes, then the count,
+/// and four bytes for each light.
+fn says(data: &[u8], before: usize) -> Result<u32, &'static str> {
+    let count = data.get(4 + before..).and_then(|rest| rest.first_chunk()).map(|count| u16::from_le_bytes(*count));
+    let count = usize::from(count.ok_or(NOT_LISTED)?);
+    let fits = number(data, 0) == u32::try_from(data.len()).ok() && data.len() == 6 + before + 4 * count;
+    if fits && count <= MOST_LIGHTS { Ok(count as u32) } else { Err(NOT_LISTED) }
+}
+
+/// Takes values off the front of a description, and never reads past its end.
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn skip(&mut self, count: usize) -> Option<()> {
+        self.0 = self.0.get(count..)?;
+        Some(())
+    }
+    fn u16(&mut self) -> Option<u16> {
+        let (value, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(u16::from_le_bytes(*value))
+    }
+    fn u32(&mut self) -> Option<u32> {
+        let value = number(self.0, 0)?;
+        self.skip(4)?;
+        Some(value)
+    }
+    /// A text, or anything else that says its length first.
+    fn text(&mut self) -> Option<()> {
+        let length = self.u16()?;
+        self.skip(length.into())
+    }
+    fn colors(&mut self) -> Option<u16> {
+        let count = self.u16()?;
+        self.skip(4 * usize::from(count))?;
+        Some(count)
+    }
+}
+
+/// The zones and lights in OpenRGB's description of a device. The rest is only stepped over.
+fn shape(data: &[u8], version: u32) -> Option<Shape> {
+    let mut b = Bytes(data);
+    if usize::try_from(b.u32()?) != Ok(data.len()) || version > NEWEST {
+        return None;
+    }
+    b.skip(4)?; // what kind of device
+    // Name, maker, description, firmware, serial number, place. The oldest doesn't name a maker.
+    let texts = if version >= 1 { 6 } else { 5 };
+    for _ in 0..texts {
+        b.text()?;
+    }
+    let modes = b.u16()?;
+    b.skip(4)?; // the one that is on
+    for _ in 0..modes {
+        b.text()?;
+        // Twelve numbers, three of them about brightness, which came with version 3.
+        b.skip(if version >= 3 { 48 } else { 36 })?;
+        b.colors()?;
+    }
+    // None of these counts makes room before the bytes are read.
+    let zones = (0..b.u16()?)
+        .map(|_| {
+            b.text()?;
+            b.skip(12)?; // kind, fewest, most
+            let lights = b.u32()?;
+            b.text()?; // the grid
+            Some(lights)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    for _ in 0..b.u16()? {
+        b.text()?;
+        b.skip(4)?;
+    }
+    let lights = b.colors()?.into();
+    b.0.is_empty().then_some(Shape { zones, lights })
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    fn packet(device: u32, kind: u32, data: &[u8]) -> Vec<u8> {
+        let fields = [device, kind, data.len() as u32].map(u32::to_le_bytes).concat();
+        [MAGIC, &fields, data].concat()
+    }
+
+    fn message(kind: u32, size: usize) -> Vec<u8> {
+        packet(0, kind, &vec![0; size])
+    }
+
+    /// A made-up device as version `version` describes it, with one mode and these zones.
+    fn description(version: u32, zones: &[u32]) -> Vec<u8> {
+        let text = |text: &str| [&(text.len() as u16 + 1).to_le_bytes()[..], text.as_bytes(), &[0]].concat();
+        let mut b = 0u32.to_le_bytes().to_vec();
+        let texts = if version >= 1 { 6 } else { 5 };
+        for _ in 0..texts {
+            b.extend(text("Pretend"));
+        }
+        b.extend([1, 0, 0, 0, 0, 0]);
+        b.extend(text("Direct"));
+        b.extend(vec![0; if version >= 3 { 48 } else { 36 }]);
+        b.extend([1, 0, 9, 9, 9, 0]);
+        b.extend((zones.len() as u16).to_le_bytes());
+        for lights in zones {
+            b.extend(text("Connector"));
+            b.extend([1, 0, *lights, *lights].map(u32::to_le_bytes).concat());
+            b.extend([0, 0]);
+        }
+        let lights = zones.iter().sum::<u32>() as u16;
+        b.extend(lights.to_le_bytes());
+        for _ in 0..lights {
+            b.extend(text("LED"));
+            b.extend(0u32.to_le_bytes());
+        }
+        b.extend(lights.to_le_bytes());
+        b.extend(vec![0; 4 * usize::from(lights)]);
+        [&(b.len() as u32 + 4).to_le_bytes()[..], &b].concat()
+    }
+
+    /// `says` lights, with room for `real` ones. `zone` for one zone only.
+    fn colours(device: u32, zone: Option<u32>, says: u16, real: usize) -> Vec<u8> {
+        let mut data = zone.map(|zone| zone.to_le_bytes().to_vec()).unwrap_or_default();
+        data.extend(says.to_le_bytes());
+        data.extend(vec![0; 4 * real]);
+        let data = [&(data.len() as u32 + 4).to_le_bytes()[..], &data].concat();
+        packet(device, if zone.is_some() { ZONE_COLORS } else { COLORS }, &data)
+    }
+
+    fn for_zone(device: u32, zone: u32, lights: u16) -> Vec<u8> {
+        colours(device, Some(zone), lights, lights.into())
+    }
+
+    fn for_device(device: u32, lights: u16) -> Vec<u8> {
+        colours(device, None, lights, lights.into())
+    }
+
+    /// A guard that asked for and got these devices, each with its zones, in this version.
+    fn knows(version: u32, devices: &[&[u32]]) -> OpenRgb {
+        let mut guard = OpenRgb::default();
+        guard.outgoing(&[packet(0, VERSION, &version.to_le_bytes()), packet(0, COUNT, &[])].concat(), false).unwrap();
+        guard.incoming(&packet(0, VERSION, &6u32.to_le_bytes())).unwrap();
+        guard.incoming(&packet(0, COUNT, &(devices.len() as u32).to_le_bytes())).unwrap();
+        for (device, zones) in (0..).zip(devices) {
+            guard.outgoing(&packet(device, DESCRIBE, &version.to_le_bytes()), false).unwrap();
+            guard.incoming(&packet(device, DESCRIBE, &description(version, zones))).unwrap();
+        }
+        guard
+    }
+
+    #[test]
+    fn only_listed_messages_pass() {
+        // By number, everything that OpenRGB 1.1 knows and some it doesn't.
+        let passes = |colours| -> Vec<u32> {
+            let shapes = |kind| {
+                let mut both = [for_device(0, 3), for_zone(0, 0, 3)];
+                both.iter_mut().for_each(|m| m[8..12].copy_from_slice(&u32::to_le_bytes(kind)));
+                let [device, zone] = both;
+                [message(kind, 0), message(kind, 4), device, zone]
+            };
+            let passes = |m: Vec<u8>| knows(3, &[&[3]]).outgoing(&m, colours).is_ok();
+            (0..2000).filter(|kind| shapes(*kind).into_iter().any(passes)).collect()
+        };
+        assert_eq!(passes(false), [0, 1, 40, 50]);
+        assert_eq!(passes(true), [0, 1, 40, 50, 1050, 1051, 1100]);
+        let mut guard = OpenRgb::default();
+        assert_eq!(guard.outgoing(&[message(40, 4), message(50, 14), message(0, 0)].concat(), false), Ok(()));
+        assert_eq!(guard.outgoing(&[], false), Ok(()));
+        assert!(guard.outgoing(&packet(0, VERSION, &4u32.to_le_bytes()), false).is_err(), "can't read that");
+        assert!(guard.outgoing(&packet(0, DESCRIBE, &4u32.to_le_bytes()), false).is_err());
+    }
+
+    #[test]
+    fn colours_wait_for_the_answers() {
+        let all = [for_device(0, 3), for_zone(0, 0, 3), message(DIRECT_MODE, 0)];
+        let refused = |guard: &mut OpenRgb| all.iter().all(|m| guard.outgoing(m, true).is_err());
+        let mut guard = OpenRgb::default();
+        assert!(refused(&mut guard));
+        // An answer nobody asked for teaches nothing.
+        guard.incoming(&packet(0, DESCRIBE, &description(0, &[3]))).unwrap();
+        assert!(refused(&mut guard));
+        guard.outgoing(&packet(0, DESCRIBE, &[]), false).unwrap();
+        assert!(refused(&mut guard), "asked, but not answered");
+        guard.incoming(&packet(0, DESCRIBE, &description(0, &[3]))).unwrap();
+        assert!(all.iter().all(|m| guard.outgoing(m, true).is_ok()), "the oldest OpenRGB, which names no version");
+        // A description that is cut off, and then nothing is known about that device.
+        let mut cut = description(0, &[3]);
+        cut.pop();
+        guard.incoming(&packet(0, DESCRIBE, &cut)).unwrap();
+        assert!(refused(&mut guard));
+    }
+
+    #[test]
+    fn a_message_has_to_fit_the_device() {
+        for version in 0..=NEWEST {
+            let mut guard = knows(version, &[&[2, 48, 0], &[5]]);
+            for fine in [for_device(0, 50), for_zone(0, 1, 48), for_zone(0, 2, 0), for_device(1, 5), for_zone(1, 0, 5)] {
+                assert_eq!(guard.outgoing(&fine, true), Ok(()), "version {version}");
+            }
+            for wrong in [for_device(0, 49), for_device(0, 51), for_zone(0, 1, 47), for_zone(1, 0, 6), for_device(1, 50)] {
+                assert_eq!(guard.outgoing(&wrong, true), Err(WRONG_LIGHTS), "version {version}");
+            }
+            let described = packet(2, DESCRIBE, &version.to_le_bytes());
+            for missing in [for_device(2, 5), for_zone(0, 3, 0), for_zone(1, 1, 5), packet(2, DIRECT_MODE, &[]), described] {
+                assert_eq!(guard.outgoing(&missing, true), Err(NOT_THERE), "version {version}");
+            }
+        }
+    }
+
+    #[test]
+    fn colours_have_the_size_they_say() {
+        let mut guard = knows(3, &[&[3], &[1024]]);
+        assert_eq!(guard.outgoing(&for_device(1, 1024), true), Ok(()));
+        let mut wrong_length = for_device(0, 3);
+        wrong_length[16] += 1;
+        let short_zone = packet(0, ZONE_COLORS, &[6, 0, 0, 0, 0, 0]);
+        for bad in [
+            colours(0, None, 4, 3),
+            colours(0, None, 2, 3),
+            colours(0, None, 1025, 1025),
+            wrong_length,
+            message(COLORS, 0),
+            message(ZONE_COLORS, 6),
+            short_zone,
+            message(DIRECT_MODE, 1),
+        ] {
+            assert!(guard.outgoing(&bad, true).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_hides_behind_a_good_message() {
+        let good = message(0, 0);
+        for bad in [message(1000, 8), message(0, 4), message(50, 65), good[..15].to_vec(), b"GET / HTTP/1.1\r\n".to_vec()] {
+            assert!(knows(3, &[&[3]]).outgoing(&[good.clone(), bad].concat(), true).is_err());
+        }
+        let mut short = message(1, 4);
+        short.pop();
+        assert!(OpenRgb::default().outgoing(&short, true).is_err(), "the rest of it could be anything");
+        // A batch that is refused asks nothing, so its answer teaches nothing.
+        let mut guard = OpenRgb::default();
+        assert!(guard.outgoing(&[packet(0, DESCRIBE, &[]), message(1000, 0)].concat(), true).is_err());
+        guard.incoming(&packet(0, DESCRIBE, &description(0, &[3]))).unwrap();
+        assert!(guard.outgoing(&for_device(0, 3), true).is_err());
+    }
+
+    #[test]
+    fn a_changed_list_forgets_everything() {
+        let changed = packet(0, LIST_CHANGED, &[]);
+        let mut guard = knows(3, &[&[3]]);
+        guard.incoming(&changed).unwrap();
+        assert_eq!(guard.outgoing(&for_device(0, 3), true), Err(NOT_THERE));
+        // The answer to a question from before the change comes late.
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[3]))).unwrap();
+        assert_eq!(guard.outgoing(&for_device(0, 3), true), Err(NOT_THERE));
+        guard.outgoing(&packet(0, DESCRIBE, &3u32.to_le_bytes()), false).unwrap();
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[4]))).unwrap();
+        assert_eq!(guard.outgoing(&for_device(0, 4), true), Ok(()));
+    }
+
+    #[test]
+    fn answers_may_come_in_pieces() {
+        let questions = [packet(0, VERSION, &3u32.to_le_bytes()), packet(0, DESCRIBE, &3u32.to_le_bytes())].concat();
+        let answers = [
+            packet(0, VERSION, &6u32.to_le_bytes()),
+            // Something newer, which isn't for us.
+            packet(0, 150, &[7; 40]),
+            packet(0, DESCRIBE, &description(3, &[2, 48])),
+        ]
+        .concat();
+        for size in [1, 3, 16, 17, answers.len()] {
+            let mut guard = OpenRgb::default();
+            guard.outgoing(&questions, false).unwrap();
+            answers.chunks(size).for_each(|piece| guard.incoming(piece).unwrap());
+            assert_eq!(guard.outgoing(&for_zone(0, 1, 48), true), Ok(()), "pieces of {size}");
+        }
+    }
+
+    #[test]
+    fn a_size_alone_makes_no_room() {
+        let mut huge = packet(0, VERSION, &[]);
+        huge[12..].copy_from_slice(&(LONGEST_MESSAGE as u32).to_le_bytes());
+        let mut guard = OpenRgb::default();
+        guard.incoming(&huge).unwrap();
+        assert!(guard.buffer.capacity() < 1024);
+        huge[12..].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(OpenRgb::default().incoming(&huge), Err(UNREADABLE));
+        assert_eq!(OpenRgb::default().incoming(b"HTTP/1.1 200 OK\r\n"), Err(UNREADABLE));
+    }
+
+    proptest! {
+        /// A description that is damaged anywhere is read or refused, and nothing worse.
+        #[test]
+        fn damaged_descriptions_do_no_harm(version in 0..4u32, at in any::<prop::sample::Index>(), with in any::<u8>(), cut in any::<prop::sample::Index>()) {
+            let mut data = description(version, &[2, 48]);
+            let at = at.index(data.len());
+            data[at] = with;
+            let _ = shape(&data, version);
+            data.truncate(cut.index(data.len()));
+            prop_assert_eq!(shape(&data, version), None);
+        }
+
+        /// Whatever comes back, in whatever pieces.
+        #[test]
+        fn any_answer_does_no_harm(pieces in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..64), 0..16), kind in 0..200u32) {
+            let mut guard = knows(3, &[&[3]]);
+            let _ = guard.incoming(&packet(0, kind, &[])[..12]);
+            for piece in pieces {
+                if guard.incoming(&piece).is_err() {
+                    break;
+                }
+            }
+        }
+    }
 
     fn long(start: &[u8]) -> Vec<u8> {
         let mut report = vec![LONG_REPORT];
