@@ -92,6 +92,8 @@ We ship OpenRGB 1.1 today (`build/dependencies.json`), and our client speaks up 
 
 Decision for stage 4: use the background service that [OpenRGB 1.0 and later](https://codeberg.org/OpenRGB/OpenRGB/releases) can install itself. Its notes say it listens on localhost only since 1.0rc3 hotfix 1. Not tested by us (spike C4). If C4 fails, setup adds a scheduled task that starts the bundled copy as SYSTEM. The guardian never starts it. It is optional: it comes and goes with the OpenRGB plugin, which is the only thing that talks to it ([lighting.md](lighting.md#4-the-openrgb-plugin)). Until stage 4, the C# service starts OpenRGB as today.
 
+**The core's last words.** The core notes in `last-words.txt`, in its data folder, which program listens on OpenRGB's port (proven, hidden, or why not), when the OpenRGB plugin started, how many devices that told of, and each refusal. No names of devices, no addresses, no keys, and a user's name in a path is left out. It stays under 1 MB and never leaves the PC by itself. The light test copies it into its report.
+
 ### What lives in the app
 
 Screen and sound capture, notifications and the tray need the user's desktop, so they live in the app and never in a service. The app sends colours and sound levels to core, never pixels or audio. That stream has its own limit of 30 messages a second, outside the command limit. Music and Screen effects stop when the app isn't running. Capture moves in stage 4, together with lighting.

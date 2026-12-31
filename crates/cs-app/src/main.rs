@@ -1444,6 +1444,7 @@ fn put_health(window: &MainWindow, state: &State) {
         details: card.details.into(),
         more: card.more.into(),
         start: card.start,
+        lights: card.lights,
     });
     window.set_card(card.unwrap_or_default());
     let empty = health::empty(state, page, window.get_desk()).map(|empty| EmptyRow {
