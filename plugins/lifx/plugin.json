@@ -8,7 +8,7 @@
   "provides": { "capabilities": ["light@1"] },
   "permissions": { "network.lan": true },
   "setup": [
-    { "name": "colour", "label": "Lights with colour", "hint": "Their names as shown here, with commas between. Only these get colour and white tone, the others on, off and brightness", "kind": "text", "optional": true }
+    { "name": "bulbs", "label": "Plain bulbs that may be changed", "hint": "Their names as shown here, with commas between: never a strip, tile or candle. All other lights are only read", "kind": "text", "optional": true }
   ],
   "backend": { "run": "lifx.exe" }
 }

@@ -9,12 +9,23 @@ Only the plugin (`src/plugin.rs`) opens the network. The rest builds the message
 ## What it can do
 
 - **Find** lights on the home network, 64 at most.
-- **Read:** label, model (product number), on or off, brightness, and for lights with colour also colour or white temperature.
-- **Change:** on or off and brightness. Colour and white for the lights you name (see below). Changes happen at once, without fading.
+- **Read:** label, model (product number), on or off, brightness, and for the bulbs you name also colour or white temperature.
+- **Change:** on or off, brightness, colour and white, **only for the plain bulbs you name** (see below). Changes happen at once, without fading.
 
 ## What it never does
 
-There is no message here for firmware, Wi-Fi, reset, restart, the label, the group or the location. Effects and single zones of strips and tiles are not here either. Other code can't add a message, because nothing takes a message type or raw bytes. The compiler refuses that, and the tests check it.
+There is no message here for firmware, Wi-Fi, reset, restart, the label, the group or the location. Effects and changes to single zones of strips and tiles are not here either. Other code can't add a message, because nothing takes a message type or raw bytes. The compiler refuses that, and the tests check it.
+
+## Read only until you say otherwise
+
+A change here sends one colour to a whole light, so on a strip or tile it would paint **all zones in one colour**, also a change of brightness alone. Nobody has tried that on a real one, so strips, tiles and candles are never changed. The plugin can't tell them from bulbs by itself, because it has no table of models. So:
+
+- **Every light starts read only.** The app says why.
+- In the plugin's form, **Plain bulbs that may be changed**, you type the names of those bulbs, with commas between. Never a strip, tile or candle. Capital letters don't matter. A light without a name is called "LIFX light" and the end of its serial number. A name with a comma in it can't be typed there, and two lights with one name count as one.
+- Before a named light can be changed, the plugin asks it for its zones (`GetColorZones`, 502) and its chain of tiles (`GetDeviceChain`, 701), each twice. **An answer (503, 506 or 702) makes it read only for as long as the plugin runs**, named or not.
+- Silence to both, followed by an answer to the usual question, lets the light be changed. That takes about two seconds, once. It is asked again after it was gone, which includes getting another address.
+
+Silence is **no proof** of a plain bulb: LIFX's documentation says only its Switch answers "I don't know that message". The questions are a second safety net under your list, not a replacement for it.
 
 ## Colour and white
 
@@ -22,8 +33,7 @@ There is **no table of models** here, so every model is unknown.
 
 LIFX publishes which product number has colour, and which white range, in [LIFX/products](https://github.com/LIFX/products) (`products.json`). That repository has no licence file. Its README says "All rights reserved" and that use is bound by the [LIFX Developer Terms](http://www.lifx.com/pages/developer-terms-of-use). We found nothing that allows copying from it, and the terms themselves could not be opened, so nothing from the list is in this code.
 
-- By default (`Ability::Unknown`) you can change on, off and brightness. White and colour are left out.
-- In the plugin's form, **Lights with colour**, you type the names of the lights that show colours, with commas between. Capital letters don't matter. Those lights get colour and white (`Ability::Colour`). A light without a name is called "LIFX light" and the end of its serial number. A name with a comma in it can't be typed there, and two lights with one name count as one.
+- Every bulb you name gets colour and white (`Ability::Colour`), also one that has white only. What such a bulb does with a colour is not known.
 - There is no way yet to say that a light has white tones only (`Ability::White`).
 - White is limited to 2700 to 6500 kelvin for every light. **This range is our own choice.**
 - A change of brightness alone sends the light's own colour and kelvin back, as it reported them.
@@ -32,7 +42,7 @@ LIFX publishes which product number has colour, and which white range, in [LIFX/
 
 Anything on the network can send a packet, so none is trusted:
 
-- The length must be the one the packet states, and the one its type has.
+- The length must be the one the packet states, and the one its type has. The answers about zones (503, 506, 702) may have any length: an odd one must not pass for silence.
 - Protocol, source, sequence and, after a question to one light, the light's serial number must match.
 - Labels are cleaned. A power level other than "off" or "full" is unknown (`None`).
 
@@ -44,7 +54,7 @@ The source and sequence numbers are not secrets. Someone on the same network can
 
 1. It picks a `Source` once (a number above 1) and counts a `sequence` up for every question and change.
 2. It broadcasts `find_lights(..).bytes()` to UDP port 56700, three times a second apart, and reads answers until a second after the last. It keeps each light's serial, the sender's address and the port.
-3. For each light it sends `read_model` once, then `read_light` every 5 seconds. A device that says it can't answer `read_light`, such as a switch, is left alone.
+3. For each light it sends `read_model` once, then `read_light` every 5 seconds. A device that says it can't answer `read_light`, such as a switch, is left alone. A named light also gets `read_zones` and `read_chain` (see above).
 4. To change power it sends `set_power`. To change brightness, colour or white it calls `set` on the `LightState` that was read.
 5. **A change is sent once.** The acknowledgement isn't waited for.
 6. Then it reads the light again to see what it really shows.
@@ -62,7 +72,7 @@ For the first live test:
 1. **Do real answers pass the header checks?** The documentation describes what a client sends and doesn't say what an answer holds in the fields we skip. That is our reading, not a documented promise. Record a few real answers and compare them with `src/message.rs`.
 2. Are the two bytes after the serial number zero in real answers? We require it, as part of the target.
 3. Does a colour or brightness change turn on a light that is off?
-4. On strips, tiles and other lights with several zones, a change here paints **all zones in one colour**, also a change of brightness alone. What does the light report as its colour before that?
+4. Do real strips answer 502, and real tiles and candles 701, and do plain bulbs stay silent on both? A strip or tile that stays silent and was named would be painted in one colour.
 5. What does a white-only light do with a hue it can't show?
 6. What does a light do with a kelvin outside its own range?
 7. Which power level does a light report while it fades?

@@ -4,8 +4,9 @@ use std::fmt;
 
 /// The UDP port of the lights.
 pub const PORT: u16 = 56700;
-/// The longest answer read here. Receive into a bigger buffer, so that a longer packet shows as one.
-pub const MAX_ANSWER: usize = HEADER + 52;
+/// The longest answer expected here, a chain of tiles: 16 places of 55 bytes and two more. Receive into a bigger
+/// buffer: Windows drops a packet that doesn't fit, and a tile's answer must not get lost that way.
+pub const MAX_ANSWER: usize = HEADER + 882;
 
 pub(crate) const HEADER: usize = 36;
 const PROTOCOL: u16 = 1024;

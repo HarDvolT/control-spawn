@@ -34,6 +34,10 @@ const SET_COLOR: u16 = 102;
 const LIGHT_STATE: u16 = 107;
 const SET_LIGHT_POWER: u16 = 117;
 const STATE_UNHANDLED: u16 = 223;
+const GET_COLOR_ZONES: u16 = 502;
+const STATE_MULTI_ZONE: u16 = 506;
+const GET_DEVICE_CHAIN: u16 = 701;
+const STATE_DEVICE_CHAIN: u16 = 702;
 
 fn manifest() -> Manifest {
     let sdk = semver::Version::new(0, 1, 0);
@@ -84,6 +88,9 @@ enum Odd {
     No,
     /// A relay: it has a model and no light.
     Switch,
+    /// They answer the question about their zones. A plain bulb says nothing.
+    Strip,
+    Tile,
     /// Answers about itself with another source, sequence or serial number than asked.
     WrongSource,
     WrongSequence,
@@ -152,6 +159,10 @@ impl PretendLight {
                 told.power = u16::from_le_bytes([payload[0], payload[1]]);
                 (ACKNOWLEDGEMENT, Vec::new())
             }
+            GET_COLOR_ZONES if told.odd == Odd::Strip => (STATE_MULTI_ZONE, vec![0; 66]),
+            // As long as a real one, to see that it fits.
+            GET_DEVICE_CHAIN if told.odd == Odd::Tile => (STATE_DEVICE_CHAIN, vec![0; 882]),
+            GET_COLOR_ZONES | GET_DEVICE_CHAIN => return None,
             other => panic!("a message of type {other}"),
         };
         let mut question = packet.to_vec();
@@ -159,7 +170,7 @@ impl PretendLight {
             Odd::WrongSource => question[4] ^= 1,
             Odd::WrongSequence => question[23] = question[23].wrapping_add(1),
             Odd::WrongSerial => serial[5] ^= 0x80,
-            Odd::No | Odd::Switch => {}
+            Odd::No | Odd::Switch | Odd::Strip | Odd::Tile => {}
         }
         Some(reply(&question, serial, kind, &payload))
     }
@@ -227,8 +238,8 @@ impl Launcher for InMemory {
     }
 }
 
-fn settings(colour: &str) -> Map<String, Value> {
-    Map::from_iter([("colour".to_owned(), json!(colour))])
+fn settings(bulbs: &str) -> Map<String, Value> {
+    Map::from_iter([("bulbs".to_owned(), json!(bulbs))])
 }
 
 struct Core {
@@ -237,17 +248,17 @@ struct Core {
 }
 
 impl Core {
-    async fn start(net: u8, lights: Vec<PretendLight>, colour: &str) -> Self {
+    async fn start(net: u8, lights: Vec<PretendLight>, bulbs: &str) -> Self {
         let search = network(net, lights).await;
-        Self::with(InMemory { search, net, tick: TICK }, colour)
+        Self::with(InMemory { search, net, tick: TICK }, bulbs)
     }
 
-    fn with(launcher: InMemory, colour: &str) -> Self {
+    fn with(launcher: InMemory, bulbs: &str) -> Self {
         let (orders, for_runner) = mpsc::channel(8);
         let (from_runner, reports) = mpsc::channel(64);
         let allowed = Allowed::from(&manifest());
         let data = std::env::temp_dir().display().to_string();
-        let runner = Runner::new(launcher, allowed, data, settings(colour), for_runner, from_runner);
+        let runner = Runner::new(launcher, allowed, data, settings(bulbs), for_runner, from_runner);
         tokio::spawn(runner.run());
         Self { orders, reports }
     }
@@ -313,24 +324,99 @@ fn colour(state: &LightState) -> Option<String> {
 }
 
 #[tokio::test]
-async fn finds_a_light_and_changes_it_once_without_colour() {
+async fn an_unnamed_light_is_only_read_until_the_user_names_it() {
     let light = PretendLight::start("127.0.1.2", 1, "Desk").await;
     light.told.lock().unwrap().power = 0;
     let mut core = Core::start(1, vec![light.clone()], "").await;
-    core.health(1, HealthState::Online).await;
+    let why = core.health(1, HealthState::Unsupported).await;
+    assert!(why.contains("type its name"), "{why}");
     core.shows("how it was", |s| s.on == Some(false) && brightness(s) == Some(50) && s.color.is_none() && s.kelvin.is_none())
         .await;
 
-    // Colour is not known to work, so it is left out and the rest goes.
-    let refused = core.light(1, json!({ "color": "#0000FF" })).await.unwrap_err();
-    assert_eq!(refused, "This device can't do that.");
-    core.light(1, json!({ "on": true, "brightness": 30, "color": "#0000FF" })).await.unwrap();
-    core.shows("the change", |s| s.on == Some(true) && brightness(s) == Some(30) && s.color.is_none()).await;
+    for set in [json!({ "on": true, "brightness": 30 }), json!({ "on": false }), json!({ "color": "#0000FF" })] {
+        assert_eq!(core.light(1, set).await.unwrap_err(), "This device can't do that.");
+    }
+    sleep(TICK * 8).await;
+    assert!(light.changes().is_empty());
+    assert!(light.heard(GET_COLOR_ZONES).is_empty() && light.heard(GET_DEVICE_CHAIN).is_empty());
+
+    core.orders.send(Order::Settings(settings("Desk"))).await.unwrap();
+    core.health(1, HealthState::Online).await;
+    // Each question went out twice before that, more on a PC so slow that an answer was late.
+    let asked = (light.heard(GET_COLOR_ZONES).len(), light.heard(GET_DEVICE_CHAIN).len());
+    assert!(asked.0 >= 2 && asked.1 >= 2, "{asked:?}");
+    core.light(1, json!({ "on": true, "brightness": 30 })).await.unwrap();
+    core.shows("the change", |s| s.on == Some(true) && brightness(s) == Some(30)).await;
     // Nothing is sent a second time.
     sleep(TICK * 8).await;
     assert_eq!(light.changes(), [SET_LIGHT_POWER, SET_COLOR]);
     // Hue, saturation and kelvin are the light's own.
     assert_eq!(light.told.lock().unwrap().hsbk, [0, 0, 19661, 4000]);
+    // Silent on both, and the changes brought no new questions.
+    assert_eq!((light.heard(GET_COLOR_ZONES).len(), light.heard(GET_DEVICE_CHAIN).len()), asked);
+}
+
+#[tokio::test]
+async fn a_named_strip_and_tile_are_never_changed() {
+    let strip = PretendLight::start("127.0.8.2", 1, "Strip").await;
+    strip.told.lock().unwrap().odd = Odd::Strip;
+    let tile = PretendLight::start("127.0.8.3", 2, "Tile").await;
+    tile.told.lock().unwrap().odd = Odd::Tile;
+    let mut core = Core::start(8, vec![strip.clone(), tile.clone()], "Strip, Tile").await;
+    // Either may come first, and each says it once.
+    let mut found = 0;
+    core.until("both found to have zones", |event| {
+        if let Event::Health { state: HealthState::Unsupported, reason: Some(why), .. } = event
+            && why.contains("answers like")
+        {
+            found += 1;
+        }
+        (found == 2).then_some(())
+    })
+    .await;
+
+    for number in [1, 2] {
+        for set in [json!({ "on": true, "brightness": 30 }), json!({ "on": false })] {
+            assert_eq!(core.light(number, set).await.unwrap_err(), "This device can't do that.");
+        }
+    }
+    sleep(TICK * 8).await;
+    assert!(strip.changes().is_empty() && tile.changes().is_empty());
+}
+
+#[tokio::test]
+async fn zones_are_asked_again_after_an_absence_and_an_answer_holds_for_good() {
+    let light = PretendLight::start("127.0.9.2", 1, "Desk").await;
+    let mut core = Core::start(9, vec![light.clone()], "Desk").await;
+    core.health(1, HealthState::Online).await;
+
+    // Gone, and back as something with zones.
+    light.told.lock().unwrap().silent = true;
+    core.health(1, HealthState::Offline).await;
+    {
+        let mut told = light.told.lock().unwrap();
+        (told.silent, told.odd) = (false, Odd::Strip);
+    }
+    core.discover().await;
+    let why = core.health(1, HealthState::Unsupported).await;
+    assert!(why.contains("answers like"), "{why}");
+    assert!(core.light(1, json!({ "on": false })).await.is_err());
+
+    // Silent about zones from now on. That changes nothing, and it isn't asked.
+    {
+        let mut told = light.told.lock().unwrap();
+        (told.silent, told.odd) = (true, Odd::No);
+    }
+    core.health(1, HealthState::Offline).await;
+    let asked = light.heard(GET_COLOR_ZONES).len();
+    light.told.lock().unwrap().silent = false;
+    core.discover().await;
+    let why = core.health(1, HealthState::Unsupported).await;
+    assert!(why.contains("answers like"), "{why}");
+    assert!(core.light(1, json!({ "on": false })).await.is_err());
+    sleep(TICK * 8).await;
+    assert_eq!(light.heard(GET_COLOR_ZONES).len(), asked);
+    assert!(light.changes().is_empty());
 }
 
 #[tokio::test]
@@ -349,6 +435,7 @@ async fn a_light_that_the_user_names_gets_colour_until_the_name_is_taken_out() {
     core.orders.send(Order::Settings(settings(""))).await.unwrap();
     let refused = core.light(1, json!({ "color": "#FF0000" })).await.unwrap_err();
     assert_eq!(refused, "This device can't do that.");
+    core.health(1, HealthState::Unsupported).await;
     assert_eq!(light.changes(), [SET_COLOR, SET_COLOR]);
 }
 
@@ -356,7 +443,8 @@ async fn a_light_that_the_user_names_gets_colour_until_the_name_is_taken_out() {
 async fn nothing_but_power_goes_to_a_light_that_is_off() {
     let light = PretendLight::start("127.0.3.2", 1, "Desk").await;
     light.told.lock().unwrap().power = 0;
-    let mut core = Core::start(3, vec![light.clone()], "").await;
+    let mut core = Core::start(3, vec![light.clone()], "Desk").await;
+    core.health(1, HealthState::Online).await;
     core.shows("off", |s| s.on == Some(false)).await;
 
     // It waits until the user turns the light on.
@@ -380,7 +468,7 @@ async fn nothing_but_power_goes_to_a_light_that_is_off() {
 #[tokio::test]
 async fn a_slider_asks_the_light_between_changes_and_ends_at_the_last_place() {
     let light = PretendLight::start("127.0.4.2", 1, "Desk").await;
-    let mut core = Core::start(4, vec![light.clone()], "").await;
+    let mut core = Core::start(4, vec![light.clone()], "Desk").await;
     core.health(1, HealthState::Online).await;
     for percent in 1..=40 {
         core.light(1, json!({ "brightness": percent })).await.unwrap();
@@ -405,7 +493,8 @@ async fn a_silent_light_is_offline_asked_rarely_and_found_at_its_new_address() {
         let mut told = new.told.lock().unwrap();
         (told.silent, told.power) = (true, 0);
     }
-    let mut core = Core::start(5, vec![old.clone(), new.clone()], "").await;
+    let mut core = Core::start(5, vec![old.clone(), new.clone()], "Desk").await;
+    core.health(1, HealthState::Online).await;
     core.shows("how it was", |s| s.on == Some(false)).await;
     // Waits for "on", and must not outlive the light's absence.
     core.light(1, json!({ "brightness": 20 })).await.unwrap();
@@ -428,6 +517,8 @@ async fn a_silent_light_is_offline_asked_rarely_and_found_at_its_new_address() {
     sleep(TICK * 8).await;
     assert_eq!(new.changes(), [SET_LIGHT_POWER], "nothing from before was kept for later");
     assert!(old.changes().is_empty());
+    // At its new address it was asked about zones anew.
+    assert!(!new.heard(GET_COLOR_ZONES).is_empty() && !new.heard(GET_DEVICE_CHAIN).is_empty());
 }
 
 #[tokio::test]
@@ -441,7 +532,7 @@ async fn a_switch_and_answers_that_do_not_fit_make_no_light() {
     let good = PretendLight::start("127.0.6.20", 1, "Desk").await;
     let mut all = odd.clone();
     all.push(good);
-    let mut core = Core::start(6, all, "").await;
+    let mut core = Core::start(6, all, "Desk, Odd").await;
     core.health(1, HealthState::Online).await;
 
     let asked = async {

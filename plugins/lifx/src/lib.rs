@@ -16,7 +16,7 @@
 //!
 //! # What can't be built
 //!
-//! Firmware, Wi-Fi, reset, label, group and location messages don't exist here. All fields are private and nothing
+//! Firmware, Wi-Fi, reset, label, group, location, effect and zone changing messages don't exist here. All fields are private and nothing
 //! takes a message type or raw bytes, so another crate can't make one either. These don't compile:
 //!
 //! ```compile_fail,E0616
@@ -57,4 +57,4 @@ mod text;
 pub use light::{Ability, Brightness, Change, ChangeError, Colour, Kelvin, LightState};
 pub use message::{MAX_ANSWER, PORT, ReplyError, Serial, Source};
 pub use plugin::Lifx;
-pub use request::{Done, Model, Request, Service, find_lights, read_light, read_model, set_power};
+pub use request::{Done, Model, Request, Service, Zoned, find_lights, read_chain, read_light, read_model, read_zones, set_power};
