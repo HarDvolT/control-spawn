@@ -90,13 +90,26 @@ pub fn home(state: &State) -> Home {
         radiator,
         case_fans,
         pump,
-        room: devices::in_the_room(state).into_iter().map(|d| d.row).take(MOST_ROWS).collect(),
+        room: room(state),
         scene: running.and_then(|name| shown.iter().position(|s| *s == name)),
         scenes: shown.into_iter().map(str::to_owned).collect(),
         fan_mode: state.fan_mode.clone().unwrap_or_else(|| NO_READING.into()),
         safety: safety(state),
         pretend: state.health.mock,
     }
+}
+
+/// The card is narrow: beside a name, "Last seen 22:14" would cut it, so here it goes under the name.
+fn room(state: &State) -> Vec<Row> {
+    let seen = health::last_seen(state);
+    let rows = devices::in_the_room(state).into_iter().take(MOST_ROWS).map(|device| {
+        let mut row = device.row;
+        if seen.as_ref() == Some(&row.value) {
+            row.note = std::mem::take(&mut row.value);
+        }
+        row
+    });
+    rows.collect()
 }
 
 /// A failed read can come as 0, and nothing in a running PC is that cold.
@@ -222,6 +235,13 @@ mod tests {
         let lost = home(&demo::in_state("sensor-lost", "Gaming").unwrap());
         assert_eq!((lost.cpu.as_str(), lost.cpu_words.as_str()), ("–", NO_READING));
         assert_eq!(degrees(Some(0.0)), "–", "a failed read is no reading");
+    }
+
+    #[test]
+    fn an_old_row_says_so_under_its_name() {
+        let room = home(&demo::in_state("old", "Gaming").unwrap()).room;
+        assert_eq!((room[0].value.as_str(), room[0].note.as_str()), ("", "Last seen 22:14"));
+        assert!(room.iter().all(|row| !row.value.starts_with("Last seen")));
     }
 
     #[test]

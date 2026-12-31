@@ -37,6 +37,7 @@ export component MainWindow inherits Window {
     in property <string> lights-locked;
     in property <bool> read-only;
     in property <string> plugins-intro;
+    in property <string> plugins-hint;
     in-out property <bool> slow; // loading has taken long enough to show shapes
     private property <bool> details;
     callback banner-act();
@@ -251,6 +252,7 @@ export component MainWindow inherits Window {
         top: root.top;
         locked: root.read-only;
         intro: root.plugins-intro;
+        hint: root.plugins-hint;
         core: root.core;
         plugins: root.plugins;
         turn(i, on) => { root.turn-plugin(i, on); }
@@ -372,7 +374,7 @@ export component MainWindow inherits Window {
                     opacity: row.dim ? 0.6 : 1;
                     spacing: 14px;
                     accessible-role: text;
-                    accessible-label: row.name + ", " + row.value + (row.note != "" ? ", " + row.note : "");
+                    accessible-label: row.name + (row.value != "" ? ", " + row.value : "") + (row.note != "" ? ", " + row.note : "");
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
@@ -576,7 +578,7 @@ export component MainWindow inherits Window {
     if root.page < 0 || (!root.known && root.link != Link.connecting): Glass {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        width: 480px;
+        width: 500px; // three buttons on one line
         height: words.preferred-height;
         words := VerticalLayout {
             padding: 32px;
@@ -602,14 +604,15 @@ export component MainWindow inherits Window {
                 alignment: start;
                 padding-top: 12px;
                 spacing: 10px;
-                if root.page == 0: Button { text: "Try again"; main: true; clicked => { root.look-again(); } }
-                if root.card.start: Button { text: "Start service"; clicked => { root.start-service(); } }
+                // What helps comes first and is the white one.
+                if root.card.start: Button { text: "Start service"; main: true; clicked => { root.start-service(); } }
+                if root.page == 0: Button { text: "Try again"; main: !root.card.start; clicked => { root.look-again(); } }
+                if root.page > 0: Button { text: "Back to Overview"; main: !root.card.start; clicked => { root.page = 0; } }
                 Button { text: root.details ? "Hide" : "Details"; clicked => { root.details = !root.details; } escaped => { root.details = false; } }
             }
-            if root.page != 0 || !root.pretending: HorizontalLayout {
+            if root.page == 0 && !root.pretending: HorizontalLayout {
                 alignment: start;
-                if root.page != 0: Button { text: "Back to Overview"; main: true; clicked => { root.page = 0; } }
-                if root.page == 0: Button { text: "Use pretend numbers"; clicked => { root.pretend(); } }
+                Button { text: "Use pretend numbers"; clicked => { root.pretend(); } }
             }
         }
     }

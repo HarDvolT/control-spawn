@@ -456,7 +456,8 @@ pub fn page(state: &State, wanted: Reading, range: Range) -> Page {
     // What was picked may have gone, such as a fan that was unplugged.
     let picked = all.iter().position(|(reading, ..)| *reading == wanted).unwrap_or(0);
     let seen = health::seen_at(state);
-    let chart = all.get(picked).map(|(reading, name, now)| chart(&state.history, *reading, name, *now, range, seen));
+    let old = seen.map(|at| (at, state.timestamp.as_str()));
+    let chart = all.get(picked).map(|(reading, name, now)| chart(&state.history, *reading, name, *now, range, old));
     let choices = all.into_iter().map(|(reading, name, value)| {
         let value = value.map_or(NO_READING.into(), |v| {
             let words = reading.unit().words(v);
@@ -467,9 +468,20 @@ pub fn page(state: &State, wanted: Reading, range: Range) -> Page {
     Page { choices: choices.collect(), picked, chart: chart.unwrap_or_default() }
 }
 
-/// `seen` is when the last reading came, if that was a while ago. The chart then ends there and not now.
-fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, range: Range, seen: Option<&str>) -> Chart {
+/// The time of day so long before the one in `timestamp`, as "21:57".
+fn clock_before(timestamp: &str, back: i64) -> Option<String> {
+    // Checked as a whole first, then read as the clock on the wall had it.
+    seconds(timestamp)?;
+    let part = |from: usize| timestamp.get(from..from + 2)?.parse::<i64>().ok();
+    let then = (part(11)? * HOUR + part(14)? * 60 + part(17)? - back).rem_euclid(DAY);
+    Some(format!("{:02}:{:02}", then / HOUR, then / 60 % 60))
+}
+
+/// `old` is when the last message came, as words and as the service wrote it, if that was a while ago. The chart then
+/// ends there and not now.
+fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, range: Range, old: Option<(&str, &str)>) -> Chart {
     let unit = reading.unit();
+    let seen = old.map(|(at, _)| at);
     let (from, middle) = match seen {
         None => range.marks(),
         Some(_) => range.marks_before(),
@@ -480,9 +492,15 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
         Some(at) if seconds < 60 => format!("at {at}"),
         Some(at) => format!("{} before {at}", duration(seconds)),
     };
+    let said = now.map_or(format!("{when}: no reading"), |v| format!("{when} {}", unit.words(v)));
+    // Old news has no room for the time on the line. It is under the chart's right end, and in the banner.
+    let shown = match old {
+        None => said.clone(),
+        Some(_) => now.map_or(NO_READING.into(), |v| unit.words(v)),
+    };
     let mut chart = Chart {
         name: name.into(),
-        now: now.map_or(format!("{when}: no reading"), |v| format!("{when} {}", unit.words(v))),
+        now: shown,
         from,
         middle,
         until: seen.map_or("Now".into(), str::to_owned),
@@ -494,7 +512,7 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
     // Of equal values the latest one, which is the one somebody remembers.
     let high = every.clone().max_by(|a, b| a.1.total_cmp(&b.1));
     let low = every.rev().min_by(|a, b| a.1.total_cmp(&b.1));
-    let title = format!("{name}, last {}. {}.", range.name(), chart.now);
+    let title = format!("{name}, last {}. {said}.", range.name());
     // An hour drawn on a week's width would be a dot at the edge, so a range that can't be answered has no line.
     let (Some((high_time, high)), Some((low_time, low)), true) = (high, low, length <= history.keeps) else {
         chart.empty = nothing(history, reading, range);
@@ -528,11 +546,24 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
     if low_mark != chart.high_mark {
         chart.low_mark = low_mark.clone();
     }
-    chart.highest = format!("Highest {}, {}", chart.high_mark, since(history.now - high_time));
-    chart.lowest = format!("Lowest {low_mark}, {}", since(history.now - low_time));
+    let (high_back, low_back) = (history.now - high_time, history.now - low_time);
+    let highest = format!("Highest {}, {}", chart.high_mark, since(high_back));
+    let lowest = format!("Lowest {low_mark}, {}", since(low_back));
+    // On the screen an old chart gives the time of day, which is shorter. A week needs the day, so it counts days.
+    let short = |what: &str, value: &str, back: i64, long: &str| match old {
+        None => long.to_owned(),
+        Some((_, timestamp)) if range != Range::Week => match clock_before(timestamp, back) {
+            Some(clock) => format!("{what} {value} at {clock}"),
+            None => format!("{what} {value}"),
+        },
+        Some((at, _)) if back < 60 => format!("{what} {value} at {at}"),
+        Some(_) => format!("{what} {value}, {}", ago(back)),
+    };
+    chart.highest = short("Highest", &chart.high_mark, high_back, &highest);
+    chart.lowest = short("Lowest", &low_mark, low_back, &lowest);
 
     let missing = missing(history, &stretches, start);
-    let mut spoken = format!("{title} {}. {}.", chart.highest, chart.lowest);
+    let mut spoken = format!("{title} {highest}. {lowest}.");
     if missing > 0 || stretches.len() > 1 {
         chart.note = "Nothing was read where there is no line.";
         if missing >= 60 {
@@ -685,11 +716,41 @@ mod tests {
         let page = page(&state, Reading::CpuTemp, Range::HalfHour);
         assert_eq!(page.choices[0].value, "48 °C at 22:14");
         let chart = page.chart;
-        assert_eq!((chart.now.as_str(), chart.until.as_str()), ("At 22:14 48 °C", "22:14"));
+        assert_eq!((chart.now.as_str(), chart.until.as_str()), ("48 °C", "22:14"));
         assert_eq!(chart.from, "30 min earlier");
         for words in [&chart.highest, &chart.lowest, &chart.spoken] {
             assert!(!words.contains("ago") && !words.contains("just now"), "{words}");
         }
+    }
+
+    #[test]
+    fn an_old_chart_gives_short_lines_with_the_time_of_day() {
+        let read: Vec<_> = (0..=1800)
+            .map(|s| {
+                (
+                    s,
+                    Some(match s {
+                        180 => 46.0,
+                        780 => 54.0,
+                        _ => 48.0,
+                    }),
+                )
+            })
+            .collect();
+        let timestamp = "2026-12-30T22:14:00+01:00".into();
+        let system = System { cpu_temp: Some(48.0), ..System::default() };
+        let state = State { service: crate::health::Service::Old, timestamp, system, ..pc(WEEK, 1800, &read) };
+        for range in [Range::HalfHour, Range::Day] {
+            let chart = cpu(&state, range);
+            assert_eq!(
+                (chart.now.as_str(), chart.highest.as_str(), chart.lowest.as_str()),
+                ("48 °C", "Highest 54 °C at 21:57", "Lowest 46 °C at 21:47")
+            );
+            assert!(chart.spoken.contains("Highest 54 °C, 17 min before 22:14"), "{}", chart.spoken);
+        }
+        assert_eq!(cpu(&state, Range::Week).highest, "Highest 54 °C, 17 min ago");
+        assert_eq!(clock_before("2026-12-30T00:05:00+01:00", 600).as_deref(), Some("23:55"));
+        assert_eq!(clock_before("", 0), None);
     }
 
     #[test]

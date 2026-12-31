@@ -9,6 +9,7 @@ export component PluginsPage inherits Rectangle {
     in property <length> top;
     in property <bool> locked; // this window may only look
     in property <string> intro;
+    in property <string> hint; // under the list, or empty
     private property <length> start-at: max(root.top, root.low ? 84px : 144px);
     in property <bool> core; // the program that runs them answers
     in property <[PluginRow]> plugins;
@@ -94,8 +95,8 @@ export component PluginsPage inherits Rectangle {
                     }
                 }
                 if root.core && root.plugins.length == 0: Label { text: "No plugins are installed."; color: Look.muted; }
-                Label {
-                    text: "Lighting has a switch that lets this app set the colours of the PC's lights.";
+                if root.hint != "": Label {
+                    text: root.hint;
                     font-size: 14px;
                     color: Look.muted;
                     wrap: word-wrap;

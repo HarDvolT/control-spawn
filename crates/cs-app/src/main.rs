@@ -806,6 +806,7 @@ fn put_plugins(window: &MainWindow, state: &State) {
     });
     window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
     window.set_plugins_intro(plugins::intro(state).into());
+    window.set_plugins_hint(plugins::lighting_hint(state).into());
 }
 
 /// What is wrong, or what is missing, on the page that is open. A message that isn't there is left empty.

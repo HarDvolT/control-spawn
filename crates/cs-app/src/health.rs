@@ -280,8 +280,7 @@ pub fn empty(state: &State, page: i32, desk: bool) -> Option<Empty> {
         DEVICES if desk && devices::on_the_desk(state).is_empty() => match state.core_link {
             CoreLink::Fine => plugins(
                 "Nothing on your desk yet",
-                "A Logitech PRO X Superlight 2 shows up here by itself when you move it. Keyboards, headsets and other \
-                 mice come later.",
+                "A mouse that Control Spawn knows shows up here by itself when you move it. Keyboards, headsets and other mice come later.",
             ),
             _ => plugins("We can't look on your desk", "The part that runs plugins has to answer first."),
         },

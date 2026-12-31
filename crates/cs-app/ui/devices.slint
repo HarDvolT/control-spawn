@@ -16,11 +16,12 @@ export struct PanelRow {
 component Tag inherits Rectangle {
     in property <DeviceRow> device;
     in property <bool> on;
+    in property <length> floor; // the label stays under the banner
     callback chosen();
     x: Stage.x + root.device.x * Stage.scale * 1px;
-    y: Stage.y + root.device.y * Stage.scale * 1px - 86px;
+    y: max(root.floor, Stage.y + root.device.y * Stage.scale * 1px - 86px);
     width: root.device.width * Stage.scale * 1px;
-    height: root.device.height * Stage.scale * 1px + 86px;
+    height: Stage.y + (root.device.y + root.device.height) * Stage.scale * 1px - self.y;
     accessible-role: radio-button;
     accessible-label: root.device.name + ", " + root.device.value;
     accessible-checkable: true;
@@ -48,7 +49,8 @@ component Tag inherits Rectangle {
                 font-size: 14px;
                 horizontal-alignment: center;
                 color: root.on ? #4B5164 : root.device.trouble ? Look.bad : Look.muted;
-                opacity: root.device.dim ? 0.7 : 1;
+                // Not on the white label: faded there, it can't be read.
+                opacity: root.device.dim && !root.on ? 0.7 : 1;
             }
         }
         if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: #fff; }
@@ -91,6 +93,7 @@ export component DevicesPage inherits Rectangle {
         for device[i] in root.devices: Rectangle {
             if device.width > 0: Tag {
                 device: device;
+                floor: root.top;
                 on: root.picked == i;
                 chosen => { root.pick(i); }
             }
