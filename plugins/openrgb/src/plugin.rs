@@ -11,6 +11,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until};
 
+use crate::saving;
 use crate::{Client, Controller, Error, Event, Rgb};
 
 /// OpenRGB doesn't wait for us, so somebody has to look whether it said that its list changed.
@@ -354,6 +355,10 @@ impl Lights<'_> {
     fn step(&self, client: &mut Client, device: &str, told: Told) -> sdk::Result<Step> {
         let number = self.here.iter().position(|id| *id == device).ok_or(sdk::Error::Offline)?;
         let device = client.devices().get(number).ok_or(sdk::Error::Offline)?;
+        // Sending it would end the connection for all devices, because the app refuses it.
+        if keeps(device) {
+            return Err(sdk::Error::other(saving::KEEPS));
+        }
         let old = device.could_save() && self.looked.get(number).is_none_or(|at| at.elapsed() >= LOOKS_AGAIN_AFTER);
         if old {
             return Ok(Step::Look(client.check(number).map_err(refused)?, told));
@@ -463,7 +468,11 @@ impl Lights<'_> {
                 }
                 Some(zones) => {
                     self.host.zones(id, &zones).await;
-                    self.host.online(id).await;
+                    if keeps(device) {
+                        self.host.health(id, HealthState::Unsupported, Some(saving::KEEPS)).await;
+                    } else {
+                        self.host.online(id).await;
+                    }
                 }
                 None => {
                     let why = "This version can't show lights of this size.";
@@ -487,6 +496,13 @@ impl Lights<'_> {
             self.host.offline(device, why).await;
         }
     }
+}
+
+/// On the list of devices that may save without saying so.
+fn keeps(device: &Controller) -> bool {
+    // A kind that isn't a number OpenRGB knows is on no list by its kind.
+    let kind = u32::try_from(device.kind).unwrap_or(u32::MAX);
+    saving::keeps(kind, device.name.as_bytes(), device.vendor.as_bytes(), device.description.as_bytes())
 }
 
 fn refused(error: Error) -> sdk::Error {

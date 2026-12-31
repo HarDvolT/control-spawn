@@ -64,7 +64,7 @@ The way there uses nothing new in the plugin protocol. Core adds `resize` (`devi
 
 Message 1000 has to pass two checks in core:
 
-- **The guard**, as for colours: the program behind the port is proven, the device was described on this connection, it isn't the PC's memory, and no mode is on that saves. The zone has to be a connector, the number has to lie between its fewest and its most, and the device keeps to 1,024 lights. The message has to come alone.
+- **The guard**, as for colours: the program behind the port is proven, the device was described on this connection, it isn't the PC's memory or [on the list of devices that save](#devices-that-save-without-saying-so), and no mode is on that saves. The zone has to be a connector, the number has to lie between its fewest and its most, and the device keeps to 1,024 lights. The message has to come alone.
 - **The try.** Core names the zone, the number, and how the connector looked until then: its lights, its most and the lights of the rest of the device. One message that fits all of that uses the try up. Two devices that are the same in all of it can't be told apart here.
 
 After that the guard forgets the device, so no colour goes out before OpenRGB described it again. While OpenRGB is hidden, or somebody else has the lights, nothing is sent and the number waits, with the reason in the window.
@@ -132,7 +132,33 @@ Core reads OpenRGB's answers on each connection for how many devices there are, 
 
 What stays: we rely on OpenRGB's mark, and between somebody's click and our next look, up to 2 s of colours can be saved. That limits the damage and isn't zero. Protocol 6 tells its clients about a new mode and gives devices fixed numbers. Reading it makes that gap much shorter, and a short moment still stays. That is to be weighed before the memory's test.
 
-**The mark has gaps, to be closed before other people get the new app.** In OpenRGB 1.1, 29 drivers say in their own notes that a mode saves by itself, and don't set the mark. Among them are ASRock Polychrome USB, Razer and Logitech. Core would let colours through there. The plan: a list of drivers that are known to save, kept in core. Their devices are shown and get no colours, with the reason in the window, until somebody has shown for that device that its direct mode doesn't save.
+#### Devices that save without saying so
+
+Some OpenRGB drivers say in their own notes that a mode saves by itself, and don't set the mark. Core keeps a list of them ([`saving.rs`](../../crates/cs-core/src/saving.rs), from OpenRGB 1.1, with how to make it again). A device on it is shown with its lights and gets **nothing that changes it**: no colours, no direct mode, no number of lights for a connector. The window says "Keeps its own colours: it may save each change". As with the memory, core draws nothing for it, and its part of the PC counts as left alone.
+
+The guard refuses by the list. The plugin builds the same file, so that it can say why and doesn't send what would be refused.
+
+A client isn't told the driver's name. So core goes by the kind of device, its maker, the start of its description and its name, and where that can't tell two drivers apart, both are on the list.
+
+**Only part of OpenRGB's source was read.** For the other drivers the list goes by OpenRGB's own table of the notes, and takes a wide clue:
+
+| Left alone for now | Why |
+|---|---|
+| Every keyboard, mouse and mousepad | Many of their drivers weren't read. Also harmless ones, and a mouse or keyboard without any such trouble |
+| Everything that names Razer, Corsair (not the memory), EK, EVGA, Edifier, Aorus, LG, Lenovo, MSI, Manli, NZXT, Robobloq or Zotac | The same. MSI boards and graphics cards alike |
+
+That these devices name their brand wasn't seen in the source. A driver that doesn't would slip through. Reading those drivers narrows the list, and closes that hole.
+
+A device comes off only when every mode that saves carries the mark, or its direct mode is shown not to save, by the driver's code or by a test on the device. So far only the first: ASRock's three board drivers on the memory bus, three older ASUS keyboard and mouse drivers, and Cherry. No direct mode was shown not to save.
+
+On the owner's PC, going by the names above, with nothing tried:
+
+| Device | What happens |
+|---|---|
+| ASUS board (ASUS Aura USB Mainboard) | Not on the list. Gets colours, as before |
+| Corsair memory (Corsair DRAM) | Not on the list. Left alone anyway, as all memory is |
+| ASRock Radeon card | Not on the list. Gets colours, as before |
+| Logitech mouse, if OpenRGB shows it | Left alone, as every mouse is |
 
 Tried with a pretend OpenRGB only, never with the real one.
 

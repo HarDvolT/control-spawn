@@ -37,6 +37,8 @@ The "save" message doesn't exist in this code. That alone isn't enough, because 
 
 So a device that has nothing but such modes can't be driven. The C# version does drive it, which can wear out its memory.
 
+Some drivers save without that mark. Devices on [core's list](../../docs/rust/lighting.md#devices-that-save-without-saying-so) are shown and get nothing, with "Keeps its own colours: it may save each change". The plugin builds the same list file as core; core is the one that decides.
+
 **To check on the owner's PC: the Corsair RAM.** In OpenRGB's source its direct mode doesn't save, but only newer light chips get that mode. On an older one OpenRGB picks a mode that saves, and this code would leave the RAM alone. OpenRGB's window shows it: is "Direct" in the RAM's list of modes? For the board's and the graphics card's lights, the source has no mode that saves by itself.
 
 When asked for direct colours, OpenRGB picks the mode itself: "Direct", else "Custom", else "Static", and only one that is set to our own colours at that moment. This code works out the same pick and refuses if that mode saves.

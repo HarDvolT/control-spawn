@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use cs_model::MOST_LIGHTS;
 
+use crate::saving::{self, KEEPS};
+
 const LONG_REPORT: u8 = 0x11;
 const LONG: usize = 20;
 const SHORT_REPORT: u8 = 0x10;
@@ -180,6 +182,8 @@ struct Shape {
     saves: bool,
     /// It has any mode that saves.
     could_save: bool,
+    /// It is on the list of devices that may save without saying so. See [`saving`].
+    keeps: bool,
 }
 
 /// Some lights of a device. On a connector somebody has to say how many there are, from the fewest to the most.
@@ -351,6 +355,9 @@ impl OpenRgb {
         if known.shape.kind == MEMORY && !self.memory_too {
             return Err(SPARED);
         }
+        if known.shape.keeps {
+            return Err(KEEPS);
+        }
         if known.version < SAYS_WHAT_IT_SAVES {
             return Err(TOO_OLD);
         }
@@ -450,7 +457,7 @@ fn says(data: &[u8], before: usize) -> Result<u32, &'static str> {
 /// Takes values off the front of a description, and never reads past its end.
 struct Bytes<'a>(&'a [u8]);
 
-impl Bytes<'_> {
+impl<'a> Bytes<'a> {
     fn skip(&mut self, count: usize) -> Option<()> {
         self.0 = self.0.get(count..)?;
         Some(())
@@ -470,10 +477,11 @@ impl Bytes<'_> {
         self.name().map(drop)
     }
     /// A text without the zero at its end.
-    fn name(&mut self) -> Option<&[u8]> {
+    fn name(&mut self) -> Option<&'a [u8]> {
         let length = self.u16()?;
-        let text = self.0.get(..length.into())?;
-        self.0 = &self.0[text.len()..];
+        let all = self.0;
+        let text = all.get(..length.into())?;
+        self.0 = &all[text.len()..];
         text.split(|byte| *byte == 0).next()
     }
     fn colors(&mut self) -> Option<u16> {
@@ -491,10 +499,13 @@ fn shape(data: &[u8], version: u32) -> Option<Shape> {
     }
     let kind = b.u32()?;
     // Name, maker, description, firmware, serial number, place. The oldest doesn't name a maker.
-    let texts = if version >= 1 { 6 } else { 5 };
-    for _ in 0..texts {
+    let name = b.name()?;
+    let vendor = if version >= 1 { b.name()? } else { &[] };
+    let description = b.name()?;
+    for _ in 0..3 {
         b.text()?;
     }
+    let keeps = saving::keeps(kind, name, vendor, description);
     let (count, active) = (b.u16()?, b.u32()?);
     // Which of the direct names each mode has, whether it takes colours of our own as it is set now, and whether it saves.
     let mut modes = Vec::new();
@@ -534,7 +545,7 @@ fn shape(data: &[u8], version: u32) -> Option<Shape> {
         b.skip(4)?;
     }
     let lights = b.colors()?.into();
-    b.0.is_empty().then_some(Shape { kind, zones, lights, direct, saves, could_save })
+    b.0.is_empty().then_some(Shape { kind, zones, lights, direct, saves, could_save, keeps })
 }
 
 #[cfg(test)]
@@ -835,6 +846,44 @@ mod tests {
         assert!(all(1).iter().all(|m| guard.outgoing(m, true).is_ok()));
     }
 
+    /// A device of this kind with these words about it, three lights and a mode that takes our colours.
+    fn called(kind: u32, name: &str, vendor: &str, description: &str) -> Vec<u8> {
+        let text = |text: &str| [&(text.len() as u16 + 1).to_le_bytes()[..], text.as_bytes(), &[0]].concat();
+        let plain = self::description(3, &[3]);
+        // Its length and kind come first, then the six texts, each "Pretend".
+        let rest = &plain[8 + 6 * text("Pretend").len()..];
+        let words = [name, vendor, description, "Pretend", "Pretend", "Pretend"].map(text).concat();
+        let body = [&kind.to_le_bytes()[..], &words, rest].concat();
+        [&(body.len() as u32 + 4).to_le_bytes()[..], &body].concat()
+    }
+
+    /// Every message that changes a light of such a device.
+    fn changes() -> [Vec<u8>; 4] {
+        [for_device(0, 3), for_zone(0, 0, 3), packet(0, DIRECT_MODE, &[]), connector(0, 0, 3)]
+    }
+
+    /// What the guard says to each of them, each time on a new connection.
+    fn answers_to(described: &[u8], memory_too: bool) -> [Result<(), &'static str>; 4] {
+        changes().map(|message| {
+            let mut guard = knows(3, &[&[3]]);
+            guard.memory_too = memory_too;
+            guard.incoming(&packet(0, DESCRIBE, described)).unwrap();
+            guard.outgoing(&message, true)
+        })
+    }
+
+    #[test]
+    fn a_device_on_the_list_is_only_asked() {
+        let listed = called(0, "Pretend board", "ASRock", "ASRock Polychrome USB Device");
+        assert_eq!(answers_to(&listed, false), [Err(KEEPS); 4]);
+        let harmless = called(0, "Pretend board", "ASUS", "ASUS Aura USB Mainboard Device");
+        assert_eq!(answers_to(&harmless, false), [Ok(()); 4]);
+        // Also a stick of memory that had its test.
+        let memory = called(MEMORY, "Pretend memory", "Corsair", "Corsair Vengeance RGB Device");
+        assert_eq!(answers_to(&memory, false), [Err(SPARED); 4]);
+        assert_eq!(answers_to(&memory, true), [Err(KEEPS); 4]);
+    }
+
     #[test]
     fn colours_have_the_size_they_say() {
         let mut guard = knows(3, &[&[3], &[1024]]);
@@ -927,6 +976,23 @@ mod tests {
             let _ = shape(&data, version);
             data.truncate(cut.index(data.len()));
             prop_assert_eq!(shape(&data, version), None);
+        }
+
+        /// What a device says about itself can only take away: at most what a device that nobody knows gets.
+        #[test]
+        fn words_never_give_more(
+            kind in 0..24u32,
+            name in prop_oneof![".{0,40}", Just("Pretend MSI ZOTAC".to_owned())],
+            vendor in prop_oneof![".{0,20}", "(ASRock|Corsair|Cooler Master|Logitech|MSI|Razer)"],
+            description in prop_oneof![".{0,60}", "(ASRock Polychrome USB|Logitech G915|Corsair Vengeance RGB) Device"],
+            memory_too in any::<bool>(),
+        ) {
+            let plain = answers_to(&called(kind, "Pretend", "Nobody", ""), memory_too);
+            let said = answers_to(&called(kind, &name, &vendor, &description), memory_too);
+            // The same answer, or a no from the list.
+            for (said, plain) in said.into_iter().zip(plain) {
+                prop_assert!(said == plain || said == Err(KEEPS), "{said:?} and {plain:?}");
+            }
         }
 
         /// Whatever comes back, in whatever pieces.

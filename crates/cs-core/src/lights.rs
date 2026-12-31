@@ -53,6 +53,8 @@ struct Lit {
     /// Which of its lights belong to which part of the PC.
     pieces: Vec<(Range<usize>, LightPart)>,
     here: bool,
+    /// Its plugin says that it keeps its own colours. Remembered while it is away.
+    kept: bool,
     busy: bool,
     not_before: Moment,
     /// How often in a row it couldn't.
@@ -156,17 +158,22 @@ impl Lights {
 
     /// The parts of the PC that have lights, also on a device that isn't answering.
     pub fn found(&self) -> Vec<LightPart> {
-        self.of_devices(|part| self.takes(part))
+        self.of_devices(|lit| self.colours(lit)).into_iter().collect()
     }
 
     /// The parts that have lights and get no colours from us.
     pub fn left_alone(&self) -> Vec<LightPart> {
-        self.of_devices(|part| !self.takes(part))
+        let alone = self.of_devices(|lit| !self.colours(lit));
+        alone.difference(&self.of_devices(|lit| self.colours(lit))).copied().collect()
     }
 
-    fn of_devices(&self, which: impl Fn(PartKind) -> bool) -> Vec<LightPart> {
-        let lit = self.parts.values().filter(|lit| which(lit.zones.part));
-        lit.flat_map(|lit| &lit.pieces).map(|(_, part)| *part).collect::<BTreeSet<_>>().into_iter().collect()
+    fn of_devices(&self, which: impl Fn(&Lit) -> bool) -> BTreeSet<LightPart> {
+        let lit = self.parts.values().filter(|lit| which(lit));
+        lit.flat_map(|lit| &lit.pieces).map(|(_, part)| *part).collect()
+    }
+
+    fn colours(&self, lit: &Lit) -> bool {
+        self.takes(lit.zones.part) && !lit.kept
     }
 
     /// A mistake with a stick of memory can cost the stick, so it is left out until it had a test of its own.
@@ -206,6 +213,7 @@ impl Lights {
                 points: Vec::new(),
                 pieces: Vec::new(),
                 here: false,
+                kept: false,
                 busy: false,
                 not_before: Moment::ZERO,
                 refused: 0,
@@ -216,6 +224,9 @@ impl Lights {
                 // It lost its colours, or it has other lights now.
                 (lit.sent, lit.settling) = (None, None);
                 lit.zones = (*zones).clone();
+            }
+            if matches!(device.health, Health::Online | Health::Slow | Health::Unsupported) {
+                lit.kept = device.health == Health::Unsupported;
             }
             if !here {
                 // Whoever comes back may well work again.
@@ -463,6 +474,26 @@ pub(crate) mod tests {
         lights.own(&[(LightPart::Memory, look("Static"))].into()).unwrap();
         lights.picked(|_| true);
         assert_eq!(run(&mut lights, START, Duration::from_secs(1)).keys().collect::<Vec<_>>(), ["card"]);
+    }
+
+    #[test]
+    fn what_keeps_its_own_colours_gets_none_of_ours() {
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
+        let board = device("board", PartKind::Board, 1);
+        let kept = Device { health: Health::Unsupported, ..board.clone() };
+        let card = device("card", PartKind::GraphicsCard, 20);
+        lights.are(&[kept.clone(), card.clone()]);
+        assert_eq!((lights.found(), lights.left_alone()), (vec![LightPart::GraphicsCard], vec![LightPart::Board]));
+        lights.show(Some(&look("RainbowWave"))).unwrap();
+        assert_eq!(run(&mut lights, START, Duration::from_secs(1)).keys().collect::<Vec<_>>(), ["card"]);
+
+        // While it is away, nothing new is known about it.
+        lights.are(&[Device { health: Health::Offline, ..kept }, card.clone()]);
+        assert_eq!(lights.left_alone(), [LightPart::Board]);
+        // A part with one device that takes colours isn't left alone.
+        let other = Device { id: "com.example.lights:other".parse().unwrap(), ..board.clone() };
+        lights.are(&[Device { health: Health::Unsupported, ..board }, other, card]);
+        assert_eq!((lights.found(), lights.left_alone()), (vec![LightPart::GraphicsCard, LightPart::Board], vec![]));
     }
 
     #[test]
