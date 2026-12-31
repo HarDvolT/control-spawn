@@ -1,0 +1,11 @@
+0{"jsonrpc":"2.0","id":2,"method":"device.add","params":{"id":"lamp-1","name":"Lamp","model":"made-up","capabilities":["light@1","battery@1","network@1"]}}
+{"jsonrpc":"2.0","method":"state.update","params":{"device":"lamp-1","capability":"light@1","state":{"on":true,"brightness":40}}}
+{"jsonrpc":"2.0","method":"state.update","params":{"device":"lamp-1","capability":"battery@1","state":{"percent":80}}}
+{"jsonrpc":"2.0","method":"state.update","params":{"device":"lamp-1","capability":"network@1","state":{"connected":true,"name":"4G","score":50,"bars":3}}}
+{"jsonrpc":"2.0","method":"device.health","params":{"device":"lamp-1","state":"online"}}
+!light
+{"jsonrpc":"2.0","id":2,"result":{}}
+!discover
+!tick
+{"jsonrpc":"2.0","method":"device.remove","params":{"device":"lamp-1"}}
+!stop

@@ -4,12 +4,12 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
-use cs_ipc::core::{Health, Snapshot};
-use cs_model::PartKind;
+use cs_ipc::core::{Ask, Health, LightsLook, Snapshot};
+use cs_model::{PartKind, Rgb};
 use cs_plugin_host::runner::Launcher;
 use cs_plugin_protocol::manifest::{Manifest, Trust};
 use openrgb::OpenRgb;
@@ -25,6 +25,8 @@ struct State {
     devices: Vec<Vec<u8>>,
     /// The kinds of message it was sent.
     heard: Vec<u32>,
+    /// Colours: when, for which device, and the first light.
+    colours: Vec<(Instant, u32, [u8; 3])>,
     talks: Option<TcpStream>,
 }
 
@@ -49,9 +51,18 @@ impl Pretend {
             let mut head = [0; 16];
             stream.read_exact(&mut head)?;
             let field = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
-            stream.read_exact(&mut vec![0; field(12) as usize])?;
+            let mut data = vec![0; field(12) as usize];
+            stream.read_exact(&mut data)?;
             let mut state = self.0.lock().unwrap();
             state.heard.push(field(8));
+            let light = match field(8) {
+                1050 => data.get(6..9),
+                1051 => data.get(10..13),
+                _ => None,
+            };
+            if let Some(light) = light {
+                state.colours.push((Instant::now(), field(4), light.try_into().unwrap()));
+            }
             let answer = match field(8) {
                 40 => theirs::speaks(6),
                 0 => theirs::count(state.devices.len() as u32),
@@ -97,16 +108,19 @@ async fn until(door: &Door, wanted: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot>
     timeout(Duration::from_secs(20), snapshots.wait_for(|s| wanted(s))).await.expect("too slow").unwrap().clone()
 }
 
+fn manifest() -> Manifest {
+    let manifest = include_str!("../../../plugins/openrgb/plugin.json");
+    Manifest::read(manifest, "com.controlspawn.openrgb", &SDK, Trust::Official).unwrap()
+}
+
 /// A place where nobody listens yet.
 fn free_place() -> SocketAddr {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
 }
 
 #[tokio::test]
-async fn the_lights_are_found_and_never_changed() {
-    let manifest = include_str!("../../../plugins/openrgb/plugin.json");
-    let manifest = Manifest::read(manifest, "com.controlspawn.openrgb", &SDK, Trust::Official).unwrap();
-    let place = free_place();
+async fn the_lights_are_found_and_left_alone() {
+    let (manifest, place) = (manifest(), free_place());
     let (mut core, door) = Core::new();
     core.find_openrgb_at(place);
     core.add_plugin(&manifest, InMemory, String::new());
@@ -147,4 +161,137 @@ async fn the_lights_are_found_and_never_changed() {
     heard.sort_unstable();
     heard.dedup();
     assert_eq!(heard, [0, 1, 40, 50], "only questions");
+}
+
+/// A board with a sign and two connectors, two sticks of memory and a graphics card, about as many lights as a real PC.
+fn whole_pc() -> Pretend {
+    let of_kind = |kind: u8, zones: &[(u32, u32, u32)]| {
+        let mut device = theirs::board(&[theirs::DIRECT], 0, zones);
+        // The kind comes after the length.
+        device[4] = kind;
+        device
+    };
+    let memory = of_kind(1, &[(10, 10, 10)]);
+    let board = of_kind(0, &[(2, 2, 2), (0, 120, 48), (0, 120, 36)]);
+    let openrgb = Pretend::default();
+    openrgb.0.lock().unwrap().devices = vec![board, memory.clone(), memory, of_kind(2, &[(4, 4, 4), (8, 8, 8)])];
+    openrgb
+}
+
+fn look(effect: &str, color: Rgb) -> Ask {
+    Ask::SetLights { on: true, look: LightsLook { effect: effect.into(), color, ..LightsLook::default() } }
+}
+
+#[tokio::test]
+async fn colours_reach_every_device_and_stop_for_today_s_app() {
+    let openrgb = whole_pc();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let others = Arc::new(Mutex::new(Some("Somebody else has them.")));
+    let (mut core, door) = Core::new();
+    core.find_openrgb_at(listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    let theirs = others.clone();
+    core.ask_who_lights(Box::new(move || theirs.lock().unwrap().map(str::to_owned)));
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    until(&door, |s| s.devices.len() == 4 && s.devices.iter().all(|d| d.zones.is_some() && d.health == Health::Online)).await;
+
+    let count = || openrgb.0.lock().unwrap().colours.len();
+    let last = |device: u32| openrgb.0.lock().unwrap().colours.iter().rfind(|c| c.1 == device).map(|c| c.2);
+    let shows = |wanted: Option<[u8; 3]>| async move {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !(0..4).all(|device| last(device) == wanted) {
+            assert!(Instant::now() < until, "{:?}", (0..4).map(last).collect::<Vec<_>>());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    // Not while somebody else sets them.
+    door.ask(look("Static", Rgb { r: 200, g: 40, b: 30 })).await.unwrap();
+    let waits = until(&door, |s| s.lights.as_ref().is_some_and(|l| l.waits.is_some())).await;
+    assert_eq!(waits.lights.as_ref().unwrap().waits.as_deref(), Some("Somebody else has them."));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(count(), 0);
+
+    // They stop, and it starts by itself.
+    *others.lock().unwrap() = None;
+    shows(Some([200, 40, 30])).await;
+    door.ask(look("Static", Rgb { r: 30, g: 40, b: 200 })).await.unwrap();
+    shows(Some([30, 40, 200])).await;
+    let refused = door.ask(look("Music", Rgb { r: 0, g: 0, b: 0 })).await.unwrap_err();
+    assert!(refused.message.contains("can't read yet"), "{refused}");
+
+    // OpenRGB starts again, and has forgotten everything.
+    openrgb.0.lock().unwrap().colours.clear();
+    openrgb.hangs_up();
+    shows(Some([30, 40, 200])).await;
+
+    // Turned off, nothing more comes.
+    door.ask(Ask::SetLights { on: false, look: LightsLook::default() }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = count();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(count(), before);
+    core.abort();
+
+    let state = openrgb.0.lock().unwrap();
+    let heard: std::collections::BTreeSet<u32> = state.heard.iter().copied().collect();
+    assert_eq!(heard, [0, 1, 40, 50, 1050, 1051, 1100].into(), "1051 is the card, one zone at a time");
+}
+
+/// How steady an effect arrives. The limits are wide, because a shared machine is no gaming PC: they only catch something
+/// that is really wrong. The numbers themselves are printed, and in CI they are a note on the run.
+async fn measure(name: &str, launcher: impl Launcher + 'static) {
+    const LONG: Duration = Duration::from_secs(5);
+    let openrgb = whole_pc();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    core.find_openrgb_at(listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), launcher, std::env::temp_dir().display().to_string());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    until(&door, |s| s.devices.len() == 4 && s.devices.iter().all(|d| d.zones.is_some() && d.health == Health::Online)).await;
+    door.ask(look("RainbowWave", Rgb { r: 0, g: 0, b: 0 })).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let from = Instant::now();
+    tokio::time::sleep(LONG).await;
+    core.abort();
+    let state = openrgb.0.lock().unwrap();
+    for (device, what, least) in [(0, "board", 30.0), (1, "memory", 15.0), (3, "graphics card", 1.0)] {
+        let times: Vec<_> = state.colours.iter().filter(|c| c.1 == device && c.0 >= from).map(|c| c.0).collect();
+        let mut gaps: Vec<_> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        gaps.sort_unstable();
+        let rate = times.len() as f64 / LONG.as_secs_f64();
+        let at = |part: usize| {
+            gaps.get(gaps.len().saturating_sub(1) * part / 100).copied().unwrap_or_default().as_micros() as f64 / 1000.0
+        };
+        println!(
+            "::notice title=Lights, {name}::{what}: {rate:.1} frames a second, gaps {:.1} ms in the middle, {:.1} ms for 99 of 100, {:.1} ms at most",
+            at(50),
+            at(99),
+            at(100)
+        );
+        assert!(rate >= least, "{what} got only {rate:.1} frames a second");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_effect_arrives_steadily() {
+    measure("plugin in this process", InMemory).await;
+}
+
+/// The real program in its real box.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_effect_arrives_steadily_from_the_box() {
+    // Cargo puts programs in target\debug, and this test somewhere below it.
+    let test = std::env::current_exe().unwrap();
+    let program = test.ancestors().map(|folder| folder.join("openrgb.exe")).find(|program| program.exists());
+    let program = program.expect("openrgb.exe isn't built. Run `cargo build -p openrgb` with the same options");
+    let root = std::env::temp_dir().join(format!("cs lights {}", std::process::id()));
+    let folder = root.join("com.controlspawn.openrgb");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(program, folder.join("openrgb.exe")).unwrap();
+    let boxed = cs_win::Boxed::new(&manifest(), &folder, &root.join("log.txt")).unwrap();
+    measure("plugin in its box", boxed).await;
 }

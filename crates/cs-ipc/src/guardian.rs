@@ -40,7 +40,8 @@ pub enum FanGroup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Cause {
-    User,
+    // With braces, or serde takes any extra field here in spite of `deny_unknown_fields`.
+    User {},
     Scene { name: String },
     Rule { rule: String },
     Plugin { id: String },
@@ -50,7 +51,7 @@ impl Cause {
     /// Fan rule 9: the user, a scene they picked, and the lock, game and night rules. Never a plugin.
     pub fn may_change_fans(&self) -> bool {
         match self {
-            Cause::User | Cause::Scene { .. } => true,
+            Cause::User {} | Cause::Scene { .. } => true,
             Cause::Rule { rule } => matches!(rule.as_str(), "lock" | "game" | "night"),
             Cause::Plugin { .. } => false,
         }
@@ -87,6 +88,8 @@ mod tests {
             r#"{"group":"Radiator","mode":"Silent","percent":10,"cause":{"by":"user"}}"#,
             r#"{"group":"Radiator","mode":"Off","cause":{"by":"user"}}"#,
             r#"{"group":"Radiator","mode":"Silent"}"#,
+            r#"{"group":"Radiator","mode":"Silent","cause":{"by":"user","percent":10}}"#,
+            r#"{"group":"Radiator","mode":"Silent","cause":{"by":"scene","name":"Night","percent":10}}"#,
         ] {
             assert!(serde_json::from_str::<SetMode>(bad).is_err(), "{bad}");
         }

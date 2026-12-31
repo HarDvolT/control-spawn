@@ -13,6 +13,7 @@ The Cargo workspace sits at the repo root, beside `ControlSpawn.sln`, until the 
 | `cs-plugin-protocol` | lib | JSON-RPC types generated from `contracts/` | 0 |
 | `cs-win` | lib, **unsafe** | Pipe creation and client checks, DPAPI, jobs, AppContainer, mutexes, ending the process on a panic, shared bus page, disk and board calls | 0 |
 | `cs-plugin-host` | lib | Plugin start order, limits, restarts. Shared by core and `cs plugin test` | 0 |
+| `cs-plugin-trust` | lib, reads files | Before a plugin starts: the signature over its file list, and that the files match it | 1 |
 | `cs-device-protocols` | lib, no I/O | Packets and replies of miIO, Yeelight, the ZLT router, OpenRGB, Logitech HID++ and the ASUS light chip: build, parse, encrypt. The plugins do the network part | 1, 2, 4, 4c, 4d |
 | `cs-plugin-sdk` | lib, public | What plugin authors use. No Slint types | 1 |
 | `cs-core` | bin `controlspawn-core` | Devices, scenes, rules, who's in control, plugins. App pipe, light frames and the link to OpenRGB from stage 4. Guards for USB messages from 4c | 1 |
@@ -25,7 +26,8 @@ The Cargo workspace sits at the repo root, beside `ControlSpawn.sln`, until the 
 | `cs-history` | lib, no I/O | Readings over time: thinning, limits, damaged data. Core stores its blocks | 4 |
 | `plugins/openrgb` | bin | Passes colours to OpenRGB | 4 |
 | `plugins/asus-board` | bin | Our own driver for the lights of tested ASUS boards | 4d |
-| `cs-scene3d` | lib | Draws the 3D PC, a photo with marks, and the room. Reads and checks `scene.json` and case files | 0 (spike), 3 |
+| `cs-scene3d` | lib | Draws the 3D PC, a photo with marks, and the room | 0 (spike), 3 |
+| `cs-scene-file` | lib, no network | Reads and checks `scene.json` and case files. Takes bytes or a small file trait, and draws nothing | 3 |
 | `cs-app` | bin `controlspawn` | Window, tray, widgets, notifications, screen and sound capture | 3 |
 | `cs-hw-pawnio` | lib, **unsafe** | PawnIO driver calls and module loading | 0 (spike), 5 |
 | `cs-hw-adl` | lib, **unsafe** | AMD's ADL library | 5 |
