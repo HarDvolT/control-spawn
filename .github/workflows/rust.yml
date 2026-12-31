@@ -86,12 +86,12 @@ jobs:
           dotnet-version: 10.0.x
       - run: rustup toolchain install
       - run: dotnet build src/ControlSpawn.Service -c Debug
-      - run: cargo build --release --locked -p cs-app -p cs-core -p govee -p logitech -p mihome -p openrgb -p wled -p yeelight -p zlt
+      - run: cargo build --release --locked -p cs-app -p cs-core -p govee -p logitech -p mihome -p nanoleaf -p openrgb -p shelly -p wled -p yeelight -p zlt
       - name: show the pretend PC of today's service in the new window
         shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
-          foreach ($plugin in "govee", "logitech", "mihome", "openrgb", "wled", "yeelight", "zlt") {
+          foreach ($plugin in "govee", "logitech", "mihome", "nanoleaf", "openrgb", "shelly", "wled", "yeelight", "zlt") {
             $folder = "out/plugins/com.controlspawn.$plugin"
             New-Item -ItemType Directory $folder | Out-Null
             Copy-Item "target/release/$plugin.exe", "plugins/$plugin/plugin.json" $folder

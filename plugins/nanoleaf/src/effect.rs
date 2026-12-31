@@ -58,9 +58,7 @@ impl Shown {
 /// Names end up on screen and in logs: no control characters, nothing that turns the reading direction around or can't
 /// be seen, and no novels.
 fn readable(name: &str) -> bool {
-    !name.trim().is_empty()
-        && name.chars().count() <= LONGEST_NAME
-        && !name.chars().any(|c| c.is_control() || unseen(c))
+    !name.trim().is_empty() && name.chars().count() <= LONGEST_NAME && !name.chars().any(|c| c.is_control() || unseen(c))
 }
 
 fn unseen(c: char) -> bool {

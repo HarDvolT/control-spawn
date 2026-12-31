@@ -1,6 +1,6 @@
 // Every token here is made up.
 
-use controlspawn_nanoleaf::{BadToken, LONGEST_TOKEN, Token};
+use nanoleaf::{BadToken, LONGEST_TOKEN, Token};
 
 #[test]
 fn a_plain_token_is_kept_as_it_is() {
