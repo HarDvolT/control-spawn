@@ -121,6 +121,81 @@ fn a_lamp_that_is_off_gets_the_rest_when_it_goes_on() {
     assert_eq!(room.next(), Some(json!({ "on": true, "color": "#0000FF" })));
 }
 
+fn every_lamp(set: LightSet) -> SceneLamps {
+    SceneLamps { all: Some(set), ..SceneLamps::default() }
+}
+
+#[test]
+fn a_scene_ends_hand_changes_and_says_who_set_the_lamp() {
+    let mut room = Room::new();
+    room.wish(dim(20));
+    room.next();
+    room.arrived();
+    assert_eq!(room.hub.start_scene("Work", &every_lamp(dim(80))), []);
+    assert_eq!(room.next(), Some(json!({ "brightness": 80 })));
+    room.arrived();
+    assert_eq!((room.device().by, room.device().by_hand), (Some(By::Scene("Work".into())), false));
+    room.wish(dim(30));
+    assert_eq!((room.device().by, room.device().by_hand), (Some(By::App), true));
+}
+
+#[test]
+fn a_lamp_that_was_away_is_not_changed_by_the_scene_later() {
+    let mut room = Room::new();
+    room.hub.start_scene("Old", &every_lamp(dim(10)));
+    room.next();
+    room.arrived();
+    room.health(HealthState::Offline);
+    let skipped = room.hub.start_scene("Work", &every_lamp(dim(80)));
+    let why = "It isn't answering.".to_owned();
+    assert_eq!(skipped, [Skipped::Lamp { device: lamp(1), name: Some("Desk".into()), why }]);
+    room.online();
+    room.shows(json!({ "on": true, "brightness": 50 }));
+    assert_eq!((room.next(), room.device().by), (None, None), "neither the old scene nor the new one");
+}
+
+#[test]
+fn a_scene_names_what_isn_t_there_and_leaves_plugs_and_appliances_alone() {
+    use CapabilityKind::{Appliance, Light, Switch};
+    let mut room = Room::new();
+    for (n, capabilities) in [(2, vec![Light, Switch]), (3, vec![Light, Appliance]), (4, vec![Switch])] {
+        room.heard(Event::Added { device: lamp(n), name: format!("Thing {n}"), model: None, capabilities });
+        room.heard(Event::Health { device: lamp(n), state: HealthState::Online, reason: None });
+    }
+    // For every lamp: the others aren't lamps, and nobody has to hear about them.
+    assert_eq!(room.hub.start_scene("Away", &every_lamp(set(json!({ "on": false })))), []);
+    assert_eq!(room.next(), Some(json!({ "on": false })));
+    assert_eq!(room.next(), None);
+
+    // By name: they are refused, and so is one nobody knows. An empty entry says nothing.
+    let on = set(json!({ "on": true }));
+    let own = [(lamp(2), on.clone()), (lamp(3), on.clone()), (lamp(4), on.clone()), (lamp(5), on), (lamp(6), LightSet::default())];
+    let skipped = room.hub.start_scene("On", &SceneLamps { all: None, own: own.into() });
+    let named: Vec<_> = skipped
+        .iter()
+        .map(|skipped| match skipped {
+            Skipped::Lamp { device, name, why } => (device.clone(), name.is_some(), why.as_str()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let only = "A scene only sets lamps.";
+    assert_eq!(named, [(lamp(2), true, only), (lamp(3), true, only), (lamp(4), true, only), (lamp(5), false, "It isn't there.")]);
+    assert_eq!(room.next(), None);
+}
+
+#[test]
+fn a_lamp_s_own_setting_goes_before_the_one_for_all() {
+    let mut room = Room::new();
+    let lamps = SceneLamps { own: [(lamp(1), dim(5))].into(), ..every_lamp(dim(80)) };
+    room.hub.start_scene("Work", &lamps);
+    assert_eq!(room.next(), Some(json!({ "brightness": 5 })));
+    room.arrived();
+    // And an empty one of its own leaves it as it is.
+    let lamps = SceneLamps { own: [(lamp(1), LightSet::default())].into(), ..every_lamp(dim(80)) };
+    assert_eq!(room.hub.start_scene("Rest", &lamps), []);
+    assert_eq!((room.next(), room.device().by), (None, None));
+}
+
 #[test]
 fn a_change_in_another_app_counts_as_by_hand_and_is_not_undone() {
     let mut room = Room::new();

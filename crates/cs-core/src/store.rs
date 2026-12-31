@@ -3,15 +3,19 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use cs_ipc::core::{Asked, LightPart, LightsLook};
+use cs_ipc::core::{Asked, FromScene, LightPart, LightsLook};
 use cs_model::{DeviceId, MOST_LIGHTS, MOST_ZONES, PluginId};
 pub use cs_plugin_protocol::limits::LONGEST_SECRET;
 use serde_json::{Map, Value, json};
 
 use crate::lights::Lights;
+use crate::scenes::{SavedScenes, check_name};
+
+/// Far more than [`SavedScenes`] can hold of its own.
+const LONGEST_SCENES: u64 = 1024 * 1024;
 
 /// Locks a text for this account. On Windows that is Windows' own key.
 pub trait Vault: Send + Sync {
@@ -34,6 +38,8 @@ pub struct SavedLights {
     pub pump_lights: Option<u16>,
     /// How many lights the user said hang on a connector, by device and zone.
     pub connectors: BTreeMap<(DeviceId, u8), Asked>,
+    /// Which of the looks a scene set.
+    pub from_scene: FromScene,
     /// Entries of `connectors` that can't be used here. Written back as they were, and never sent.
     other_connectors: Map<String, Value>,
     /// Entries of `parts` that can't be used here, written back as they were.
@@ -48,9 +54,11 @@ impl SavedLights {
         let Some(part) = part else {
             self.own.clear();
             self.other_parts.clear();
+            self.from_scene.parts.clear();
             return;
         };
         self.own.remove(&part);
+        self.from_scene.parts.remove(&part);
         if let Value::String(name) = json!(part) {
             self.other_parts.remove(&name);
         }
@@ -69,6 +77,11 @@ impl SavedLights {
         // Without a look that can be used, the lights stay off, and the user picks again.
         let on = file.remove("on").and_then(|on| on.as_bool()).unwrap_or(false) && look.is_some();
         let mut saved = Self { on, look: look.unwrap_or_default(), ..Self::default() };
+        let from = file.get("fromScene").and_then(|from| serde_json::from_value::<FromScene>(from.clone()).ok());
+        if let Some(from) = from.filter(|from| from.names().into_iter().all(|name| check_name(name).is_ok())) {
+            saved.from_scene = from;
+            file.remove("fromScene");
+        }
         saved.pump_lights = file.get("pumpLights").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok());
         if saved.pump_lights.is_some() {
             file.remove("pumpLights");
@@ -110,6 +123,9 @@ impl SavedLights {
         }
         if !parts.is_empty() {
             file.insert("parts".into(), parts.into());
+        }
+        if !self.from_scene.is_empty() {
+            file.insert("fromScene".into(), json!(self.from_scene));
         }
         if let Some(lights) = self.pump_lights {
             file.insert("pumpLights".into(), lights.into());
@@ -161,6 +177,37 @@ impl Store {
 
     pub fn save_lights(&self, lights: &SavedLights) -> io::Result<()> {
         replace(&self.folder.join("lights.json"), &serde_json::to_vec_pretty(&lights.write())?)
+    }
+
+    /// No file gives the six to begin with. One that is damaged as a whole is set aside as `scenes.damaged`, so nothing
+    /// writes over it, and gives the six too. An error means that it couldn't be read, and it mustn't be written.
+    pub fn scenes(&self) -> io::Result<SavedScenes> {
+        let file = self.folder.join("scenes.json");
+        let mut text = Vec::new();
+        match File::open(&file) {
+            Ok(open) => {
+                open.take(LONGEST_SCENES + 1).read_to_end(&mut text)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SavedScenes::default()),
+            Err(error) => return Err(error),
+        }
+        let whole = Some(&text).filter(|text| text.len() as u64 <= LONGEST_SCENES);
+        match whole.and_then(|text| serde_json::from_slice(text).ok()).and_then(SavedScenes::read) {
+            Some(scenes) => Ok(scenes),
+            None => {
+                fs::rename(&file, file.with_extension("damaged"))?;
+                Ok(SavedScenes::default())
+            }
+        }
+    }
+
+    pub fn save_scenes(&self, scenes: &SavedScenes) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(&scenes.write())?;
+        // What is written must be read back, and not be taken for damaged.
+        if bytes.len() as u64 > LONGEST_SCENES {
+            return Err(io::Error::other("there is too much in scenes.json"));
+        }
+        replace(&self.folder.join("scenes.json"), &bytes)
     }
 
     /// None when there is none.
@@ -323,6 +370,51 @@ mod tests {
         let used: Vec<_> = saved.connectors.keys().map(|(device, zone)| (device.local(), *zone)).collect();
         assert_eq!(used, [("board", 1)]);
         assert_eq!(saved.write(), file, "what we can't use stays as it was");
+    }
+
+    #[test]
+    fn a_damaged_file_of_scenes_is_set_aside() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-scenes-{}", std::process::id()));
+        let store = Store::new(folder.clone(), Pretend);
+        let (file, aside) = (folder.join("scenes.json"), folder.join("scenes.damaged"));
+        assert_eq!(store.scenes().unwrap(), SavedScenes::default());
+        assert!(!file.exists(), "reading writes nothing");
+
+        let mut scenes = SavedScenes::default();
+        scenes.delete("Away").unwrap();
+        store.save_scenes(&scenes).unwrap();
+        assert_eq!(store.scenes().unwrap(), scenes);
+
+        let too_long = format!(r#"{{"scenes":[]{}}}"#, " ".repeat(LONGEST_SCENES as usize));
+        for damaged in ["{", "[]", r#"{"scenes":7}"#, too_long.as_str()] {
+            fs::write(&file, damaged).unwrap();
+            assert_eq!(store.scenes().unwrap(), SavedScenes::default());
+            assert!(!file.exists());
+            assert_eq!(fs::read_to_string(&aside).unwrap(), damaged);
+        }
+
+        // One that can't be read isn't taken for damaged.
+        fs::create_dir(&file).unwrap();
+        assert!(store.scenes().is_err() && file.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn keeps_which_looks_a_scene_set() {
+        let file = json!({ "on": true, "look": look("Static"), "fromScene": { "all": "Night", "parts": { "pump": "Work" } } });
+        let mut saved = SavedLights::read(file.clone());
+        assert_eq!(saved.from_scene.all.as_deref(), Some("Night"));
+        assert_eq!(saved.write(), file);
+        saved.follow(Some(LightPart::Pump));
+        assert!(saved.from_scene.parts.is_empty());
+
+        // A damaged one says nothing, and stays.
+        for wrong in [json!(7), json!({ "all": " x " }), json!({ "parts": { "fan": "Work" } }), json!({ "more": 1 })] {
+            let file = json!({ "on": true, "look": look("Static"), "fromScene": wrong });
+            let saved = SavedLights::read(file.clone());
+            assert!(saved.on && saved.from_scene.is_empty(), "{file}");
+            assert_eq!(saved.write(), file);
+        }
     }
 
     #[test]

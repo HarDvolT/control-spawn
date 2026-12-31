@@ -164,7 +164,10 @@ fn plugins() -> Snapshot {
     Snapshot {
         devices: mouse.into_iter().chain(router).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
+        // The window has no scene buttons yet.
+        scenes: Vec::new(),
         lights: Some(core::Lights {
+            from_scene: Default::default(),
             on: true,
             look: core::LightsLook::default(),
             own: Default::default(),

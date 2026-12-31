@@ -158,6 +158,14 @@ impl Lights {
         all.collect::<BTreeSet<_>>().into_iter().collect()
     }
 
+    /// The parts that have lights on a device that answers now. None when no device with lights does.
+    pub fn here(&self) -> Option<BTreeSet<LightPart>> {
+        let here = self.parts.values().filter(|lit| lit.here && !lit.points.is_empty());
+        let mut here = here.peekable();
+        here.peek()?;
+        Some(here.flat_map(|lit| &lit.pieces).map(|(_, part)| *part).collect())
+    }
+
     fn forget(&mut self) {
         for lit in self.parts.values_mut() {
             if let Some((_, colors)) = &mut lit.sent {
