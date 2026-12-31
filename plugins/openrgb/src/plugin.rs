@@ -170,12 +170,19 @@ async fn follow(
         let wait = if waits { answer_by.saturating_duration_since(Instant::now()) } else { Duration::ZERO };
         let answer = host.ask_service(&std::mem::take(&mut send), std::mem::take(&mut fresh), wait).await;
         listens_next = Instant::now() + LISTENS_EVERY;
+        let received = answer.as_deref().map(|bytes| client.receive(bytes)).map_err(Clone::clone);
+        let changed = received.as_ref().is_ok_and(|r| r.as_ref().is_ok_and(|r| r.events.contains(&Event::ListChanged)));
+        if changed {
+            // OpenRGB may have set the devices up again, each in a mode of its own.
+            lights.shown.clear();
+        }
         if let Some(Frame { device, colors, done }) = frame {
-            if answer.is_ok() {
+            // When the list changed, the app didn't send them, or nobody knows where they landed.
+            if answer.is_ok() && !changed {
                 lights.shown.insert(device, colors);
             }
             // A light changes too often to wait for whoever asked.
-            let _ = done.send(answer.as_ref().map(drop).map_err(Clone::clone));
+            let _ = done.send(if changed { Err(sdk::Error::Offline) } else { answer.as_ref().map(drop).map_err(Clone::clone) });
         }
         let bytes = answer?;
         if bytes.is_empty() {
@@ -184,7 +191,7 @@ async fn follow(
             }
             continue;
         }
-        let received = client.receive(&bytes)?;
+        let received = received??;
         send = received.send;
         // Only the last one counts: a list that changed again isn't worth showing.
         match received.events.last() {

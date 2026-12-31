@@ -102,7 +102,9 @@ What this doesn't show: that nothing else got into OpenRGB. It loads its own plu
 
 #### What fits
 
-Core reads OpenRGB's answers on each connection for how many devices there are, and how many zones and lights each has. A message for a device or zone that isn't there, or with another number of lights, is refused. Until the answer about a device is there, nothing that changes its lights passes. When OpenRGB says that its list changed, all of it is forgotten until core sees the new answers. Core asks for nothing itself: it reads what the plugin asked for. It reads descriptions up to protocol 3, so a plugin may not ask for a newer one.
+Core reads OpenRGB's answers on each connection for how many devices there are, and how many zones and lights each has. A message for a device or zone that isn't there, or with another number of lights, is refused. Until the answer about a device is there, nothing that changes its lights passes. When OpenRGB says that its list changed, all of it is forgotten until core sees the new answers. Core reads what has arrived before it sends anything, so a colour never goes out behind such a message. Between that look and the moment OpenRGB reads the colour a device can still get another number. That moment is short, and then only the number of lights is left as a check. Core asks for nothing itself: it reads what the plugin asked for. It reads descriptions up to protocol 3, so a plugin may not ask for a newer one.
+
+**Nothing that saves.** Some modes are written to the device's own memory each time they are set or changed, and OpenRGB marks them. That memory wears out, and a stick of RAM keeps in it what the PC needs to start. So core reads the modes too, and works out by itself which one OpenRGB would take for direct colours. It refuses direct mode when that one saves, and colours while a mode is on that saves. The plugin has the same rule, but the plugin isn't trusted. Two limits stay: we rely on OpenRGB's mark, and on the modes as they were when the list was last read.
 
 Tried with a pretend OpenRGB only, never with the real one.
 
