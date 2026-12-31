@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use cs_ipc::core::{self as wire, By, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
+use cs_ipc::history::{DeviceReading, Series};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
 use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};
@@ -157,6 +158,23 @@ impl Hub {
         let found = zones.zones().get(usize::from(zone))?;
         let others = zones.lights() - usize::from(found.lights);
         Some(Seen { lights: found.lights, most: found.most?, tried: found.tried, others })
+    }
+
+    /// What the devices that answer say about themselves in numbers. What one said before it went away is old, and what
+    /// was never said is left out.
+    pub fn readings(&self) -> impl Iterator<Item = (Series, f64)> {
+        let here = self.devices.iter().filter(|(_, known)| matches!(known.health, Health::Online | Health::Slow));
+        here.flat_map(|(device, known)| {
+            let all = [
+                (DeviceReading::Battery, known.battery.and_then(|b| b.percent()).map(f64::from)),
+                (DeviceReading::Watts, known.switch.and_then(Switch::watts).map(f64::from)),
+                (DeviceReading::PlugCelsius, known.switch.and_then(Switch::celsius).map(f64::from)),
+                (DeviceReading::Signal, known.network.as_ref().and_then(Network::score).map(f64::from)),
+                (DeviceReading::Clients, known.network.as_ref().and_then(|n| n.devices).map(f64::from)),
+            ];
+            let said = all.into_iter().filter_map(|(reading, value)| Some((reading, value?)));
+            said.map(move |(reading, value)| (Series::Device { device: device.clone(), reading }, value))
+        })
     }
 
     /// The user changes a light.

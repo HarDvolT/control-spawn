@@ -172,6 +172,11 @@ impl Store {
         Self { folder, vault: Box::new(vault) }
     }
 
+    /// Where all of it lies.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Nothing typed in yet, or a file that can't be read, are both an empty form. The user fills it in again.
     pub fn settings(&self, plugin: &PluginId) -> Map<String, Value> {
         let text = fs::read(self.settings_file(plugin)).unwrap_or_default();
@@ -317,7 +322,7 @@ fn purpose(plugin: &PluginId, name: &str) -> String {
 }
 
 /// None when there is no file. Never takes more than one byte beyond `longest`.
-fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     let open = match File::open(file) {
         Ok(open) => open,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -329,7 +334,7 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// The old file stays whole until the new one is, also when the power goes.
-fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }

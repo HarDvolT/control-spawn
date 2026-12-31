@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot};
+use cs_ipc::history::{HistoryList, HistoryRange};
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::Message;
 use cs_model::{LightSet, LightState};
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until};
@@ -16,6 +18,10 @@ use tokio::time::{Instant, sleep, sleep_until};
 pub enum News {
     /// Boxed: it is far larger than the other news.
     Snapshot(Box<Snapshot>),
+    /// What it keeps of the past.
+    Kept(HistoryList),
+    /// The line that was asked for.
+    Range(Box<HistoryRange>),
     /// It said no, in words for the user.
     Refused(String),
     Gone,
@@ -117,8 +123,12 @@ where
                         // The hello is always the first request.
                         Message::Reply { id: 1, result: Err(_) } => return Ok(End::Differs),
                         Message::Reply { result: Err(error), .. } => News::Refused(error.message),
+                        Message::Reply { result: Ok(result), .. } => match answer(result) {
+                            Some(news) => news,
+                            None => continue,
+                        },
                         // A newer core may say more than we know.
-                        Message::Reply { .. } | Message::Request { .. } => continue,
+                        Message::Request { .. } => continue,
                     };
                     if !tell(news) {
                         return Ok(End::NobodyLeft);
@@ -137,6 +147,17 @@ where
                 send_at = Instant::now() + GATHER;
             }
         }
+    }
+}
+
+/// The answers that say something. One that breaks a limit says nothing.
+fn answer(result: Value) -> Option<News> {
+    if result.get("points").is_some() {
+        serde_json::from_value(result).ok().map(|range| News::Range(Box::new(range)))
+    } else if result.get("series").is_some() {
+        serde_json::from_value(result).ok().map(News::Kept)
+    } else {
+        None
     }
 }
 
@@ -216,6 +237,19 @@ mod tests {
             gather(&mut waiting, ask);
         }
         assert_eq!(waiting[4..], [part(LightPart::Pump, 0.2), part(LightPart::Board, 0.3), every(0.5)]);
+    }
+
+    #[test]
+    fn only_sound_answers_are_news() {
+        let list = serde_json::json!({ "on": true, "bytes": 0, "series": [] });
+        assert_eq!(answer(list), Some(News::Kept(HistoryList { on: true, ..HistoryList::default() })));
+        let line = serde_json::json!({ "series": { "of": "pc", "name": "cpu" }, "from": 1, "to": 2, "points": [] });
+        assert!(matches!(answer(line.clone()), Some(News::Range(_))));
+        let mut wrong = line;
+        wrong["to"] = 1.into();
+        for nothing in [wrong, serde_json::json!({}), serde_json::json!({ "series": 7 }), serde_json::json!(null)] {
+            assert_eq!(answer(nothing.clone()), None, "{nothing}");
+        }
     }
 
     #[tokio::test]

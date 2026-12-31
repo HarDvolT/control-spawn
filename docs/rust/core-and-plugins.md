@@ -169,7 +169,7 @@ pub trait Module: Send {
 
 **Live readings.** Core keeps the last hour in a ring buffer with fixed fields. A client gets the hour once, then only what is new. Today the service copies all 3,600 samples every second for each client, and the app copies them again (`src/ControlSpawn.Service/ServiceRuntime.cs:231`, `src/ControlSpawn.App/Services/PipeControlSpawnClient.cs:126`).
 
-**History.** One SQLite file (`rusqlite`): 90 days or 50 MB, whichever comes first. A damaged file is set aside. Safety never reads it.
+**History.** 90 days or 50 MB, whichever comes first. One file for each block of `cs-history` in `core\history\`, not a database, so a damaged file costs only its own block. Written once a minute. The window asks for one series and range, and gets at most 1,000 points. It can be switched off and deleted. It holds numbers and ids, no names of devices, programs or windows. Core reads no sensors yet, so today it holds only what devices say: battery, a plug's watts and temperature, a router's signal and clients. Safety never reads it.
 
 **Backup.** Settings can be exported to one file and restored, from stage 4. It holds scenes, rules, devices, pins, fan settings and plugin settings. It never holds secrets, so tokens and passwords are typed in again on a new PC. The guardian checks restored fan settings like any other request.
 
@@ -180,7 +180,7 @@ C:\ProgramData\Control Spawn\
   settings.json, secrets\     today's files, left untouched for rollback
   guardian\fans.json          SYSTEM and admins only
   fans\fan-baseline.json      SYSTEM and admins only, shared with the C# version (fans.md)
-  core\settings.json, scenes.json, rules.json, rules-state.json, control.json, devices.json, home.json, history.db
+  core\settings.json, scenes.json, rules.json, rules-state.json, control.json, devices.json, home.json, history.json, history\
   core\secrets\               core's service SID, SYSTEM and admins
   core\plugins\<id>\          settings and data of one plugin
   core\local-plugins\<id>\    program files of plugins loaded from a folder, after stage 4

@@ -1102,6 +1102,7 @@ dependencies = [
 name = "cs-core"
 version = "0.0.0"
 dependencies = [
+ "cs-history",
  "cs-ipc",
  "cs-lighting",
  "cs-model",

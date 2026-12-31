@@ -6,12 +6,13 @@
 //! [`saving`] lists the lights that may save every change. [`lights`] draws what the lights of the PC show, and
 //! [`connectors`] says when OpenRGB hears how many hang on one. [`scenes`] holds the scenes, and says which ones can be
 //! used. [`rules`] holds the user's rules and what tells them about the PC, and [`core`] runs them. [`standing`] is who
-//! is in control, as it is kept over a restart.
+//! is in control, as it is kept over a restart. [`history`] keeps the readings over time.
 
 pub mod connectors;
 pub mod core;
 pub mod desk;
 pub mod guard;
+pub mod history;
 pub mod hub;
 pub mod lights;
 pub mod places;

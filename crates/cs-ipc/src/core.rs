@@ -14,6 +14,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::history::{Keep, Nothing, RangeAsk};
 use crate::rpc::{Message, RpcError, code};
 
 pub const PIPE_NAME: &str = "controlspawn-core";
@@ -502,6 +503,23 @@ pub enum Ask {
     TurnPlugin { plugin: PluginId, on: bool },
     #[serde(rename = "plugin.setUp")]
     SetUpPlugin { plugin: PluginId, answers: Answers },
+    /// Answered with a [`crate::history::HistoryList`], as are `history.keep` and `history.deleteAll`.
+    #[serde(rename = "history.list")]
+    HistoryList(Nothing),
+    /// Answered with a [`crate::history::HistoryRange`].
+    #[serde(rename = "history.range")]
+    HistoryRange(RangeAsk),
+    #[serde(rename = "history.keep")]
+    KeepHistory(Keep),
+    #[serde(rename = "history.deleteAll")]
+    DeleteHistory(Nothing),
+}
+
+impl Ask {
+    /// About the readings on disk. These are answered when the disk has done its part.
+    pub fn is_about_history(&self) -> bool {
+        matches!(self, Ask::HistoryList(_) | Ask::HistoryRange(_) | Ask::KeepHistory(_) | Ask::DeleteHistory(_))
+    }
 }
 
 /// Which plug, and nothing else. Anything more is refused, so no "on" can slip in.
@@ -553,8 +571,12 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 17] = [
+        const METHODS: [&str; 21] = [
             "hello",
+            "history.list",
+            "history.range",
+            "history.keep",
+            "history.deleteAll",
             "rule.save",
             "rule.delete",
             "scene.start",

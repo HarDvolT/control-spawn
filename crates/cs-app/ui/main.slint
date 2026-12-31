@@ -154,6 +154,10 @@ export component MainWindow inherits Window {
     in property <int> range;
     callback choose-reading(int);
     callback choose-range(int);
+    in property <bool> can-keep; // the core says what it keeps
+    in property <bool> keeping;
+    callback keep-history(bool);
+    callback delete-history();
     changed page => { root.details = false; root.turned(); }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
     private property <string> about-words: "A first look at the new Control Spawn, written in Rust. It only shows what today's app does. It changes only the devices of its own plugins, and the lights of the PC when you let it. The letters are Geist, under the SIL Open Font License.";
@@ -167,7 +171,7 @@ export component MainWindow inherits Window {
     private property <bool> low: root.height < 860px;
     private property <bool> narrow: root.width < 1240px;
     // Fans and temperatures come from today's service only.
-    private property <bool> known: root.link == Link.live || root.link == Link.old || (root.core && (root.link == Link.core || root.link == Link.differs) && root.page != 0 && root.page != 2 && root.page != 6);
+    private property <bool> known: root.link == Link.live || root.link == Link.old || (root.core && (root.link == Link.core || root.link == Link.differs) && root.page != 0 && root.page != 2);
     private property <bool> warned: root.banner.title != "" && root.known && root.page >= 0;
     // Where the panels of a page start.
     private property <length> top: root.warned ? 124px : root.low ? 84px : 104px;
@@ -316,6 +320,10 @@ export component MainWindow inherits Window {
         range: root.range;
         pick(i) => { root.choose-reading(i); }
         choose-range(i) => { root.choose-range(i); }
+        can-keep: root.can-keep;
+        keeping: root.keeping;
+        keep(on) => { root.keep-history(on); }
+        delete-all => { root.delete-history(); }
     }
 
     if root.page == 0 && root.known: Rectangle {
