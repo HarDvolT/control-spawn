@@ -50,7 +50,7 @@ impl Words {
 }
 
 /// One line, and without the name of a user in a path.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut rest: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut out = String::new();
     // Lower case ASCII keeps every letter at its place.

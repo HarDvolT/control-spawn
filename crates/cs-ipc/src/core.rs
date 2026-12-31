@@ -569,6 +569,21 @@ pub enum Ask {
     TurnPlugin { plugin: PluginId, on: bool },
     #[serde(rename = "plugin.setUp")]
     SetUpPlugin { plugin: PluginId, answers: Answers },
+    /// Where the log files are. Answered with [`LogsAt`].
+    #[serde(rename = "logs.folder")]
+    LogsFolder(Nothing),
+}
+
+/// A request that says nothing. Anything in it is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nothing {}
+
+/// The answer to `logs.folder`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogsAt {
+    pub folder: String,
 }
 
 /// Which change. Anything more is refused.
@@ -629,8 +644,9 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 19] = [
+        const METHODS: [&str; 20] = [
             "hello",
+            "logs.folder",
             "rule.save",
             "rule.delete",
             "scene.start",
@@ -785,6 +801,25 @@ mod tests {
         assert_eq!(serde_json::to_string(&connector).unwrap(), line);
         for (right, wrong) in [("refused", "again"), ("30", "-1"), (r#""state""#, r#""more":1,"state""#)] {
             assert!(serde_json::from_str::<Connector>(&line.replace(right, wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_request_or_answer_about_the_log_is_refused() {
+        let ask = Ask::from_request("logs.folder", json!({})).unwrap();
+        assert_eq!(ask, Ask::LogsFolder(Nothing {}));
+        assert_eq!(ask.into_request(1), Message::Request { id: 1, method: "logs.folder".into(), params: json!({}) });
+        for params in [json!({ "folder": "C:\\logs" }), json!({ "read": true }), json!("all")] {
+            let refused = Ask::from_request("logs.folder", params.clone()).map_err(|error| error.code);
+            assert_eq!(refused, Err(code::INVALID_PARAMS), "{params}");
+        }
+        assert_eq!(Ask::from_request("logs.read", json!({})).unwrap_err().code, code::METHOD_NOT_FOUND);
+
+        let line = r#"{"folder":"made up"}"#;
+        let at: LogsAt = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&at).unwrap(), line);
+        for wrong in ["{}", r#"{"folder":1}"#, r#"{"folder":null}"#, r#"{"folder":"made up","more":1}"#] {
+            assert!(serde_json::from_str::<LogsAt>(wrong).is_err(), "{wrong}");
         }
     }
 

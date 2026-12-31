@@ -92,6 +92,8 @@ We ship OpenRGB 1.1 today (`build/dependencies.json`), and our client speaks up 
 
 Decision for stage 4: use the background service that [OpenRGB 1.0 and later](https://codeberg.org/OpenRGB/OpenRGB/releases) can install itself. Its notes say it listens on localhost only since 1.0rc3 hotfix 1. Not tested by us (spike C4). If C4 fails, setup adds a scheduled task that starts the bundled copy as SYSTEM. The guardian never starts it. It is optional: it comes and goes with the OpenRGB plugin, which is the only thing that talks to it ([lighting.md](lighting.md#4-the-openrgb-plugin)). Until stage 4, the C# service starts OpenRGB as today.
 
+**The core's log.** One file a day in `logs`, in the core's data folder (`core-2026-12-31.log`, days and times in UTC), 7 days, at most 10 MB each. Plugins' lines only go in while a day's file is under 6 MB, so the rest is the core's, and one plugin adds 2 MB a day at most (counted anew if the core restarts). What the user typed in for a plugin and what it keeps as a secret is hidden, and so is what looks like an address, a key or a device's id. That is a guess by its look: a short key that was never typed in can get through. The pipe's `logs.folder` says where the folder is. What a plugin prints (not what it logs) goes to its own `log.txt` as it is, with nothing hidden.
+
 **The core's last words.** The core notes in `last-words.txt`, in its data folder, which program listens on OpenRGB's port (proven, hidden, or why not), when the OpenRGB plugin started, how many devices that told of, and each refusal. No names of devices, no addresses, no keys, and a user's name in a path is left out. It stays under 1 MB and never leaves the PC by itself. The light test copies it into its report.
 
 ### What lives in the app
