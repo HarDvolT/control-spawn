@@ -563,6 +563,9 @@ mod tests {
         assert!(pc.take_back());
         assert_eq!(pc.sent(), []);
         pc.core.hub.heard(health(HealthState::Online), Duration::ZERO);
+        assert_eq!(pc.sent(), [], "it hasn't said yet what it shows");
+        let state = serde_json::from_value(json!({ "on": true, "brightness": 20 })).unwrap();
+        pc.core.hub.heard(Event::Light { device: lamp(), state }, Duration::ZERO);
         let back = LightState { brightness: Some(50.try_into().unwrap()), ..LightState::default() };
         assert_eq!(pc.sent(), [(lamp(), back)]);
     }
