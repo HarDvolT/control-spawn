@@ -140,7 +140,7 @@ pub trait Module: Send {
 - A change in Mi Home counts as by hand (`Outside`).
 - As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
 
-**Scenes** store requests, plus one fan mode that core sends to the guardian. All six of today's scenes stay and show everywhere: page, tray, search and widgets.
+**Scenes** store requests, plus one fan mode that core sends to the guardian. Until Rust drives the fans, a scene has no fan mode. All six of today's scenes stay and show everywhere: page, tray, search and widgets.
 
 **Rules** read as a sentence: *When* a game starts, *only if* it is night, *then* switch to Gaming, *and after that* go back when it ends.
 
