@@ -7,4 +7,4 @@ Know before you go on:
 - The preview's service talks only to our own window. A program that gets inside that window still gets through, and any program running as you can try that. It could, for one, change the router's address so that your router password is sent somewhere else.
 - The plugins' files are not checked for a signature yet.
 - Keys and passwords you typed into the unpacked preview have to be typed in again.
-- Uninstalling removes the preview's settings, keys and passwords. Windows may keep the folder C:\Windows\ServiceProfiles\ControlSpawnCore of the service's account. The next version of this installer has to delete that too.
+- Uninstalling removes the preview's settings, keys and passwords. Windows may hold on to part of the service account's own folder until the PC restarts. It is deleted then, and you can only install the preview again after that restart.

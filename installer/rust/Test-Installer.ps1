@@ -268,6 +268,25 @@ function Assert-SaysClose([string]$Version) {
     Assert ([bool](Select-String -LiteralPath "$Setups\setup-$Version.log" -SimpleMatch 'Close the other preview first.')) 'setup says to close the other preview'
 }
 
+# Windows' list for its next start, one line for each pair: what is deleted or renamed, and its new name.
+function Get-Pending {
+    $value = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PSObject.Properties['PendingFileRenameOperations']
+    if (!$value) { return }
+    $lines = @($value.Value)
+    for ($i = 0; $i -lt $lines.Count; $i += 2) {
+        $to = if ($i + 1 -lt $lines.Count) { $lines[$i + 1] } else { '' }
+        "$($lines[$i])|$to"
+    }
+}
+
+# What is still in a folder: a link itself, nothing behind it. Get-ChildItem -Recurse would go through a junction.
+function Get-Left([string]$Folder) {
+    foreach ($item in @(Get-ChildItem -LiteralPath $Folder -Force)) {
+        if ($item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Get-Left $item.FullName }
+        $item.FullName
+    }
+}
+
 $other = $null
 try {
     New-StandIn
@@ -397,6 +416,7 @@ try {
     foreach ($place in $profileFolder, "$profileFolder\AppData\Local") {
         if (Test-Path -LiteralPath $place) { New-Item -ItemType Junction -Path "$place\link-out" -Target $kept | Out-Null }
     }
+    $pendingBefore = @(Get-Pending)
     Start-Process -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$Setups\uninstall.log" -Wait
     # The uninstaller goes on in a copy of itself, which may take a moment longer.
     for ($try = 0; $try -lt 60 -and (Test-Path $app); $try++) { Start-Sleep -Seconds 1 }
@@ -406,18 +426,39 @@ try {
     Assert (!(Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Control Spawn Preview")) 'the Start menu folder is gone'
     Assert (!(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5B0E8C2A-9D47-4F16-A3C1-7E2B6D94F058}_is1')) 'it is off the list of installed programs'
     Assert (!(Get-Process -Name (@('controlspawn-core', 'ControlSpawn-Preview') + $plugins) -ErrorAction SilentlyContinue)) 'nothing of it runs'
-    # Windows can hold on to the account's registry until the next restart. Only that is let through: anything else that
-    # is left is a fault.
-    $left = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'"
-    if ($left -and $left.Loaded) {
-        $log = Join-Path $env:TEMP 'ControlSpawnPreview-setup.log'
-        Assert ([bool](Select-String -LiteralPath $log -SimpleMatch "It is in $profileFolder, Loaded: True" -Quiet)) 'the uninstaller tried to delete the profile'
-        Write-Host "NOT DONE YET: the account's profile stays until C7b ($profileFolder, Loaded: $($left.Loaded))"
-    } else {
-        Assert (!$left) "the service account's profile is gone"
-        Assert (!(Test-Path -LiteralPath $profileFolder)) "and so are its files, with the key for the locked passwords ($profileFolder)"
-    }
+    # Windows can hold on to the account's registry until the next restart. So there are two good ends: the profile is
+    # gone, or all that is left of it goes at that restart.
+    $record = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+    $added = @(Get-Pending | Where-Object { $_ -notin $pendingBefore })
+    Assert (!(Test-Path $record)) "Windows' record of the service account's profile is gone"
     Assert ((Test-Path -LiteralPath "$kept\keep.txt") -and (Get-Content "$kept\keep.txt") -eq 'not the profile''s') 'what a link in the profile led to is still there'
+    if (!(Test-Path -LiteralPath $profileFolder)) {
+        Assert (!(Get-CimInstance Win32_UserProfile -Filter "SID='$sid'")) "the service account's profile is gone"
+        Assert ($added.Count -eq 0) "nothing was put on the list for the next restart ($added)"
+        Write-Host "END: the profile and its files are gone, with the key for the locked passwords ($profileFolder)"
+    } else {
+        $log = Join-Path $env:TEMP 'ControlSpawnPreview-setup.log'
+        Assert ([bool](Select-String -LiteralPath $log -SimpleMatch 'goes at the next restart' -Quiet)) 'the uninstaller says that the rest goes at the next restart'
+        $ours = '^(\*\d+)?\\\?\?\\' + [regex]::Escape($profileFolder) + '(\\[^|]*)?\|$'
+        $foreign = @($added | Where-Object { $_ -notmatch $ours })
+        Assert ($foreign.Count -eq 0) "only what is in the profile was put on the list, to be deleted ($foreign)"
+        $listed = @($added | ForEach-Object { ($_ -replace '^(\*\d+)?\\\?\?\\', '').TrimEnd('|') })
+        $missing = @(@(Get-Left $profileFolder) + $profileFolder | Where-Object { $_ -notin $listed })
+        Assert ($missing.Count -eq 0) "all that is left is on the list (missing: $missing)"
+        $early = @(for ($i = 0; $i -lt $listed.Count; $i++) {
+            for ($j = $i + 1; $j -lt $listed.Count; $j++) {
+                if ($listed[$j].StartsWith("$($listed[$i])\", 'OrdinalIgnoreCase')) { $listed[$i]; break }
+            }
+        })
+        Assert ($early.Count -eq 0) "each folder comes after what is in it (too early: $early)"
+
+        Assert ((Invoke-Setup '0.0.2') -ne 0) 'a new setup says that it failed'
+        Assert ([bool](Select-String -LiteralPath "$Setups\setup-0.0.2.log" -SimpleMatch 'Restart the PC first.' -Quiet)) 'it says to restart the PC first'
+        Assert (!(Get-Service ControlSpawnCore -ErrorAction SilentlyContinue)) 'it made no service'
+        Assert (!(Test-Path $app) -and !(Test-Path $dataRoot)) 'and no program or data folder'
+        Write-Host "END: what is left of the profile goes at the next restart ($($listed.Count) on the list)."
+        Write-Host 'NOT TESTED: the restart itself. This runner cannot be restarted.'
+    }
 
     Write-Host '== today''s app'
     $after = @(Get-StandIn)

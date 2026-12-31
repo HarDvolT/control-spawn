@@ -24,9 +24,13 @@ $dropped = Join-Path $InstallDir 'dropped'
 $unchecked = 'unchecked'
 # An unpacked preview's core has the pipe that the service needs. Exit code 3, so that setup can say it too.
 $closeOther = 'Close the other preview first.'
+# Exit code 4. The .iss has the same words.
+$restartFirst = "Restart the PC first. Windows still has to delete what is left of the preview's old service profile when it starts, and would delete the new one with it."
 $dataRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Control Spawn Preview'
 $data = Join-Path $dataRoot 'core'
 $serviceName = 'ControlSpawnCore'
+# Where Windows puts the profile of the service's account.
+$ourProfile = Join-Path $env:SystemRoot "ServiceProfiles\$serviceName"
 $account = "NT SERVICE\$serviceName"
 $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
 $coreExe = 'controlspawn-core.exe'
@@ -370,12 +374,66 @@ function Dismount-Registry([string]$Sid) {
     }
 }
 
+# Before anything of the profile goes on the list for the restart: it has to be the one folder that is ours. The
+# comparison with $ourProfile also rules out an empty path, a drive's root, another place and another name.
+function Assert-OurProfile([string]$Folder, [string]$Recorded) {
+    if (!$Folder -or !$Recorded) { throw 'Windows names no folder for it.' }
+    $full = [IO.Path]::GetFullPath($Folder)
+    if ($full -ne [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Recorded))) { throw "$Folder is not where Windows has it ($Recorded)." }
+    if ($full -ne $ourProfile) { throw "$Folder is not $ourProfile." }
+    if (Test-Link $full) { throw "$Folder is a link." }
+}
+
+# Deletes what it can, from the inside out, and puts the rest on Windows' own list for its next start, which is then in
+# an order that works. A link is taken itself and never followed. False when something could not be put there.
+function Remove-AtRestart([IO.FileSystemInfo]$Item) {
+    $all = $true
+    $path = $Item.FullName
+    $isFolder = $Item -is [IO.DirectoryInfo]
+    if ($isFolder -and !($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        try {
+            foreach ($inner in @(Get-ChildItem -LiteralPath $path -Force)) {
+                if (!(Remove-AtRestart $inner)) { $all = $false }
+            }
+        } catch { Write-Warning "Could not look into ${path}: $_"; $all = $false }
+    }
+    try {
+        # A read-only file can't be deleted.
+        if ($Item.Attributes -band [IO.FileAttributes]::ReadOnly) { $Item.Attributes = $Item.Attributes -band -bnot [IO.FileAttributes]::ReadOnly }
+        if ($isFolder) { [IO.Directory]::Delete($path) } else { [IO.File]::Delete($path) }
+    } catch {
+        # No target: delete. 4: at the next start. \\?\ takes a path of any length.
+        if (![ControlSpawn.Restart]::MoveFileEx("\\?\$path", [IntPtr]::Zero, 4)) {
+            Write-Warning "$path can't be put on the list for the next restart (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+            $all = $false
+        }
+    }
+    return $all
+}
+
+# Whether something of our profile is still on that list. The restart would take a new install's profile with it.
+function Test-RestartPending {
+    $value = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PSObject.Properties['PendingFileRenameOperations']
+    if (!$value) { return $false }
+    # Pairs of lines: what, and its new name, which is empty for a delete. The last empty one can be missing.
+    $lines = @($value.Value)
+    for ($i = 0; $i -lt $lines.Count; $i += 2) {
+        if ($i + 1 -lt $lines.Count -and $lines[$i + 1]) { continue }
+        $path = $lines[$i] -replace '^(\*\d+)?\\\?\?\\', ''
+        if ($path -eq $ourProfile -or $path.StartsWith("$ourProfile\", 'OrdinalIgnoreCase')) { return $true }
+    }
+    return $false
+}
+
 # The account's profile holds what Windows keeps for the boxed plugins, and the key for the locked passwords. After the
-# service has ended, Windows can hold on to it for a while.
+# service has ended, Windows can hold on to it until the next restart.
 function Remove-Profile([string]$Sid) {
     $left = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
     if (!$left) { return }
     $folder = $left.LocalPath
+    # Read now: Windows' record can go while the files stay.
+    $record = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid"
+    $recorded = if (Test-Path $record) { (Get-ItemProperty $record).ProfileImagePath }
     Dismount-Registry $Sid
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
@@ -389,22 +447,20 @@ function Remove-Profile([string]$Sid) {
         }
         if ($clock.Elapsed.TotalSeconds -ge 5) {
             $why = if ($problem) { "$($problem[0])" } else { "$folder is still there." }
-            Write-Warning "The service's profile stays: $why"
+            Write-Warning "The service's profile can't be deleted yet: $why"
             break
         }
         Start-Sleep -Seconds 1
     }
-    # Who holds it: "Loaded" means Windows itself, with the account's registry. Else a program with a file open.
-    try {
-        $left = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
-        $loaded = if ($left) { $left.Loaded } else { 'no record of it any more' }
-        Write-Host "It is in $folder, Loaded: $loaded. Files in use:"
-        $shown = 0
-        foreach ($file in Get-ChildItem -LiteralPath $folder -Recurse -Force -File -ErrorAction SilentlyContinue) {
-            try { [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'None').Dispose() }
-            catch { Write-Host "$($file.FullName): $($_.Exception.InnerException.Message)"; if (++$shown -ge 10) { break } }
-        }
-    } catch { Write-Warning "Could not look into it: $_" }
+    Assert-OurProfile $folder $recorded
+    if (!('ControlSpawn.Restart' -as [type])) {
+        # The target is an IntPtr: PowerShell would hand a string an empty text instead of nothing.
+        Add-Type -Namespace ControlSpawn -Name Restart -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, IntPtr to, int flags);'
+    }
+    # With a file missing from the list the folder stays, and then so does Windows' record of it.
+    if (!(Remove-AtRestart (Get-Item -LiteralPath $folder -Force))) { Write-Warning "Part of the service's profile stays in $folder."; return }
+    if (Test-Path $record) { Remove-Item -LiteralPath $record -Recurse -Force }
+    Write-Host "What is left of the service's profile goes at the next restart: $folder"
 }
 
 function Uninstall-Core {
@@ -427,15 +483,19 @@ $code = 0
 try { Start-Transcript -LiteralPath (Join-Path $env:TEMP 'ControlSpawnPreview-setup.log') -Append | Out-Null } catch { Write-Warning "No log: $_" }
 try {
     switch ($Mode) {
-        # Before setup copies anything: is the service name free or ours, and its pipe not taken?
-        'Prepare' { Assert-InProgramFiles; Get-ServiceFolder | Out-Null; Assert-NoOtherCore; Remove-Folder $incoming; Remove-Folder $dropped }
+        # Before setup copies anything: no restart owed, is the service name free or ours, and its pipe not taken?
+        'Prepare' {
+            Assert-InProgramFiles
+            if (Test-RestartPending) { throw $restartFirst }
+            Get-ServiceFolder | Out-Null; Assert-NoOtherCore; Remove-Folder $incoming; Remove-Folder $dropped
+        }
         'Install' { Install-Core }
         'GoBack' { Restore-Previous }
         'Uninstall' { Uninstall-Core }
     }
 } catch {
     Write-Error -ErrorRecord $_ -ErrorAction Continue
-    $code = if ($_.Exception.Message.StartsWith($closeOther)) { 3 } else { 1 }
+    $code = if ($_.Exception.Message.StartsWith($closeOther)) { 3 } elseif ($_.Exception.Message -eq $restartFirst) { 4 } else { 1 }
 }
 try { Stop-Transcript | Out-Null } catch { Write-Verbose 'No log to close.' }
 if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }

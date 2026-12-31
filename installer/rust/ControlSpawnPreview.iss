@@ -79,11 +79,13 @@ begin
   Result := Code;
 end;
 
-// What to tell the user. 3 is the helper's word for an unpacked preview that is open. Logged for a silent setup.
+// What to tell the user. 3 is the helper's word for an unpacked preview that is open, 4 for a restart that is owed.
+// Logged for a silent setup.
 function WhatFailed(Code: Integer; const General: String): String;
 begin
   Result := General;
   if Code = 3 then Result := 'Close the other preview first.';
+  if Code = 4 then Result := 'Restart the PC first. Windows still has to delete what is left of the preview''s old service profile when it starts, and would delete the new one with it.';
   Log(Result);
 end;
 
