@@ -546,8 +546,14 @@ pub fn page(state: &State, log: &Log, now: Duration) -> Page {
     };
     let danger = open.iter().any(|e| e.trouble.severity == Severity::Danger);
     let current = open.into_iter().map(|e| {
-        let said = if e.unheard { "Can't be checked now. Seen " } else { "Since " };
-        item(e, format!("{said}{}", ago(e.since, now)), state.scale)
+        let ago = ago(e.since, now);
+        let when = match ago.as_str() {
+            _ if e.unheard => format!("Can't be checked now. Seen {ago}"),
+            // "Since just now" isn't said.
+            "just now" => "Just now".into(),
+            _ => format!("Since {ago}"),
+        };
+        item(e, when, state.scale)
     });
     let passed = |(e, over): (&Entry, Duration)| item(e, format!("Passed {}", ago(over, now)), state.scale);
     let mut lately: Vec<Item> = past.into_iter().map(passed).collect();
@@ -645,7 +651,10 @@ mod tests {
         assert_eq!((past.now.len(), past.lately[0].when.as_str()), (0, "Passed 1 minute ago"));
         // Long after, it is a new one.
         assert_eq!(log.update(&stuck, after(400), &muted).len(), 1);
-        assert_eq!(page(&stuck, &log, after(400)).now[0].when, "Since just now");
+        let new = page(&stuck, &log, after(400)).now.remove(0);
+        assert_eq!(new.when, "Just now");
+        // The screen reader hears the same.
+        assert!(new.spoken.ends_with(" Just now."), "{}", new.spoken);
     }
 
     #[test]

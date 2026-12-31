@@ -14,11 +14,7 @@ import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 import { Banner, EmptyCard, Bone, Notes, BannerRow, CardRow, EmptyRow } from "health.slint";
 import { AlertsPage, AlertRow, KindRow } from "alerts.slint";
 
-<<<<<<< HEAD
-export { AlertRow, KindRow, Look, SettingsRow, Stage,EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
-=======
-export { AlertRow, KindRow, Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
->>>>>>> origin/claude/alerts
+export { AlertRow, KindRow, Look, SettingsRow, Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -245,7 +241,7 @@ export component MainWindow inherits Window {
     in property <string> bell-name: "Alerts";
     callback mute(int, bool);
     callback tick();
-    // Page 8, the settings and About. No tab either, and it works while nobody answers.
+    // Page 9, the settings and About. No tab either, and it works while nobody answers.
     in property <SettingsRow> settings;
     in-out property <int> settings-view; // 0 the settings, 1 About
     in-out property <int> licence: -1; // the one whose text shows, or none
@@ -266,29 +262,21 @@ export component MainWindow inherits Window {
         root.form-fields = [];
         root.settings-view = view;
         root.licence = -1;
-        root.go-to(8);
+        root.go-to(9);
     }
     // Times on the alerts pass also when no news comes.
     Timer { interval: 1s; running: true; triggered => { root.tick(); } }
     private property <int> before; // where the bell was pressed
     private property <length> alerts-width: root.width < 1240px ? 420px : 460px;
     changed page => {
-<<<<<<< HEAD
-        if (root.page != 7 && root.page != 8) { root.before = root.page; }
-=======
-        if (root.page != 8) { root.before = root.page; }
->>>>>>> origin/claude/alerts
+        if (root.page != 8 && root.page != 9) { root.before = root.page; }
         root.details = false;
         root.turned();
     }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
     private property <bool> lighting: root.page == 3 && root.known;
-<<<<<<< HEAD
-    private property <bool> own: root.page == 7 || root.page == 8; // the bell's and the settings' need nobody
+    private property <bool> own: root.page == 8 || root.page == 9; // the bell's and the settings' need nobody
     private property <bool> beside: root.lighting || (root.page == 6 && root.known) || root.own;
-=======
-    private property <bool> beside: root.lighting || (root.page == 6 && root.known) || root.page == 8;
->>>>>>> origin/claude/alerts
     changed width => { Stage.window-width = root.width; }
     changed height => { Stage.window-height = root.height; }
     private property <float> closer: root.beside ? 1 : 0;
@@ -298,11 +286,8 @@ export component MainWindow inherits Window {
     private property <bool> narrow: root.width < 1240px;
     // Fans and temperatures come from today's service only.
     private property <bool> known: root.link == Link.live || root.link == Link.old || (root.core && (root.link == Link.core || root.link == Link.differs) && root.page != 0 && root.page != 2 && root.page != 6);
-<<<<<<< HEAD
-    private property <bool> warned: root.banner.title != "" && (root.known || root.page == 8) && root.page != 7;
-=======
-    private property <bool> warned: root.banner.title != "" && root.known && root.page >= 0 && root.page != 8;
->>>>>>> origin/claude/alerts
+    // The bell's page says it itself.
+    private property <bool> warned: root.banner.title != "" && (root.known || root.page == 9) && root.page != 8;
     // Where the panels of a page start.
     private property <length> top: root.warned ? 124px : root.low ? 84px : 104px;
     private property <bool> old: root.seen != "";
@@ -313,17 +298,13 @@ export component MainWindow inherits Window {
     key-pressed(event) => {
         if (event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K")) { root.open-search(); return accept; }
         if (event.modifiers.control && !event.modifiers.alt && (event.text == "z" || event.text == "Z") && root.undo != "") { root.take-back(); return accept; }
-<<<<<<< HEAD
-        if (event.text == Key.Escape && root.page == 7) { root.go-to(root.before); return accept; }
-        if (event.text == Key.Escape && root.page == 8) {
+        if (event.text == Key.Escape && root.page == 8) { root.go-to(root.before); return accept; }
+        if (event.text == Key.Escape && root.page == 9) {
             if (root.licence >= 0) { root.licence = -1; keys.focus(); }
             else if (root.settings-view == 1) { root.settings-view = 0; keys.focus(); }
             else { root.go-to(root.before); }
             return accept;
         }
-=======
-        if (event.text == Key.Escape && root.page == 8) { root.go-to(root.before); return accept; }
->>>>>>> origin/claude/alerts
         reject
     }
 
@@ -729,7 +710,7 @@ export component MainWindow inherits Window {
         mute(kind, off) => { root.mute(kind, off); }
     }
 
-    if root.page == 8: SettingsPage {
+    if root.page == 9: SettingsPage {
         width: 100%;
         height: 100%;
         low: root.low;
@@ -757,11 +738,7 @@ export component MainWindow inherits Window {
     }
 
     // Loading: nothing for 300 ms, then grey shapes where the page will be. No numbers.
-<<<<<<< HEAD
     if root.link == Link.connecting && root.slow && !root.own: Rectangle {
-=======
-    if root.link == Link.connecting && root.slow && root.page >= 0 && root.page != 8: Rectangle {
->>>>>>> origin/claude/alerts
         accessible-role: text;
         accessible-label: "Looking for your PC";
         Label { x: (parent.width - self.width) / 2; y: 84px; text: "Looking for your PC"; color: Look.soft; }
@@ -875,12 +852,12 @@ export component MainWindow inherits Window {
             x: about-us.x + about-us.width + 100px;
             width: 44px;
             border-radius: 12px;
-            background: root.page == 8 ? Look.fill : transparent;
+            background: root.page == 9 ? Look.fill : transparent;
             IconButton {
                 name: "Settings";
                 icon: @image-url("icons/settings.svg");
                 clicked => {
-                    if (root.page == 8) { root.go-to(root.before); } else { root.open-settings(0); }
+                    if (root.page == 9) { root.go-to(root.before); } else { root.open-settings(0); }
                 }
             }
         }
@@ -917,13 +894,8 @@ export component MainWindow inherits Window {
         }
     }
 
-<<<<<<< HEAD
     // What to do when there is nothing to show
     if !root.known && root.link != Link.connecting && !root.own: Glass {
-=======
-    // About, and what to do when there is nothing to show
-    if root.page < 0 || (!root.known && root.link != Link.connecting && root.page != 8): Glass {
->>>>>>> origin/claude/alerts
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 500px; // three buttons on one line
@@ -952,21 +924,14 @@ export component MainWindow inherits Window {
                 wrap: word-wrap;
                 overflow: clip;
             }
-<<<<<<< HEAD
             if root.details: Label { text: root.card.details; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
-            HorizontalLayout {
-=======
-            // Slint's licence asks for this.
-            if root.page < 0: HorizontalLayout { alignment: start; AboutSlint { width: 150px; height: 90px; } }
-            if root.page >= 0 && root.details: Label { text: root.card.details; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             // On a line of its own: a fourth button doesn't fit beside the others.
             if root.page == 0 && root.card.lights: HorizontalLayout {
                 alignment: start;
                 padding-top: 12px;
                 Button { text: "Go to Lighting"; main: true; clicked => { root.go-to(3); } }
             }
-            if root.page >= 0: HorizontalLayout {
->>>>>>> origin/claude/alerts
+            HorizontalLayout {
                 alignment: start;
                 padding-top: 12px;
                 spacing: 10px;
@@ -985,14 +950,9 @@ export component MainWindow inherits Window {
 
     // Ten seconds, by the clock in undo.rs. Beside a panel at the right, never over it.
     if root.undo != "": Glass {
-<<<<<<< HEAD
-        x: root.own ? max(32px, root.width - root.alerts-width - 48px - self.width) : root.page == 0 ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
-        y: root.height - 124px - 16px - self.height;
-=======
-        x: root.page == 8 ? max(32px, root.width - root.alerts-width - 48px - self.width) : root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
+        x: root.own ? max(32px, root.width - root.alerts-width - 48px - self.width) : root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
         // Above the card that says what is wrong, where the scenes are below it.
         y: root.page == 0 && !root.known ? 80px : root.page == 7 ? root.height - self.height - 16px : root.height - 124px - 16px - self.height;
->>>>>>> origin/claude/alerts
         width: 440px;
         height: taking.preferred-height;
         border-radius: 18px;

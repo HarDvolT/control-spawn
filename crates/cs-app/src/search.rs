@@ -7,11 +7,8 @@ use crate::devices::{self, Device};
 use crate::health::{self, COOLING, DEVICES, LIGHTING, OVERVIEW, PLUGINS, RULES, SCENES, Service, YOUR_PC};
 use crate::lighting::{self, EFFECTS, PART_NAMES, PARTS};
 use crate::scene::Light;
-<<<<<<< HEAD
-use crate::settings::SETTINGS;
-=======
 use crate::scenes;
->>>>>>> origin/claude/alerts
+use crate::settings::SETTINGS;
 use crate::state::State;
 use crate::view::Icon;
 

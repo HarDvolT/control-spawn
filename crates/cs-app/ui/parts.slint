@@ -104,11 +104,8 @@ export component Button inherits Rectangle {
     in property <bool> main;
     callback clicked();
     callback escaped();
-<<<<<<< HEAD
     callback reached(); // by the keyboard, so a list can scroll to it
-=======
     public function take-focus() { focus.focus(); }
->>>>>>> origin/claude/alerts
     height: 44px;
     border-radius: 14px;
     background: root.main ? (touch.has-hover ? #fff : Look.text) : touch.has-hover ? Look.fill-hover : Look.fill;

@@ -11,17 +11,13 @@
 //! `fan-stopped`, `device-silent` and `trouble`. `--mute fans,heat` shows those Windows notices switched off, for this
 //! run only.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
-<<<<<<< HEAD
-//! taken back: `scene`, `look`, `follow` or `lamp`.
-//! `--page 8` is the settings. `--degrees celsius` or `fahrenheit` and `--motion less` or `full` choose for this run only,
-//! and nothing is saved then. `--about` opens About, and `--licence 0` or `1` one of its texts. With `--pretend`,
-//! `--settings-state` takes `damaged`, `unsaved`, `tray`, `start-on`, `start-refused`, `no-start` or `windows-still`,
-//! several with commas between them.
-=======
 //! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
 //! that row of the Rules page, or with `-1` for a new one. `--page 7` is "Your scenes", and `--edit-scene` opens its form in
 //! the same way. `--scenes <count>` adds that many to those of the pretend core.
->>>>>>> origin/claude/alerts
+//! `--page 9` is the settings. `--degrees celsius` or `fahrenheit` and `--motion less` or `full` choose for this run only,
+//! and nothing is saved then. `--about` opens About, and `--licence 0` or `1` one of its texts. With `--pretend`,
+//! `--settings-state` takes `damaged`, `unsaved`, `tray`, `start-on`, `start-refused`, `no-start` or `windows-still`,
+//! several with commas between them.
 //! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
 //! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -60,6 +56,9 @@ use cs_app::view::{self, Home, Icon, Mood};
 use cs_ipc::core::{Ask, ClosedNote, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
 use cs_model::DeviceId;
 use cs_rules::{Rule, RuleId};
+#[cfg(windows)]
+use cs_win::motion::less_motion as windows_less;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -70,13 +69,8 @@ mod ui {
 }
 use ui::{
     AlertRow, BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, KindRow,
-<<<<<<< HEAD
-    LineRow, Link, Look, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleRow, SearchRow, SettingsRow, Stage,
-    TempRow,
-=======
-    LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow,
-    SearchRow, Stage, TempRow,
->>>>>>> origin/claude/alerts
+    LineRow, Link, Look, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow,
+    SceneRow, SearchRow, SettingsRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -231,12 +225,18 @@ struct Own {
     autostart: Option<Box<dyn Autostart>>,
 }
 
+/// Only Windows can be asked.
+#[cfg(not(windows))]
+fn windows_less() -> Option<bool> {
+    None
+}
+
 /// Reads the settings and takes what the command line chose over them.
 fn own_settings(pretend: bool, chosen: &Chosen) -> Result<Own, Failed> {
     let mut own = Own::default();
     own.facts.pretend = pretend;
-    // Nothing asks the real Windows yet, so only the pretend PC knows.
-    own.facts.windows_less = pretend.then_some(false);
+    // The pretend PC has its own Windows.
+    own.facts.windows_less = if pretend { Some(false) } else { windows_less() };
     if let Some(file) = settings::file().filter(|_| !pretend) {
         (own.facts.settings, own.facts.unreadable) = settings::load(&file);
         // What holds for one run only is never written down.
@@ -355,6 +355,7 @@ fn open(
     listen_to_your_pc(&window, &shown);
     listen_to_alerts(&window, &shown);
     listen_to_settings(&window, &shown);
+    listen_to_front(&window, &shown);
     // Before the first picture, and before anybody answers: the settings need nobody.
     shown.apply_motion(&window);
     shown.put_settings(&window, &shown.state());
@@ -542,7 +543,7 @@ impl Shown {
             state.clock = Some(Clock::now());
             lighting::use_core(&mut state);
         }
-        state.scale = self.own().facts.settings.scale;
+        state.scale = self.scale();
         put_plugins(window, &state);
         put(window, view::home(&state));
         window.set_link(match health::link(&state) {
@@ -554,9 +555,6 @@ impl Shown {
             health::Link::Differs => Link::Differs,
         });
         put_cooling(window, cooling::cooling(&state));
-<<<<<<< HEAD
-        put_rules(window, rules::page(&state), state.scale);
-=======
         self.put_rules(window, &state);
         self.put_rule_form(window, &state);
         self.put_scenes(window, &state);
@@ -564,7 +562,6 @@ impl Shown {
         if let Some(list) = refill(&window.get_notes(), notes) {
             window.set_notes(list);
         }
->>>>>>> origin/claude/alerts
         put_look(window, &state);
         self.ring(&state);
         self.draw(window, &state);
@@ -620,7 +617,7 @@ impl Shown {
             }
             asking.clone()
         };
-        put_rules(window, page, asked.as_ref());
+        put_rules(window, page, asked.as_ref(), state.scale);
     }
 
     /// Nothing while no rule is being made. Without the core it stays, with the last list there was.
@@ -754,6 +751,20 @@ impl Shown {
         window.global::<Look>().set_still(still);
     }
 
+    /// Windows' wish can change while the window is open. The pretend PC's stays as it was made.
+    fn ask_windows(&self, window: &MainWindow) {
+        {
+            let mut own = self.own();
+            let now = windows_less();
+            if own.facts.pretend || own.facts.windows_less == now {
+                return;
+            }
+            own.facts.windows_less = now;
+        }
+        self.apply_motion(window);
+        self.put_settings(window, &self.state());
+    }
+
     /// Changes a setting, saves it at once and shows what follows from it.
     fn change_settings(&self, window: &MainWindow, change: impl FnOnce(&mut Settings)) {
         {
@@ -773,6 +784,10 @@ impl Shown {
         } else {
             self.show(window, state);
         }
+    }
+
+    fn scale(&self) -> Scale {
+        self.own().facts.settings.scale
     }
 
     fn own(&self) -> MutexGuard<'_, Own> {
@@ -1039,6 +1054,19 @@ fn listen_to_alerts(window: &MainWindow, shown: &Arc<Shown>) {
             shown.put_alerts(window, &state);
         },
     );
+}
+
+/// Asks Windows about motion when the window comes to the front, and not on a timer.
+fn listen_to_front(window: &MainWindow, shown: &Arc<Shown>) {
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.window().on_winit_window_event(move |_, event| {
+        if matches!(event, winit::event::WindowEvent::Focused(true))
+            && let Some(window) = weak.upgrade()
+        {
+            shown.ask_windows(&window);
+        }
+        EventResult::Propagate
+    });
 }
 
 /// The settings page and About.
@@ -1843,7 +1871,7 @@ fn put_plugins(window: &MainWindow, state: &State) {
     window.set_core(state.core.is_some());
     let found = lighting::found(state).into_iter();
     let found = found.map(|part| {
-        let (name, words) = (part.name.into(), part.words.into());
+        let (name, words) = (part.name.into(), state.scale.rewrite(&part.words).into());
         FoundRow { name, words, trouble: part.trouble, asks: part.asks }
     });
     window.set_found(ModelRc::new(found.collect::<VecModel<_>>()));
@@ -1852,7 +1880,7 @@ fn put_plugins(window: &MainWindow, state: &State) {
     window.set_can_colour(setter.is_some());
     if let Some(setter) = setter {
         window.set_colours(setter.core);
-        window.set_colours_words(setter.words.into());
+        window.set_colours_words(state.scale.rewrite(&setter.words).into());
         window.set_colours_trouble(setter.trouble);
     }
     let rows = plugins::rows(state).into_iter();
@@ -1960,27 +1988,16 @@ fn put_cooling(window: &MainWindow, cooling: Cooling) {
     window.set_cooling_mode(cooling.mode.into());
 }
 
-<<<<<<< HEAD
-/// The Rules page. It has no callbacks: nothing on it can be changed. A rule's limits are kept in Celsius, and only
-/// its words are turned over.
-fn put_rules(window: &MainWindow, page: rules::Page, scale: Scale) {
-    let rows = page.rows.into_iter().map(|row| RuleRow {
-        sentence: scale.rewrite(&row.sentence).into(),
-=======
-fn put_rules(window: &MainWindow, page: rules::Page, asked: Option<&RuleId>) {
+/// The list of the Rules page. A rule's limits are kept in Celsius, and only its words are turned over.
+fn put_rules(window: &MainWindow, page: rules::Page, asked: Option<&RuleId>, scale: Scale) {
     let rows = page.rows.into_iter().map(|row| RuleRow {
         asks: asked == Some(&row.id),
-        sentence: row.sentence.into(),
->>>>>>> origin/claude/alerts
+        sentence: scale.rewrite(&row.sentence).into(),
         on: row.on,
         last: scale.rewrite(&row.last).into(),
         note: row.note.into(),
-<<<<<<< HEAD
-        spoken: scale.rewrite(&row.spoken).into(),
-=======
         can_change: row.can_change,
-        spoken: row.spoken.into(),
->>>>>>> origin/claude/alerts
+        spoken: scale.rewrite(&row.spoken).into(),
     });
     // The same list is filled again, so the keyboard keeps its place in it.
     if let Some(list) = refill(&window.get_rules(), rows.collect()) {
@@ -2114,10 +2131,13 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
                     core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot), CoreLink::Fine),
                     core::News::Gone => shown.heard_core(&window, None, gone),
                     core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
-                    core::News::Refused(why) => window.set_hint(why.into()),
+                    // A plugin's reason may name a temperature, here and below.
+                    core::News::Refused(why) => window.set_hint(shown.scale().rewrite(&why).into()),
                     core::News::Saved { rule, refused } => shown.heard_saved(&window, &rule, refused),
                     core::News::SavedScene { scene, refused } => shown.heard_saved_scene(&window, &scene, refused),
-                    core::News::Started(started) => window.set_hint(scenes::left(&started).into()),
+                    core::News::Started(started) => {
+                        window.set_hint(shown.scale().rewrite(&scenes::left(&started)).into());
+                    }
                 })
                 .is_ok()
         });

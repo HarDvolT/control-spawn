@@ -18,7 +18,7 @@ use crate::state::State;
 const MOST: u64 = 64 * 1024;
 
 /// The page, as the window numbers it.
-pub const SETTINGS: i32 = 8;
+pub const SETTINGS: i32 = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -139,7 +139,7 @@ impl Autostart for PretendAutostart {
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
     pub settings: Settings,
-    /// Windows asks programs to hold still. None when nobody could ask it, which is so on every real PC for now.
+    /// Windows asks programs to hold still. None when it couldn't be asked: not Windows, or no answer.
     pub windows_less: Option<bool>,
     pub tray: bool,
     /// None where nothing can start the window with Windows.
@@ -184,10 +184,13 @@ pub fn page(facts: &Facts, state: &State) -> Page {
     let says = |scale: Scale| now.map_or(scale.symbol().to_owned(), |t| scale.short(t));
     let motion_words = match (settings.less_motion, facts.windows_less) {
         (Some(true), _) => "Colours jump and panels don't glide, whatever Windows says.",
-        (Some(false), _) => "Colours and panels glide, whatever Windows says.",
+        // Slint follows Windows by itself, so the choice here is sure only for the lights.
+        (Some(false), Some(true)) => "The lights fade. Windows asks for less motion, so panels may still hold still.",
+        (Some(false), Some(false)) => "Colours and panels glide.",
+        (Some(false), None) => "The lights fade. This preview couldn't ask Windows, so panels may hold still.",
         (None, Some(true)) => "Windows asks for less motion, so colours jump and panels don't glide.",
         (None, Some(false)) => "Windows lets things move, so colours and panels glide.",
-        (None, None) => "This preview can't ask Windows yet, so the lights fade until you choose.",
+        (None, None) => "This preview couldn't ask Windows, so the lights fade until you choose.",
     };
     let tray_words = match (facts.tray, settings.close_to_tray) {
         (false, _) => "There is no tray icon yet, so closing the window ends it. Your choice is kept for later.",
@@ -350,6 +353,23 @@ mod tests {
             let facts = Facts { settings, windows_less: windows, ..Facts::default() };
             assert_eq!((facts.still(), page(&facts, &state).motion), (still, motion), "{chosen:?} {windows:?}");
         }
+    }
+
+    #[test]
+    fn the_page_promises_only_what_is_sure() {
+        let words = |less_motion, windows_less| {
+            let settings = Settings { less_motion, ..Settings::default() };
+            page(&Facts { settings, windows_less, ..Facts::default() }, &State::default()).motion_words
+        };
+        assert!(words(Some(false), Some(true)).contains("may still hold still"));
+        assert!(!words(Some(false), None).contains("panels glide"));
+        // Only without an answer does it say that Windows couldn't be asked.
+        for chosen in [None, Some(true), Some(false)] {
+            for windows in [Some(true), Some(false)] {
+                assert!(!words(chosen, windows).contains("couldn't ask"), "{chosen:?} {windows:?}");
+            }
+        }
+        assert!(words(None, None).contains("couldn't ask Windows"));
     }
 
     #[test]
