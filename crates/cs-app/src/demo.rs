@@ -1,8 +1,12 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
-use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
-use cs_model::{Battery, CapabilityKind, LightState, Network, PartKind, Pointer, Zone as LightZone, Zones};
+use std::sync::Arc;
 
+use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
+use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Switch, Zone as LightZone, Zones};
+use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
+
+use crate::history::{self, History, Reading, WEEK};
 use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
@@ -45,8 +49,12 @@ pub fn state(scene: &str) -> State {
         kelvin: None,
         device_id: None,
     };
-    State {
+    let mut pc = State {
         alone: false,
+        timestamp: String::new(),
+        samples: Vec::new(),
+        history_is_delta: false,
+        history: Default::default(),
         system: System {
             cpu_temp: Some(48.0),
             cpu_load: Some(22.0),
@@ -79,7 +87,124 @@ pub fn state(scene: &str) -> State {
         automations: Some(Automations { scene: Some(scene.into()) }),
         health: Health { mock: true, fan_failsafe_active: false, handback: Some("Armed".into()) },
         core: Some(plugins()),
+        rules: Some(rules(PRETEND_RULES)),
+    };
+    pc.history = Arc::new(readings(&pc, WEEK));
+    pc
+}
+
+/// Made-up readings, a minute apart, that end at what the pretend PC says now. With less than a week they are what
+/// today's service would have.
+pub fn readings(pc: &State, keeps: i64) -> History {
+    let mut now = history::current(pc);
+    if keeps < WEEK {
+        now.retain(|(reading, ..)| reading.in_service_history());
     }
+    let end = 1_800_000_000;
+    let mut all = History::new(keeps, 90);
+    for minute in (0..=keeps / 60).rev() {
+        // The PC slept a few minutes ago, and was off every night.
+        if (12..15).contains(&minute) || (540..1020).contains(&(minute % 1440)) {
+            continue;
+        }
+        let m = minute as f64;
+        // Zero at the last minute, so the chart ends where the numbers are.
+        let wave = (m / 7.0).sin() * 0.6 + (m / 2.3).sin() * 0.25 + (m / 41.0).sin() * 0.5;
+        let values = now.iter().map(|(reading, _, value)| {
+            // The graphics card didn't answer for a moment.
+            let lost = *reading == Reading::GpuTemp && (20..23).contains(&minute);
+            let swing = if *reading == Reading::Board { 0.04 } else { 0.15 };
+            (*reading, value.filter(|_| !lost).map(|v| v * (1.0 + swing * wave)))
+        });
+        all.add(end - minute * 60, values);
+    }
+    all
+}
+
+/// Another scene of the same pretend PC. A plug that was turned off stays off: no scene turns one on.
+pub fn choose(before: &State, scene: &str) -> State {
+    let mut after = state(scene);
+    let devices = before.core.iter().flat_map(|core| &core.devices);
+    for plug in devices.filter(|d| d.switch.is_some_and(|s| s.on == Some(false))) {
+        turn_off(&mut after, &plug.id);
+    }
+    after
+}
+
+/// "Turn off" of the pretend PC. As with a real plug, nothing here turns one on.
+pub fn turn_off(state: &mut State, plug: &DeviceId) {
+    let devices = state.core.iter_mut().flat_map(|core| &mut core.devices);
+    for device in devices.filter(|d| d.id == *plug) {
+        if let Some(was) = device.switch {
+            device.switch = Switch::new(Some(false), Some(0), was.celsius()).ok();
+        }
+    }
+}
+
+/// How many pretend rules differ from each other.
+const PRETEND_RULES: usize = 9;
+
+/// Pretend rules, as many as asked for: the same nine again and again, to look at none, one or thirty.
+pub fn rules(count: usize) -> RuleList {
+    let names = [
+        (DESK, "the desk lamp"),
+        (ROOM, "the room lamp"),
+        (FRYER, "the air fryer"),
+        (FLOOR, "the floor lamp in the far corner beside the tall bookshelf in the living room"),
+        ("gpu", "the graphics card's temperature"),
+        ("room", "the temperature in the small room at the back of the house"),
+    ];
+    let names = names.into_iter().map(|(id, name)| (id.to_owned(), name.to_owned())).collect();
+    let nine = nine_rules().unwrap_or_default();
+    let rules = nine.iter().cycle().take(count).enumerate().filter_map(|(i, seen)| {
+        let id = format!("r{}", i + 1).parse().ok()?;
+        Some(SeenRule { rule: Rule { id, ..seen.rule.clone() }, last: seen.last.clone() })
+    });
+    RuleList { rules: rules.collect(), names }
+}
+
+const DESK: &str = "com.controlspawn.yeelight:pretend-desk";
+const ROOM: &str = "com.controlspawn.yeelight:pretend-room";
+const FLOOR: &str = "com.controlspawn.yeelight:pretend-floor";
+const FRYER: &str = "com.controlspawn.mihome:pretend-fryer";
+
+/// None only if one of the made-up values is wrong, and a test counts them.
+fn nine_rules() -> Option<Vec<SeenRule>> {
+    let set = |device: &str| device.parse::<DeviceId>().ok().map(SetDevice::new);
+    let over = |reading: &str, limit, minutes| When::ReadingOver { reading: reading.into(), limit, minutes, unit: "°C".into() };
+    let scene = |name: &str| Do::Scene(name.into());
+    let seen = |when, action, then, enabled, last| -> Option<SeenRule> {
+        let id = "r".parse().ok()?;
+        Some(SeenRule { rule: Rule { id, enabled, when, action, then }, last })
+    };
+    let at = |time: &str| time.parse().ok().map(When::Time);
+    let ended = |at: &str, why| Last::Ended { at: at.into(), why };
+    use WhenOver::{GoBackAfterMinutes, GoBackWhenItEnds, Stay};
+
+    let off = SetDevice { on: Some(false), ..set(DESK)? };
+    let bright = SetDevice { brightness: Some(100.try_into().ok()?), kelvin: Some(5000.try_into().ok()?), ..set(DESK)? };
+    let green =
+        SetDevice { on: Some(true), brightness: Some(100.try_into().ok()?), color: Some("#00C864".parse().ok()?), ..set(ROOM)? };
+    let red = SetDevice { color: Some("#FF0000".parse().ok()?), ..set(ROOM)? };
+    let lit = SetDevice { on: Some(true), ..set(FLOOR)? };
+    let done = When::Device(DeviceEvent { device: FRYER.parse().ok()?, event: "done".into() });
+    let photo = When::ProgramRuns("photoedit.exe".into());
+    // Unbroken, to see that a long file name wraps.
+    let long = When::ProgramRuns("a-photo-tool-with-a-very-long-file-name-and-no-spaces-at-all-version-2026.exe".into());
+
+    [
+        seen(When::PcLocked, Do::Set(off), GoBackWhenItEnds, true, ended("today at 12:10", Why::Over)),
+        seen(at("23:00")?, scene("Night"), Stay, true, Last::Ran { at: "yesterday at 23:00".into() }),
+        seen(photo, Do::Set(bright), GoBackWhenItEnds, true, Last::Running { since: "14:05".into() }),
+        seen(done, Do::Set(green), GoBackAfterMinutes(2), true, ended("today at 12:42", Why::TimeUp)),
+        seen(over("gpu", 80.0, 5), Do::Set(red), GoBackWhenItEnds, true, Last::NotYet),
+        seen(over("room", 28.0, 10), Do::Set(lit), GoBackWhenItEnds, true, Last::NoReading),
+        seen(When::GameRuns, scene("Gaming"), GoBackWhenItEnds, false, Last::NotYet),
+        seen(at("7:00")?, scene("Focus"), Stay, true, Last::NoScene),
+        seen(long, scene("Work"), GoBackWhenItEnds, true, Last::Waits),
+    ]
+    .into_iter()
+    .collect()
 }
 
 fn plugins() -> Snapshot {
@@ -118,6 +243,8 @@ fn plugins() -> Snapshot {
     }
     let router = device("com.controlspawn.zlt:pretend", "5G router", "ZLT X17M", vec![CapabilityKind::Network]);
     let router = router.map(|router| Device { network, ..router });
+    let plug = device("com.example.plug:pretend", "Coffee machine", "Pretend plug", vec![CapabilityKind::Switch]);
+    let plug = plug.map(|plug| Device { switch: Switch::new(Some(true), Some(1200), Some(38)).ok(), ..plug });
     let lights = [
         (
             "board",
@@ -162,7 +289,7 @@ fn plugins() -> Snapshot {
         running("com.controlspawn.zlt", "ZLT 5G router", form),
     ];
     Snapshot {
-        devices: mouse.into_iter().chain(router).chain(lights).collect(),
+        devices: mouse.into_iter().chain(router).chain(plug).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
         // The window has no scene buttons yet.
         scenes: Vec::new(),
@@ -172,6 +299,7 @@ fn plugins() -> Snapshot {
             look: core::LightsLook::default(),
             own: Default::default(),
             parts: crate::lighting::PARTS.map(crate::lighting::named).to_vec(),
+            left_alone: Vec::new(),
             waits: None,
             // The board's third connector has no lights.
             connectors: "com.controlspawn.openrgb:board"
@@ -224,5 +352,51 @@ fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
         ],
         part_looks: (scene == "Movie").then(|| looks.into_iter().collect()),
         core_looks: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices;
+
+    #[test]
+    fn the_pretend_plug_goes_off_and_stays_off() {
+        let plug = |state: &State| {
+            let room = devices::in_the_room(state).into_iter();
+            room.filter(|d| d.row.icon == crate::view::Icon::Plug).collect::<Vec<_>>()
+        };
+        let mut pc = state("Gaming");
+        let before = plug(&pc);
+        assert_eq!(before.len(), 1);
+        let id = before[0].panel.plug.clone().unwrap();
+
+        turn_off(&mut pc, &id);
+        for pc in [choose(&pc, "Night"), pc] {
+            let off = plug(&pc).remove(0);
+            assert_eq!((off.row.value.as_str(), off.panel.says.as_str(), off.panel.plug), ("Off", "Off", None));
+        }
+    }
+
+    #[test]
+    fn the_pretend_pc_draws_every_range_with_its_gaps() {
+        let pc = state("Gaming");
+        for range in history::RANGES {
+            for reading in [Reading::CpuTemp, Reading::Hotspot, Reading::Fan(7), Reading::Download] {
+                let chart = history::page(&pc, reading, range).chart;
+                assert!(chart.empty.is_empty() && chart.path.matches('M').count() > 1, "{reading:?} {range:?}");
+            }
+        }
+        let short = State { history: Arc::new(readings(&pc, history::HOUR)), ..pc };
+        let day = history::page(&short, Reading::CpuTemp, history::Range::Day).chart;
+        assert!(day.path.is_empty() && day.empty.contains("one hour"), "{}", day.empty);
+        let hotspot = history::page(&short, Reading::Hotspot, history::Range::HalfHour).chart;
+        assert!(hotspot.empty.contains("no history of this reading"), "{}", hotspot.empty);
+    }
+
+    #[test]
+    fn a_scene_leaves_a_plug_that_is_on_alone() {
+        let night = choose(&state("Gaming"), "Night");
+        assert_eq!(night, state("Night"));
     }
 }

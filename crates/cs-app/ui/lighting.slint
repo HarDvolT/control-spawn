@@ -5,7 +5,7 @@ export struct EffectRow { name: string, c0: color, c1: color, c2: color, c3: col
 export struct FoundRow { name: string, words: string, trouble: bool, asks: bool }
 // A connector where the user can say how many lights hang on it.
 export struct ConnectorRow { key: string, name: string, words: string, limit: string, trouble: bool }
-export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool, missing: bool }
+export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool, missing: bool, left-alone: bool }
 
 component Swatch inherits Rectangle {
     in property <color> colour;
@@ -261,7 +261,7 @@ export component LightingPage inherits Rectangle {
                     horizontal-stretch: 1;
                     Label { text: root.part < 0 ? "Whole PC" : root.names[root.part]; font-size: 24px; font-weight: 500; }
                     Label {
-                        text: root.part < 0 ? "Click a dot to pick one part" : root.look.missing ? "No lights found here" : root.look.own ? "Has its own look" : "Follows the whole PC";
+                        text: root.part < 0 ? "Click a dot to pick one part" : root.look.left-alone ? "Keeps its own colours for now" : root.look.missing ? "No lights found here" : root.look.own ? "Has its own look" : "Follows the whole PC";
                         font-size: 14px;
                         color: Look.muted;
                     }

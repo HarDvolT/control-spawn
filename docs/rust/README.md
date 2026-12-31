@@ -3,14 +3,25 @@
 Status: plan, 2026-12-30.
 The ground work is written: the shared types and messages, the part that runs plugins (`cs-plugin-host`), the kit for plugin authors (`cs-plugin-sdk`) and the Yeelight plugin.
 They work together in tests, against a pretend lamp.
-A WLED plugin for one light strip is written too, and was only tried against a pretend strip.
+Plugins for WLED strips, Govee and Nanoleaf lights and Shelly plugs are written too, and were only tried against pretend devices.
+A plug can only be turned off, never on.
+For LIFX bulbs and QMK keyboards only the messages are written, as libraries that nothing uses yet.
 The sandbox (`cs-win`) passes its tests on GitHub's Windows machine, with a test program inside it.
-The new window (`cs-app`) has its Home, Devices, Cooling, Lighting and Plugins pages.
+The new window (`cs-app`) has all its pages: Home, Devices, Cooling, Lighting, Rules and Plugins, and a page Your PC with each reading over time.
 They show what today's service knows.
 Cooling only shows: temperatures, fan speeds, modes and curves.
+Your PC shows up to an hour, because today's service keeps no more.
+On the Lighting page each part of the PC can have a look of its own, tried with a pretend OpenRGB only.
+The core checks which program is behind OpenRGB's port before it sends a colour. One that Windows hides is shown but not changed. It refuses what a device would save to its own memory, as far as OpenRGB tells ([the limits](lighting.md#what-fits)). The lights of the PC's memory are shown and left alone until they had a test of their own.
+Rules shows pretend rules only, until the core keeps real ones.
 The core (`cs-core`) runs the plugins and decides who controls a lamp.
-For now it is a program that the window starts, not a service.
+It is a program that the window starts, or a low-rights service set up by an unsigned preview installer that only CI runs.
 No real lamp was tried, and nothing in it touches fans.
+The part that decides about the fans (`cs-guardian`) is written and was only tried against a pretend chip. Nothing runs it yet.
+The same holds for the part of FanGuard that decides (`cs-fanguard`): it has no driver, pipe or program yet.
+Both together passed 100,000 days of pretend time with random faults, on a pretend chip.
+The part that decides about updates (`cs-updater`) is written, and nothing calls it yet.
+`cs migrate` shows what would come over from today's settings, and changes nothing.
 The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk.
 The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
 
@@ -23,6 +34,8 @@ The goal: an app open to everyone, that each person makes fit their own PC and g
 | [core-and-plugins.md](core-and-plugins.md) | Services, pipes, who's in control, rules, plugin sandbox, SDK, handover from C# |
 | [lighting.md](lighting.md) | The PC's lights as plugins: OpenRGB first, then our own, one driver for each device |
 | [first-plugin.md](first-plugin.md) | Write your first plugin, and test it |
+| [plugins-for-users.md](plugins-for-users.md) | For people who use the plugins: what each one does, and what to type in |
+| [make-a-case.md](make-a-case.md) | Make a picture of your own case for the app, and share it |
 | [peripherals.md](peripherals.md) | Mice, keyboards, headsets: what the app draws, USB access, safety, brands in order |
 | [other-pcs.md](other-pcs.md) | What works on any PC, readings, verified boards, the picture of the user's PC, plugins from others |
 | [app.md](app.md) | UI toolkit, 3D scene, design system, UX rules, budgets |

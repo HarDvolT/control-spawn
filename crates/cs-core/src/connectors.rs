@@ -13,7 +13,7 @@ use cs_model::{DeviceId, MOST_LIGHTS, PluginId};
 pub type At = (DeviceId, u8);
 
 /// A connector as it is now, on a device that answers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
     pub lights: u16,
     pub most: u16,
@@ -30,7 +30,7 @@ pub enum Step {
     Try {
         at: At,
         lights: u16,
-        most: u16,
+        seen: Seen,
         ticket: u32,
     },
     /// The try is over. Take back what wasn't used, and don't tell the plugin again.
@@ -105,7 +105,7 @@ impl Tries {
                 self.last_ticket = self.last_ticket.wrapping_add(1);
                 self.pending = Some((at.clone(), self.last_ticket));
                 asked.state = Tried::Trying;
-                return Step::Try { at: at.clone(), lights: asked.lights, most: seen.most, ticket: self.last_ticket };
+                return Step::Try { at: at.clone(), lights: asked.lights, seen, ticket: self.last_ticket };
             }
         }
         Step::Rest
@@ -155,7 +155,7 @@ mod tests {
         /// The number of the try that starts now.
         fn starts(&mut self, seen: Option<Seen>) -> u32 {
             match self.step(seen) {
-                Step::Try { lights: 30, most: 120, ticket, .. } => ticket,
+                Step::Try { lights: 30, seen: Seen { most: 120, .. }, ticket, .. } => ticket,
                 other => panic!("no try: {other:?}"),
             }
         }

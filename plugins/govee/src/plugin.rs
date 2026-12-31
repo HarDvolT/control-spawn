@@ -113,9 +113,13 @@ struct Wanted {
 
 impl Wanted {
     /// "Off" drops everything else that was waiting: it could switch the light on again.
+    /// For the same reason nothing joins an unsent "off", unless it says "on".
     fn add(&mut self, set: &LightState) {
         if set.on == Some(false) {
             *self = Self { on: Some(false), ..Self::default() };
+            return;
+        }
+        if self.on == Some(false) && set.on.is_none() {
             return;
         }
         let color = set.color.map(|c| Tone::Colour(Colour::rgb(c.r, c.g, c.b)));

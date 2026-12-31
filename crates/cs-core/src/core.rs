@@ -27,10 +27,11 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::connectors::{At, Step, Tries};
 use crate::desk::Question;
+use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
 use crate::lights::Lights;
 use crate::scenes::{Refused, SavedScenes};
-use crate::service::{self, Resize, Resizes};
+use crate::service::{self, Resizes, Rules};
 use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
@@ -96,10 +97,14 @@ pub struct Core {
     scenes: Option<SavedScenes>,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
-    /// Somebody else sets them, so we don't.
+    /// Somebody else sets them, or we may not, so we don't.
     waits: Option<String>,
     /// Read by the thread that talks to OpenRGB. Without it, no colour gets through.
     may_colour: Arc<AtomicBool>,
+    /// Set by that thread: OpenRGB is shown, but may not be told anything.
+    hidden: Arc<AtomicBool>,
+    /// What `hidden` was when we last looked around.
+    saw_hidden: bool,
     /// When OpenRGB hears how many lights hang on a connector.
     tries: Tries,
     /// For each plugin that talks to OpenRGB: the one such message its thread lets through.
@@ -135,6 +140,8 @@ impl Core {
             looks_around_at: Moment::ZERO,
             waits: None,
             may_colour: Arc::default(),
+            hidden: Arc::default(),
+            saw_hidden: false,
             tries: Tries::default(),
             resizes: BTreeMap::new(),
             ticker: Ticker::start(),
@@ -160,6 +167,11 @@ impl Core {
     /// Before the plugins, and only for tests: everybody else has it in the usual place.
     pub fn find_openrgb_at(&mut self, address: SocketAddr) {
         self.openrgb = address;
+    }
+
+    /// Before the plugins, and only for tests: the PC's memory gets colours too.
+    pub fn colour_memory_too(&mut self) {
+        self.lights.memory_too = true;
     }
 
     /// Before the plugins. Without it, nothing can be typed in for them.
@@ -197,10 +209,12 @@ impl Core {
         }
         if let Some(LocalService::OpenRgb) = manifest.permissions.local_service {
             let (address, may, answers) = (self.openrgb, self.may_colour.clone(), orders.clone());
+            let (hidden, memory_too) = (self.hidden.clone(), self.lights.memory_too);
             let resizes = Arc::<Resizes>::default();
             self.resizes.insert(id.clone(), resizes.clone());
             self.open_desk(&id, Desk::Service, move |questions| {
-                service::answer(address, &may, &resizes, &questions, &answers);
+                let rules = Rules { colours: &may, resizes: &resizes, memory_too };
+                service::answer(address, &rules, &hidden, &questions, &answers);
             });
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
@@ -236,6 +250,7 @@ impl Core {
                 // The hub only passes the lights on, and these follow from its devices.
                 if let Some(lights) = &mut snapshot.lights {
                     lights.parts = self.lights.found();
+                    lights.left_alone = self.lights.left_alone();
                 }
                 self.snapshots.send_replace(Arc::new(snapshot));
             }
@@ -268,10 +283,14 @@ impl Core {
     }
 
     fn look_around(&mut self) {
-        if !self.chosen.on || self.now() < self.looks_around_at {
+        // It is set before the plugin hears about such a program, so this is noticed before its devices get a colour.
+        let hidden = self.hidden.load(Ordering::Relaxed);
+        if !self.chosen.on || (self.now() < self.looks_around_at && hidden == self.saw_hidden) {
             return;
         }
-        let waits = self.others_light.as_ref().and_then(|others| others());
+        self.saw_hidden = hidden;
+        let others = self.others_light.as_ref().and_then(|others| others());
+        let waits = others.or_else(|| hidden.then(|| service::HIDDEN.to_owned()));
         let shows = waits.is_none();
         self.looks_around_at = self.now() + if shows { LOOKS_CLOSELY_EVERY } else { LOOKS_AROUND_EVERY };
         if waits != self.waits || self.may_colour.load(Ordering::Relaxed) != shows {
@@ -291,7 +310,8 @@ impl Core {
         let waits = self.waits.clone().filter(|_| *on);
         // The parts are filled in when the news goes out, and the hub has the connectors from [`Core::set_connectors`].
         let (look, own, from_scene) = (look.clone(), own.clone(), self.chosen.from_scene.clone());
-        self.hub.lights(wire::Lights { on: *on, look, own, parts: Vec::new(), waits, connectors: Vec::new(), from_scene });
+        let (parts, left_alone, connectors) = Default::default();
+        self.hub.lights(wire::Lights { on: *on, look, own, parts, left_alone, waits, connectors, from_scene });
     }
 
     /// Has OpenRGB told how many lights hang on a connector, when that is due. See [`crate::connectors`].
@@ -308,7 +328,7 @@ impl Core {
                 Step::Over(plugin) => {
                     self.order(&plugin, Order::Settings(self.settings_of(&plugin)));
                 }
-                Step::Try { at: (device, zone), lights, most, ticket } => {
+                Step::Try { at: (device, zone), lights, seen, ticket } => {
                     // Kept before it goes out. If we end in between, it isn't sent a second time.
                     if self.save_lights().is_err() {
                         self.tries.not_sent(&mut self.chosen.connectors);
@@ -319,7 +339,13 @@ impl Core {
                     }
                     let plugin = device.plugin();
                     let Some(resizes) = self.resizes.get(plugin) else { break };
-                    resizes.allow(Resize { zone: zone.into(), lights: lights.into(), most: most.into() });
+                    resizes.allow(Resize {
+                        zone: zone.into(),
+                        lights: lights.into(),
+                        before: seen.lights.into(),
+                        most: seen.most.into(),
+                        others: seen.others as u32,
+                    });
                     let mut settings = self.settings_of(plugin);
                     let resize = json!({ "device": device.local(), "zone": zone, "lights": lights, "try": ticket });
                     settings.insert("resize".into(), resize);
@@ -759,6 +785,7 @@ mod tests {
     /// A core whose lights are on, and whose memory and board rest for a minute. Says when they were last tried.
     fn resting() -> (Core, Moment) {
         let (mut core, _) = Core::new();
+        core.colour_memory_too();
         core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
         core.set_lights(true, LightsLook::default()).unwrap();
         core.look_around();

@@ -1,0 +1,4 @@
+0{"jsonrpc":"2.0","id":2,"method":"device.add","params":{"id":"part-1","name":"Board","model":"made-up","capabilities":["zones@1"]}}
+{"jsonrpc":"2.0","method":"state.update","params":{"device":"part-1","capability":"zones@1","state":{"part":"board","zones":[{"name":"Edge","lights":12},{"name":"Connector 1","lights":0,"most":120}]}}}
+{"jsonrpc":"2.0","id":3,"method":"service.request","params":{"fresh":true,"message":"4f52","waitMs":100}}
+!answer

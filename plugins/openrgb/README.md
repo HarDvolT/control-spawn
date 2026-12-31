@@ -6,6 +6,8 @@ It opens no connection. The app connects to OpenRGB, sends the bytes and hands t
 
 **As a plugin it finds the lights, passes on the colours that the core draws, and tells OpenRGB how many lights hang on a connector when the user said so.** The core lets colour and resize messages through only when the user switched that on and today's app doesn't run: two programs at once would make the lights flicker.
 
+**When Windows won't show the core which program listens,** such as one started by today's app or by Windows, the lights are found and shown but can't be changed. The core then passes on only the messages that ask about them ([how](../../docs/rust/lighting.md#who-listens)).
+
 ## Tested or not
 
 | What | State |
@@ -16,7 +18,7 @@ It opens no connection. The app connects to OpenRGB, sends the bytes and hands t
 | OpenRGB 1.0 | Not run. Its protocol document is the same as that of 1.1 |
 | OpenRGB 0.8 and older | Not run. Only the pretend server |
 | **Real lights**, OpenRGB on Windows, the owner's PC | **Not tested at all** |
-| The plugin with the app's core | Automatic tests with a pretend OpenRGB on a real connection: not there yet, found, a longer list, closed, and back again. Colours reach every device, also after OpenRGB forgot them, and none go out while today's app has the lights |
+| The plugin with the app's core | Automatic tests with a pretend OpenRGB on a real connection: not there yet, found, a longer list, closed, and back again. Colours reach every device, also after OpenRGB forgot them, and none go out while today's app has the lights. A pretend check that calls OpenRGB hidden, then proven: only questions first, then a new connection and the list again before the first colour |
 | The plugin in its sandbox | On GitHub's Windows machine, with a pretend OpenRGB |
 
 ## What it can do
@@ -62,8 +64,8 @@ Version 6 gives each device a fixed number, so a device can't be mixed up when t
 2. If nothing comes within `reply_timeout`, call `no_answer`. `NoGreeting` means: new connection, then `connect_oldest`.
 3. After `Event::ListChanged`: `refresh`, at most once a second. Don't reconnect, that makes the lights flash.
 4. An error from `receive` or `no_answer`, or `NoAnswer` from `refresh`, ends the connection. Wait 5 s, as today, and start over.
-5. For colours, after `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`.
-6. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses. Don't try again and again: each try sets the device up again.
+5. For colours, after `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`. A device with a mode that saves is asked again first, with `check`, when its last answer is 2 s old.
+6. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses, and nothing when it needs longer, so look a few times. Don't try again and again: each try sets the device up again.
 
 Names and serial numbers come from the server as they are. The plugin makes a device's name from them that stays the same after a restart, and never passes on a serial number.
 

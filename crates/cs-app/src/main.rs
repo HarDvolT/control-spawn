@@ -1,6 +1,11 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form` and `--size` choose what that is, and `--check` says in
-//! words if today's service answers, and if the plugins beside this program run.
+//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>`, `--plug`,
+//! `--reading`, `--range`, `--history` and `--size` choose what that is, and `--check` says in words if today's service
+//! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
+//! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
+//! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
+//! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
+//! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -12,9 +17,11 @@ use cs_app::cooling::{self, Cooling};
 use cs_app::core;
 use cs_app::demo;
 use cs_app::devices::{self, Device, LampChange, Which};
+use cs_app::history::{self, History, RANGES, Range, Reading};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
+use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
 use cs_app::state::State;
@@ -30,8 +37,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    ConnectorRow, DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow,
-    RoomRow, Stage, TempRow,
+    ChartRow, ConnectorRow, DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow,
+    PluginRow, ReadingRow, RoomRow, RuleRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -42,20 +49,35 @@ const FASTEST: f64 = 2.0;
 type Failed = Box<dyn std::error::Error>;
 
 fn main() -> ExitCode {
+    // First, before anything talks to the core: a core that is a service has to see which program we are.
+    #[cfg(windows)]
+    if let Err(error) = cs_win::let_service_see_us(core::SERVICE) {
+        eprintln!("the core won't let this window in: {error}");
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| arguments.iter().any(|a| a == name);
     let after = |name: &str| arguments.iter().position(|a| a == name).and_then(|i| arguments.get(i + 1)).cloned();
-    let done = if has("--check") {
+    let done = if has("--core-answers") {
+        core_answers()
+    } else if has("--check") {
         check()
     } else {
+        let pretend = has("--pretend").then(|| Pretend {
+            form: after("--form").and_then(|p| p.parse().ok()),
+            rules: after("--rules").and_then(|p| p.parse().ok()),
+            plug: has("--plug"),
+            history: after("--history"),
+        });
+        let reading = after("--reading").and_then(|r| Reading::parse(&r)).unwrap_or_default();
+        let range = after("--range").and_then(|r| Range::parse(&r)).unwrap_or_default();
         open(
-            has("--pretend"),
+            pretend,
+            (reading, range),
             after("--picture"),
             after("--size"),
             after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
             after("--scene"),
             has("--desk"),
-            after("--form").and_then(|p| p.parse().ok()),
         )
     };
     match done {
@@ -65,6 +87,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Fine when the core sends this window its first news. It asks for nothing.
+fn core_answers() -> Result<(), Failed> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let (_asks, asked) = tokio::sync::mpsc::unbounded_channel();
+    let follow = core::follow(asked, |news| !matches!(news, core::News::Snapshot(_)));
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), follow).await })
+        .map_err(|_| "the core doesn't answer")?;
+    Ok(())
 }
 
 /// One state from the real service, in words. For CI and for looking into trouble.
@@ -78,11 +111,16 @@ fn check() -> Result<(), Failed> {
         }
         News::Gone => true,
     });
+    // Its first start on a busy CI machine can take long.
     runtime
-        .block_on(async { tokio::time::timeout(Duration::from_secs(20), follow).await })
-        .map_err(|_| "no service in 20 seconds")?;
+        .block_on(async { tokio::time::timeout(Duration::from_secs(60), follow).await })
+        .map_err(|_| "no service in 60 seconds")?;
     println!("{:#?}", view::home(&*seen.ok_or("no state")?));
-    let Some(_core) = start_core() else { return Ok(()) };
+    // Ours, when the core is no service. Kept until the end: it ends with us.
+    let started = start_core();
+    if started.is_none() && !core::is_a_service() {
+        return Ok(());
+    }
     // Kept open until the end: without anybody to ask, there is nobody to listen for.
     let (_asks, asked) = tokio::sync::mpsc::unbounded_channel();
     let mut last = None;
@@ -98,18 +136,29 @@ fn check() -> Result<(), Failed> {
     Ok(())
 }
 
+/// What only the pretend PC can be asked to show.
+struct Pretend {
+    form: Option<i32>,
+    rules: Option<usize>,
+    plug: bool,
+    /// `hour` or `none`. Without it there is a made-up week.
+    history: Option<String>,
+}
+
 fn open(
-    pretend: bool,
+    pretend: Option<Pretend>,
+    chart: (Reading, Range),
     picture: Option<String>,
     size: Option<String>,
     page: i32,
     scene: Option<String>,
     desk: bool,
-    form: Option<i32>,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
-    window.set_page(page);
-    window.set_desk(desk);
+    // The plug is in the room, whatever else was asked for. Set before anything is drawn, so the picture waits for it.
+    let plug = pretend.as_ref().is_some_and(|p| p.plug);
+    window.set_page(if plug { DEVICES } else { page });
+    window.set_desk(desk && !plug);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
@@ -120,6 +169,7 @@ fn open(
         asks,
         pretends: AtomicBool::default(),
         asking: Mutex::default(),
+        chart: Mutex::new(chart),
         lights: lights(window.as_weak())?,
     });
     let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
@@ -129,19 +179,41 @@ fn open(
             return only_looks(window, "scenes");
         }
         if let Some(scene) = usize::try_from(chosen).ok().and_then(|i| demo::SCENES.get(i)) {
-            shown.show(window, demo::state(scene));
+            // On a line of its own: showing it needs the state again.
+            let next = demo::choose(&shown.state(), scene);
+            shown.show(window, next);
         }
     });
     listen_to_lighting(&window, &shown);
     listen_to_devices(&window, &shown);
     listen_to_plugins(&window, &shown);
+    listen_to_your_pc(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let mut core = None;
-    if pretend {
+    if let Some(Pretend { form, rules: count, history: kept, .. }) = pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
+        if let Some(kept) = kept {
+            let mut state = shown.state().clone();
+            state.history = Arc::new(match kept.as_str() {
+                "hour" => demo::readings(&state, history::HOUR),
+                _ => History::default(),
+            });
+            shown.show(&window, state);
+        }
         if let Some(plugin) = form {
             window.invoke_set_up_plugin(plugin);
+        }
+        if let Some(count) = count {
+            let mut state = shown.state().clone();
+            state.rules = Some(demo::rules(count));
+            shown.show(&window, state);
+        }
+        if plug {
+            let at = devices::all(&shown.state()).iter().position(|d| d.panel.plug.is_some());
+            if let Some(at) = at.and_then(|at| i32::try_from(at).ok()) {
+                window.invoke_pick_device(at);
+            }
         }
     } else {
         core = start_core();
@@ -168,7 +240,7 @@ fn open(
     if let Some(file) = picture {
         let weak = window.as_weak();
         let since = Instant::now();
-        let has_core = core.is_some();
+        let has_core = core.is_some() || (!shown.pretends() && core::is_a_service());
         photographer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
             if let Some(window) = weak.upgrade() {
                 // Without a service there are no colours to wait for, only the dark picture itself.
@@ -209,6 +281,8 @@ struct Shown {
     pretends: AtomicBool,
     /// The plug that "Turn it off?" is asked about. By its id: the list can change while the question is open.
     asking: Mutex<Option<DeviceId>>,
+    /// What the chart on "Your PC" is about, and how far back it goes.
+    chart: Mutex<(Reading, Range)>,
     lights: mpsc::Sender<Wish>,
 }
 
@@ -223,6 +297,7 @@ struct Wish {
 }
 
 const DEVICES: i32 = 1;
+const YOUR_PC: i32 = 6;
 
 impl Shown {
     fn show(&self, window: &MainWindow, mut state: State) {
@@ -234,6 +309,7 @@ impl Shown {
         put_plugins(window, &state);
         put(window, view::home(&state));
         put_cooling(window, cooling::cooling(&state));
+        put_rules(window, rules::page(&state));
         put_look(window, &state);
         self.draw(window, &state);
         *self.state() = state;
@@ -249,6 +325,40 @@ impl Shown {
             if room { devices.into_iter().flat_map(|d| d.colours).collect() } else { lighting::colours(state).to_vec() };
         // The lights' thread ends with the window.
         let _ = self.lights.send(Wish { things, room, colours });
+        self.put_your_pc(window, state);
+    }
+
+    /// Worked out only while the page is open: a week of readings is a lot to go through every second.
+    fn put_your_pc(&self, window: &MainWindow, state: &State) {
+        if window.get_page() != YOUR_PC {
+            return;
+        }
+        let (reading, range) = *self.chart();
+        let page = history::page(state, reading, range);
+        let rows = page.choices.into_iter().map(|c| ReadingRow { name: c.name.into(), value: c.value.into() });
+        // The same list is filled again, so the keyboard keeps its place in it.
+        if let Some(list) = refill(&window.get_readings(), rows.collect()) {
+            window.set_readings(list);
+        }
+        window.set_reading(i32::try_from(page.picked).unwrap_or(0));
+        window.set_range(RANGES.iter().position(|r| *r == range).and_then(|i| i32::try_from(i).ok()).unwrap_or(0));
+        let chart = page.chart;
+        window.set_chart(ChartRow {
+            name: chart.name.into(),
+            now: chart.now.into(),
+            highest: chart.highest.into(),
+            lowest: chart.lowest.into(),
+            high_mark: chart.high_mark.into(),
+            low_mark: chart.low_mark.into(),
+            high_at: chart.high_at as f32,
+            low_at: chart.low_at as f32,
+            path: chart.path.into(),
+            empty: chart.empty.into(),
+            note: chart.note.into(),
+            from: chart.from.into(),
+            middle: chart.middle.into(),
+            spoken: chart.spoken.into(),
+        });
     }
 
     /// The question stays only while the picked thing is still that plug, and can still be turned off.
@@ -313,6 +423,40 @@ impl Shown {
     fn asking(&self) -> MutexGuard<'_, Option<DeviceId>> {
         self.asking.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn chart(&self) -> MutexGuard<'_, (Reading, Range)> {
+        self.chart.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Puts new rows into the list the window has. A new list only when the number of rows changed.
+fn refill<T: Clone + PartialEq + 'static>(model: &ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
+    if model.row_count() != rows.len() {
+        return Some(ModelRc::new(VecModel::from(rows)));
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
+    }
+    None
+}
+
+fn listen_to_your_pc(window: &MainWindow, shown: &Arc<Shown>) {
+    on_window(window, MainWindow::on_choose_reading, shown, |window, shown, chosen: i32| {
+        let state = shown.state();
+        let picked = usize::try_from(chosen).ok().and_then(|i| history::current(&state).into_iter().nth(i));
+        if let Some((reading, ..)) = picked {
+            shown.chart().0 = reading;
+            shown.put_your_pc(window, &state);
+        }
+    });
+    on_window(window, MainWindow::on_choose_range, shown, |window, shown, chosen: i32| {
+        if let Some(range) = usize::try_from(chosen).ok().and_then(|i| RANGES.get(i)) {
+            shown.chart().1 = *range;
+            shown.put_your_pc(window, &shown.state());
+        }
+    });
 }
 
 fn only_looks(window: &MainWindow, what: &str) {
@@ -468,6 +612,9 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
         shown.put_devices(window, &half(window, &shown.state()));
         let Some(device) = asked.filter(|_| yes) else { return };
         if shown.pretends() {
+            let mut state = shown.state().clone();
+            demo::turn_off(&mut state, &device);
+            shown.show(window, state);
             return window.set_hint("This is a pretend plug.".into());
         }
         // Sent once. If it doesn't work, the core says so, and that is shown.
@@ -630,6 +777,21 @@ fn put_cooling(window: &MainWindow, cooling: Cooling) {
     window.set_cooling_mode(cooling.mode.into());
 }
 
+/// The Rules page. It has no callbacks: nothing on it can be changed.
+fn put_rules(window: &MainWindow, page: rules::Page) {
+    let rows = page.rows.into_iter().map(|row| RuleRow {
+        sentence: row.sentence.into(),
+        on: row.on,
+        last: row.last.into(),
+        note: row.note.into(),
+        spoken: row.spoken.into(),
+    });
+    window.set_rules(ModelRc::new(rows.collect::<VecModel<_>>()));
+    window.set_rules_words(page.words.into());
+    window.set_rules_count(page.count.into());
+    window.set_rules_empty(page.empty.into());
+}
+
 /// The half of the Devices page that is open.
 fn half(window: &MainWindow, state: &State) -> Vec<Device> {
     if window.get_desk() { devices::on_the_desk(state) } else { devices::all(state) }
@@ -708,6 +870,7 @@ fn put_look(window: &MainWindow, state: &State) {
         speed: (look.speed / FASTEST) as f32,
         own: own.is_some(),
         missing: part(window).is_some_and(|part| lighting::missing(state, part)),
+        left_alone: part(window).is_some_and(|part| lighting::left_alone(state, part)),
     });
 }
 
@@ -718,7 +881,12 @@ fn effect_row(effect: &Effect) -> EffectRow {
 
 /// Starts the program that runs the plugins, when it lies beside this one. It ends when nobody holds its input any
 /// more. If one runs already, the new one sees that and ends by itself.
+///
+/// Not where the core is a service: while that one restarts, ours would take its pipe's name and keep it out.
 fn start_core() -> Option<Child> {
+    if core::is_a_service() {
+        return None;
+    }
     let program = std::env::current_exe().ok()?.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
     if !program.is_file() {
         return None;

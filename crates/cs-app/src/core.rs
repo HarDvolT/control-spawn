@@ -19,6 +19,20 @@ pub enum News {
     Gone,
 }
 
+/// The core's service, where installer/rust set one up.
+pub const SERVICE: &str = "ControlSpawnCore";
+
+/// Whether the core of this PC is a service. When Windows can't say, it counts as one: that is the careful answer.
+#[cfg(windows)]
+pub fn is_a_service() -> bool {
+    cs_win::service_installed(SERVICE).unwrap_or(true)
+}
+
+#[cfg(not(windows))]
+pub fn is_a_service() -> bool {
+    false
+}
+
 const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// A mouse can move a slider a thousand times a second. The core gets one change in this time.
 const GATHER: Duration = Duration::from_millis(20);
@@ -123,9 +137,10 @@ fn merged(old: &LightState, new: &LightState) -> LightSet {
     LightSet::new(merged).unwrap_or_default()
 }
 
+/// A service's pipe has to be the service's own. See [`cs_win::open_core_pipe`].
 #[cfg(windows)]
 async fn open() -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-    tokio::net::windows::named_pipe::ClientOptions::new().open(format!(r"\\.\pipe\{}", cs_ipc::core::PIPE_NAME))
+    cs_win::open_core_pipe(&format!(r"\\.\pipe\{}", cs_ipc::core::PIPE_NAME), SERVICE)
 }
 
 #[cfg(not(windows))]
@@ -187,8 +202,8 @@ mod tests {
         });
         assert_eq!(end.await.unwrap(), End::NobodyLeft);
         let look = LightsLook::default();
-        let (own, from_scene) = Default::default();
-        let lights = Lights { on: false, look, own, parts: Vec::new(), waits: None, connectors: Vec::new(), from_scene };
+        let (own, parts, left_alone, connectors, from_scene) = Default::default();
+        let lights = Lights { on: false, look, own, parts, left_alone, waits: None, connectors, from_scene };
         let first = Snapshot { lights: Some(lights), scenes: cs_core::scenes::six(), ..Snapshot::default() };
         assert_eq!(heard, [News::Snapshot(first), News::Refused("That device isn't there any more.".into())]);
         core.abort();
