@@ -16,8 +16,8 @@ $theirs = (Join-Path $env:ProgramFiles 'Control Spawn'), (Join-Path $env:Program
 $account = 'NT SERVICE\ControlSpawnCore'
 $plugins = 'logitech', 'mihome', 'openrgb', 'yeelight', 'zlt'
 
-function Assert([bool]$True, [string]$What) {
-    if (!$True) { throw "FAILED: $What" }
+function Assert([bool]$Holds, [string]$What) {
+    if (!$Holds) { throw "FAILED: $What" }
     Write-Host "ok: $What"
 }
 
