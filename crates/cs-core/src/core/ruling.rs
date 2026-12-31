@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::{Core, not_kept};
 use crate::rules::{Held, Journal, Lit, Noted, NotedRun, Now, SavedRules, Surroundings, overlay};
+use crate::scenes::same;
 use crate::store::{SavedLights, Store};
 
 /// `cs-rules` counts on this.
@@ -177,6 +178,10 @@ impl Core {
         self.rules.journal = store.rule_state();
         self.rules.written = self.rules.journal.write();
         let list = self.rules.list().to_vec();
+        // The user may have picked something newer, in a run that couldn't read or write this file. That stays.
+        let shown = self.chosen.from_scene.names();
+        let shows = |rule: &Rule| matches!(&rule.action, Do::Scene(name) if shown.iter().any(|shown| same(shown, name)));
+        self.rules.journal.lights.take_if(|lit| !list.iter().any(|rule| rule.id == lit.rule && shows(rule)));
         // Nothing runs yet, so nothing can end here.
         let _ = self.rules.engine.set_rules(self.hub.control(), list);
         self.tell_rules();
@@ -461,7 +466,7 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use cs_ipc::core::{Ask, LightPart, LightsLook, PartLook, RuleName, SceneLamps, SceneLights};
+    use cs_ipc::core::{Ask, LightPart, LightsLook, PartLook, RuleName, SceneLamps, SceneLights, SceneName};
     use cs_model::{CapabilityKind, PartKind, PluginId};
     use cs_plugin_host::{Event, State};
     use cs_plugin_protocol::messages::HealthState;
@@ -1033,6 +1038,36 @@ pub(crate) mod tests {
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.wanted(), pc.pc_lights()), (OVER, Some(50), 1.0));
         assert_eq!(pc.sent().len(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_scene_picked_while_the_file_could_not_be_read_stays() {
+        let (world, folder) = (Pretend::at(NOON), folder("unread"));
+        let mut pc = Pc::new(&world, Some(&folder), 50);
+        pc.save(locked_dims());
+        world.lock(true);
+        pc.tick(1);
+        drop(pc);
+
+        // A folder in its place can't be read.
+        let (file, away) = (folder.join("rules-state.json"), folder.join("away.json"));
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        world.lock(false);
+        let mut pc = Pc::new(&world, Some(&folder), 10);
+        pc.tick(1);
+        pc.ask(Ask::StartScene(SceneName { name: "Bright".into() })).unwrap();
+        pc.tick(1);
+        drop(pc);
+
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        let mut pc = Pc::new(&world, Some(&folder), 90);
+        pc.tick(1);
+        pc.tick(1);
+        assert_eq!((pc.state("r"), pc.pc_lights()), (OVER, 0.9));
+        assert!(pc.sent().iter().all(|(_, set)| set.brightness.is_none()), "the lamp stays as bright as it is");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
