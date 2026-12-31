@@ -67,10 +67,11 @@ function Get-ServiceFolder {
 
 # Stops the core, and keeps it stopped until Start-Core. A core that failed is started again by Windows after 5, 15 or 60
 # seconds. That would come in the middle of our work, and only a disabled service stays down.
-function Stop-Core {
+# -Leaving: for the uninstaller, which can meet a service that is marked for deletion already (1072).
+function Stop-Core([switch]$Leaving) {
     $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     if ($service) {
-        Invoke-Sc @('config', $serviceName, 'start=', 'disabled')
+        try { Invoke-Sc @('config', $serviceName, 'start=', 'disabled') } catch { if (!$Leaving -or $LASTEXITCODE -ne 1072) { throw } }
         # Not Stop-Service: it gives up on a service that is just starting.
         $clock = [Diagnostics.Stopwatch]::StartNew(); $why = ''
         for ($service.Refresh(); $service.Status -ne 'Stopped'; $service.Refresh()) {
@@ -358,6 +359,10 @@ function Restore-Previous {
     if (!(Start-Core $previous)) {
         $earlier = $script:trouble
         Stop-Core
+        # A setup that was cut off can have left no newer version, or half of one.
+        foreach ($needed in $coreExe, $windowExe) {
+            if (!(Test-Path -LiteralPath (Join-Path $current $needed))) { throw "The earlier version failed its check, and there is no newer one. $earlier" }
+        }
         $runs = Start-Core $current
         Assert-NoOtherCore
         if (!$runs) { throw "Neither version passed its check. Earlier: $earlier Newer: $script:trouble" }
@@ -540,7 +545,7 @@ function Remove-Profile([string]$Sid, [bool]$Alone) {
 function Uninstall-Core {
     $sid = $null
     if ($null -ne (Get-ServiceFolder)) { $sid = Get-CoreSid }
-    Stop-Core
+    Stop-Core -Leaving
     if (Test-Path $serviceKey) {
         & "$env:SystemRoot\System32\sc.exe" delete $serviceName | Out-Host
         # 1072: marked for deletion already. Windows removes it when the last window on it closes.
@@ -572,7 +577,7 @@ try {
     $code = if ($_.Exception.Message.StartsWith($closeOther)) { 3 } elseif ($_.Exception.Message -eq $restartFirst) { 4 } else { 1 }
 }
 # Whatever went wrong, a service that stays behind starts with Windows again.
-if ($Mode -in 'Install', 'GoBack' -and (Test-Path $serviceKey) -and (Get-ItemProperty $serviceKey).Start -eq 4) {
+if (($code -ne 0 -or $Mode -in 'Install', 'GoBack') -and (Test-Path $serviceKey) -and (Get-ItemProperty $serviceKey).Start -eq 4) {
     try { if (Get-ServiceFolder) { Invoke-Sc @('config', $serviceName, 'start=', 'auto') } } catch { Write-Warning "$_" }
 }
 try { Stop-Transcript | Out-Null } catch { Write-Verbose 'No log to close.' }

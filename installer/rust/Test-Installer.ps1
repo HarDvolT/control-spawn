@@ -581,6 +581,21 @@ try {
         Write-Host 'NOT TESTED: the restart itself. This runner cannot be restarted.'
     }
 
+    Write-Host '== a second uninstall while Windows still holds the service'
+    # An open Services window does that. The service is made by hand, because the real one is gone by now.
+    & sc.exe create ControlSpawnCore binPath= "$app\current\controlspawn-core.exe" obj= $account start= demand | Out-Host
+    Assert ($LASTEXITCODE -eq 0) 'the service was made'
+    $handle = (Get-Service ControlSpawnCore).ServiceHandle
+    try {
+        foreach ($time in 'first', 'second') {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\Configure-Preview.ps1" -Mode Uninstall -InstallDir $app | Out-Host
+            Assert ($LASTEXITCODE -eq 0) "the $time uninstall works"
+            Assert (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\ControlSpawnCore') 'Windows still holds the service'
+        }
+    } finally { $handle.Dispose() }
+    for ($try = 0; $try -lt 20 -and (Get-Service ControlSpawnCore -ErrorAction SilentlyContinue); $try++) { Start-Sleep -Seconds 1 }
+    Assert (!(Get-Service ControlSpawnCore -ErrorAction SilentlyContinue)) 'it goes when nothing holds it any more'
+
     Write-Host '== today''s app'
     $after = @(Get-StandIn)
     $changes = @(Compare-Object $before $after)
