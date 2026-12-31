@@ -47,7 +47,7 @@ pub mod prelude {
     pub use crate::{Device, Error, Host, Plugin, Result, Settings};
     pub use cs_model::{
         Appliance, Battery, Brightness, CapabilityKind, Kelvin, LightSet, LightState, Network, PartKind, Phase, Pointer, Rgb,
-        Zone, Zones,
+        Switch, Zone, Zones,
     };
     pub use cs_plugin_protocol::messages::{HealthState, HidDevice, LogLevel};
 }
@@ -114,6 +114,13 @@ pub trait Plugin: Send + 'static {
     /// Show these colours: one for each light, zone after zone, as you told the app with [`Host::zones`]. This comes up to
     /// 60 times a second for each device, and the next one waits until you are done.
     fn colors(&mut self, _host: &Host, _device: &str, _colors: &[Rgb]) -> impl Future<Output = Result<()>> + Send {
+        async { Err(Error::Unsupported) }
+    }
+
+    /// A person pressed "Turn off" for a `switch@1` plug. Turn it off once, and say what it shows with
+    /// [`Host::switch`]. Don't try again later: an error is shown to them, and that is the end of it. You have 5
+    /// seconds. Nothing in the app can turn a plug on, and your plugin mustn't either.
+    fn switch_off(&mut self, _host: &Host, _device: &str) -> impl Future<Output = Result<()>> + Send {
         async { Err(Error::Unsupported) }
     }
 

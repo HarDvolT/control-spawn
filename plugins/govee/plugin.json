@@ -1,0 +1,11 @@
+{
+  "id": "com.controlspawn.govee",
+  "name": "Govee",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["light@1"] },
+  "permissions": { "network.lan": true },
+  "backend": { "run": "govee.exe" }
+}
