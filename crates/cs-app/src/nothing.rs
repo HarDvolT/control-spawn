@@ -25,6 +25,7 @@ const BRANDS: &[&str] = &[
     "iCUE",
     "Intel",
     "ITE",
+    "LIFX",
     "Logitech",
     "Mi Home",
     "Nanoleaf",

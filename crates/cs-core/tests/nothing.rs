@@ -44,6 +44,7 @@ const BRANDS: &[&str] = &[
     "iCUE",
     "Intel",
     "ITE",
+    "LIFX",
     "Logitech",
     "Mi Home",
     "Nanoleaf",
@@ -82,7 +83,9 @@ fn found<'a>(text: &str, list: &[&'a str]) -> Vec<&'a str> {
     list.iter().copied().filter(|name| text.contains(&words(name))).collect()
 }
 
+/// The key of the scenes' lamps is no lamp that somebody found.
 fn names_nothing(text: &str) {
+    let text = &text.replace("\"lamps\":", "");
     let named = [found(text, BRANDS), found(text, UNFOUND)].concat();
     assert!(named.is_empty(), "{named:?} in {text}");
 }
@@ -332,12 +335,12 @@ async fn what_is_asked_of_nothing_is_refused_in_plain_words() {
     let chosen = |s: &Snapshot| s.lights.as_ref().is_some_and(|l| l.on && l.look.effect == "Fire");
     window.until(chosen).await;
 
-    // The core has no rules and no scenes to ask for yet.
+    // The core has no rules to ask for yet.
     let unknown = "The core doesn't know that request.";
     let gone = "That device isn't there any more.";
     let nobody = "com.example.nobody:1";
     for (method, params, why) in [
-        ("scene.set", json!({ "scene": "Nowhere" }), unknown),
+        ("scene.start", json!({ "name": "Nowhere" }), "There is no scene with that name."),
         ("rule.run", json!({ "rule": "nowhere" }), unknown),
         ("lights.set", json!({ "on": true, "look": look("Nowhere") }), "This version doesn't know that effect."),
         ("light.set", json!({ "device": nobody, "set": { "on": true } }), gone),
