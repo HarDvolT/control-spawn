@@ -40,11 +40,20 @@ pub(crate) fn duty_byte(duty: Duty) -> u8 {
     (duty.percent() * 255.0 / 100.0).ceil() as u8
 }
 
+/// Is it handed back already? Then nothing may be written: a write goes through manual mode, and one that gets lost halfway
+/// makes a right chip wrong.
+pub(crate) fn reads_right(chip: &mut dyn Chip, to: &Handback) -> bool {
+    chip.registers().is_ok_and(|got| unconfirmed(&to.regs, &got).is_empty())
+}
+
 /// Hands all 7 headers back, trying twice. True: the chip reads as `to`.
 ///
 /// If not, every header that isn't confirmed is put at 100%, and the answer is false: call again until it is true.
-/// At most 23 chip calls: the next step is the next try.
+/// At most 24 chip calls: the next step is the next try.
 pub(crate) fn give_back(chip: &mut dyn Chip, to: &Handback) -> bool {
+    if reads_right(chip, to) {
+        return true;
+    }
     let mut left: Vec<usize> = Vec::new();
     for _ in 0..2 {
         for header in Header::ALL {

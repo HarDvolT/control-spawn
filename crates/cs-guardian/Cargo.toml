@@ -17,4 +17,6 @@ cs-hw-nct67xx.workspace = true
 cs-hw-sensors.workspace = true
 
 [dev-dependencies]
+# Only tests/long_run, which runs the two programs together.
+cs-fanguard = { path = "../cs-fanguard" }
 proptest.workspace = true

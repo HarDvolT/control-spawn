@@ -1151,6 +1151,7 @@ name = "cs-guardian"
 version = "0.0.0"
 dependencies = [
  "cs-fan-logic",
+ "cs-fanguard",
  "cs-hw-nct67xx",
  "cs-hw-sensors",
  "proptest",
