@@ -5,7 +5,8 @@ import { Label, Glass, Tab } from "parts.slint";
 export struct ReadingRow { name: string, value: string }
 export struct ChartRow {
     name: string, now: string, highest: string, lowest: string, high-mark: string, low-mark: string,
-    high-at: float, low-at: float, path: string, empty: string, note: string, from: string, middle: string, spoken: string,
+    high-at: float, low-at: float, path: string, empty: string, note: string, from: string, middle: string, until: string,
+    spoken: string,
 }
 
 component ReadingTile inherits Rectangle {
@@ -100,6 +101,8 @@ component Plot inherits Rectangle {
 export component YourPcPage inherits Rectangle {
     in property <bool> low;
     in property <bool> narrow;
+    in property <length> top;
+    in property <bool> old; // the readings were last seen a while ago
     in property <[ReadingRow]> readings;
     in property <int> picked;
     in property <ChartRow> chart;
@@ -121,7 +124,7 @@ export component YourPcPage inherits Rectangle {
     // The readings, at the right. The PC stays in view beside them.
     Glass {
         x: root.width - self.width - 32px;
-        y: root.low ? 84px : 104px;
+        y: root.top;
         width: root.side;
         height: root.height - self.y - 28px;
         VerticalLayout {
@@ -145,6 +148,7 @@ export component YourPcPage inherits Rectangle {
                     padding-right: 8px;
                     spacing: 6px;
                     for seen[i] in root.readings: ReadingTile {
+                        opacity: root.old ? 0.7 : 1;
                         reading: seen;
                         on: root.picked == i;
                         chosen => { root.pick(i); }
@@ -190,6 +194,7 @@ export component YourPcPage inherits Rectangle {
                 Label { text: root.chart.lowest; color: Look.soft; }
             }
             Plot {
+                opacity: root.old ? 0.6 : 1;
                 vertical-stretch: 1;
                 min-height: 100px;
                 chart: root.chart;
@@ -198,7 +203,7 @@ export component YourPcPage inherits Rectangle {
                 height: 20px;
                 Label { x: 0; text: root.chart.from; font-size: 14px; color: Look.muted; }
                 Label { x: (parent.width - self.width) / 2; text: root.chart.middle; font-size: 14px; color: Look.muted; }
-                Label { x: parent.width - self.width; text: "Now"; font-size: 14px; color: Look.muted; }
+                Label { x: parent.width - self.width; text: root.chart.until; font-size: 14px; color: Look.muted; }
             }
             Label { text: root.chart.note; font-size: 14px; color: Look.muted; height: 18px; }
         }

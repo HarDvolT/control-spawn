@@ -2,13 +2,18 @@
 //! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>`, `--plug`,
 //! `--reading`, `--range`, `--history` and `--size` choose what that is, and `--check` says in words if today's service
 //! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
+//! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
+//! `no-core`, `core-waits`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`, `service-version` or
+//! `plugin-stopped`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
 //! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::cell::RefCell;
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -17,6 +22,7 @@ use cs_app::cooling::{self, Cooling};
 use cs_app::core;
 use cs_app::demo;
 use cs_app::devices::{self, Device, LampChange, Which};
+use cs_app::health::{self, Action, CoreLink, DEVICES, Service, YOUR_PC};
 use cs_app::history::{self, History, RANGES, Range, Reading};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
 use cs_app::plugins;
@@ -24,6 +30,7 @@ use cs_app::room::{self, Place, Thing};
 use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
+use cs_app::start;
 use cs_app::state::State;
 use cs_app::view::{self, Home, Icon, Mood};
 use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot};
@@ -37,8 +44,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    ChartRow, ConnectorRow, DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow,
-    PluginRow, ReadingRow, RoomRow, RuleRow, Stage, TempRow,
+    BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, LineRow, Link,
+    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -67,6 +74,7 @@ fn main() -> ExitCode {
             rules: after("--rules").and_then(|p| p.parse().ok()),
             plug: has("--plug"),
             history: after("--history"),
+            state: after("--state"),
         });
         let reading = after("--reading").and_then(|r| Reading::parse(&r)).unwrap_or_default();
         let range = after("--range").and_then(|r| Range::parse(&r)).unwrap_or_default();
@@ -110,12 +118,13 @@ fn check() -> Result<(), Failed> {
             false
         }
         News::Gone => true,
+        News::Differs => false,
     });
     // Its first start on a busy CI machine can take long.
     runtime
         .block_on(async { tokio::time::timeout(Duration::from_secs(60), follow).await })
         .map_err(|_| "no service in 60 seconds")?;
-    println!("{:#?}", view::home(&*seen.ok_or("no state")?));
+    println!("{:#?}", view::home(&*seen.ok_or("the service speaks another version")?));
     // Ours, when the core is no service. Kept until the end: it ends with us.
     let started = start_core();
     if started.is_none() && !core::is_a_service() {
@@ -143,6 +152,8 @@ struct Pretend {
     plug: bool,
     /// `hour` or `none`. Without it there is a made-up week.
     history: Option<String>,
+    /// What goes wrong, by one of [`demo::STATES`].
+    state: Option<String>,
 }
 
 fn open(
@@ -164,8 +175,9 @@ fn open(
     }
     let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
     let shown = Arc::new(Shown {
-        state: Mutex::default(),
+        state: Mutex::new(State { service: Service::Loading, ..State::default() }),
         core: Mutex::default(),
+        core_link: Mutex::default(),
         asks,
         pretends: AtomicBool::default(),
         asking: Mutex::default(),
@@ -189,10 +201,16 @@ fn open(
     listen_to_plugins(&window, &shown);
     listen_to_your_pc(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
-    let mut core = None;
-    if let Some(Pretend { form, rules: count, history: kept, .. }) = pretend {
+    let core: Rc<RefCell<Option<Child>>> = Rc::default();
+    if let Some(Pretend { form, rules: count, history: kept, state: wrong, .. }) = pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
-        shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
+        let chosen = chosen.unwrap_or(demo::SCENES[0]);
+        shown.pretend(&window, chosen);
+        if let Some(wrong) = wrong {
+            let state =
+                demo::in_state(&wrong, chosen).ok_or_else(|| format!("--state takes one of: {}", demo::STATES.join(", ")))?;
+            shown.show(&window, state);
+        }
         if let Some(kept) = kept {
             let mut state = shown.state().clone();
             state.history = Arc::new(match kept.as_str() {
@@ -210,15 +228,16 @@ fn open(
             shown.show(&window, state);
         }
         if plug {
-            let at = devices::all(&shown.state()).iter().position(|d| d.panel.plug.is_some());
+            let at = devices::all(&shown.state()).iter().position(|d| d.row.icon == Icon::Plug);
             if let Some(at) = at.and_then(|at| i32::try_from(at).ok()) {
                 window.invoke_pick_device(at);
             }
         }
     } else {
-        core = start_core();
+        *core.borrow_mut() = start_core();
         follow(window.as_weak(), shown.clone(), asked)?;
     }
+    listen_to_trouble(&window, &shown, &core);
     window.on_pretend({
         let (window, shown) = (window.as_weak(), shown.clone());
         move || {
@@ -227,27 +246,20 @@ fn open(
             }
         }
     });
-    window.on_look_again({
-        let window = window.as_weak();
-        move || {
-            if let Some(window) = window.upgrade() {
-                window.set_link(Link::Connecting);
-            }
-        }
-    });
-
     let photographer = slint::Timer::default();
     if let Some(file) = picture {
         let weak = window.as_weak();
         let since = Instant::now();
-        let has_core = core.is_some() || (!shown.pretends() && core::is_a_service());
+        let has_core = core.borrow().is_some() || (!shown.pretends() && core::is_a_service());
         photographer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
             if let Some(window) = weak.upgrade() {
                 // Without a service there are no colours to wait for, only the dark picture itself.
+                let drawn = window.get_scene().size().width > 0;
                 let ready = match window.get_link() {
-                    Link::Live | Link::Pretend | Link::Core => window.get_settled() && (window.get_core() || !has_core),
-                    Link::Gone => window.get_scene().size().width > 0,
-                    Link::Connecting => false,
+                    Link::Live | Link::Old | Link::Core => window.get_settled() && (window.get_core() || !has_core),
+                    Link::Gone | Link::Differs => drawn,
+                    // Once the grey shapes show.
+                    Link::Connecting => drawn && window.get_slow(),
                 };
                 if !ready && since.elapsed() < Duration::from_secs(30) {
                     return;
@@ -276,6 +288,7 @@ struct Shown {
     state: Mutex<State>,
     /// What the core said last. It has a pipe of its own, so it comes at other times than the rest.
     core: Mutex<Option<Snapshot>>,
+    core_link: Mutex<CoreLink>,
     asks: tokio::sync::mpsc::UnboundedSender<Ask>,
     /// The made-up PC of this window, and nothing real. Today's service can pretend too, but then it is asked and heard.
     pretends: AtomicBool,
@@ -296,18 +309,24 @@ struct Wish {
     colours: Vec<Rgb>,
 }
 
-const DEVICES: i32 = 1;
-const YOUR_PC: i32 = 6;
-
 impl Shown {
     fn show(&self, window: &MainWindow, mut state: State) {
         // The pretend PC brings its own.
-        if state.core.is_none() {
+        if !self.pretends() {
             state.core = self.core().clone();
+            state.core_link = *self.core_link();
             lighting::use_core(&mut state);
         }
         put_plugins(window, &state);
         put(window, view::home(&state));
+        window.set_link(match health::link(&state) {
+            health::Link::Connecting => Link::Connecting,
+            health::Link::Live => Link::Live,
+            health::Link::Old => Link::Old,
+            health::Link::Core => Link::Core,
+            health::Link::Gone => Link::Gone,
+            health::Link::Differs => Link::Differs,
+        });
         put_cooling(window, cooling::cooling(&state));
         put_rules(window, rules::page(&state));
         put_look(window, &state);
@@ -325,6 +344,7 @@ impl Shown {
             if room { devices.into_iter().flat_map(|d| d.colours).collect() } else { lighting::colours(state).to_vec() };
         // The lights' thread ends with the window.
         let _ = self.lights.send(Wish { things, room, colours });
+        put_health(window, state);
         self.put_your_pc(window, state);
     }
 
@@ -357,6 +377,7 @@ impl Shown {
             note: chart.note.into(),
             from: chart.from.into(),
             middle: chart.middle.into(),
+            until: chart.until.into(),
             spoken: chart.spoken.into(),
         });
     }
@@ -384,26 +405,23 @@ impl Shown {
     }
 
     /// The core has its own news. The rest stays as it is.
-    fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>) {
+    fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>, link: CoreLink) {
         *self.core() = core;
+        *self.core_link() = link;
         if self.pretends() {
             return;
         }
-        if matches!(window.get_link(), Link::Live | Link::Pretend) {
-            let state = State { core: None, ..self.state().clone() };
+        let state = self.state().clone();
+        // Before the service's first word there is nothing to draw it on.
+        if state.service != Service::Loading {
             self.show(window, state);
-        } else if matches!(window.get_link(), Link::Gone | Link::Core) {
-            self.no_service(window);
         }
     }
 
-    /// Today's service doesn't answer. The new core may, and it knows its own devices.
-    fn no_service(&self, window: &MainWindow) {
-        if self.core().is_none() {
-            return window.set_link(Link::Gone);
-        }
-        self.show(window, State { alone: true, ..State::default() });
-        window.set_link(Link::Core);
+    /// Today's service doesn't answer, or speaks another version. The new core may still know its own devices.
+    fn no_service(&self, window: &MainWindow, differs: bool) {
+        let state = health::lost(&self.state(), differs);
+        self.show(window, state);
     }
 
     fn ask(&self, ask: Ask) {
@@ -418,6 +436,10 @@ impl Shown {
 
     fn core(&self) -> MutexGuard<'_, Option<Snapshot>> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn core_link(&self) -> MutexGuard<'_, CoreLink> {
+        self.core_link.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn asking(&self) -> MutexGuard<'_, Option<DeviceId>> {
@@ -456,6 +478,66 @@ fn listen_to_your_pc(window: &MainWindow, shown: &Arc<Shown>) {
             shown.chart().1 = *range;
             shown.put_your_pc(window, &shown.state());
         }
+    });
+}
+
+/// The buttons of the messages: the one in a banner or a card, and "Retry" on a device.
+fn listen_to_trouble(window: &MainWindow, shown: &Arc<Shown>, core: &Rc<RefCell<Option<Child>>>) {
+    fn start_service(window: &MainWindow, shown: &Shown) {
+        let words = if shown.pretends() {
+            "This is a pretend PC: nothing was started."
+        } else if start::service() {
+            "Windows asks for permission to start the service."
+        } else {
+            "Windows couldn't be asked. Start Control Spawn in Services."
+        };
+        window.set_hint(words.into());
+    }
+    let (weak, for_start) = (window.as_weak(), shown.clone());
+    window.on_start_service(move || {
+        if let Some(window) = weak.upgrade() {
+            start_service(&window, &for_start);
+        }
+    });
+    let (weak, for_banner, core) = (window.as_weak(), shown.clone(), core.clone());
+    window.on_banner_act(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let action = health::banner(&for_banner.state(), window.get_page()).map(|banner| banner.action);
+        match action {
+            Some(Action::StartService) => start_service(&window, &for_banner),
+            Some(Action::StartCore) if for_banner.pretends() => {
+                window.set_hint("This is a pretend PC: nothing was started.".into());
+            }
+            Some(Action::StartCore) => {
+                let mut core = core.borrow_mut();
+                // One that still runs is left alone: a second one would only end itself.
+                if core.as_mut().is_none_or(|child| !matches!(child.try_wait(), Ok(None))) {
+                    *core = start_core();
+                }
+                let words = if core.is_some() { "Trying again." } else { "controlspawn-core isn't beside this program." };
+                window.set_hint(words.into());
+            }
+            Some(Action::None) | None => {}
+        }
+    });
+    let (weak, for_again) = (window.as_weak(), shown.clone());
+    window.on_look_again(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if for_again.pretends() {
+            return window.set_hint("This is a pretend PC.".into());
+        }
+        window.set_link(Link::Connecting);
+    });
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_retry_device(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let all = half(&window, &shown.state());
+        let picked = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i));
+        let Some(plugin) = picked.and_then(|device| device.panel.retry.clone()) else { return };
+        if shown.pretends() {
+            return window.set_hint("This is a pretend plugin.".into());
+        }
+        shown.ask(Ask::TurnPlugin { plugin, on: true });
     });
 }
 
@@ -720,8 +802,47 @@ fn put_plugins(window: &MainWindow, state: &State) {
         trouble: row.trouble,
         asks: !row.setup.is_empty(),
         waits: row.waits,
+        retry: row.retry,
     });
     window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
+    window.set_plugins_intro(plugins::intro(state).into());
+    window.set_plugins_hint(plugins::lighting_hint(state).into());
+}
+
+/// What is wrong, or what is missing, on the page that is open. A message that isn't there is left empty.
+fn put_health(window: &MainWindow, state: &State) {
+    let page = window.get_page();
+    let banner = health::banner(state, page).map(|banner| BannerRow {
+        title: banner.title.into(),
+        words: banner.words.into(),
+        details: banner.details.into(),
+        action: match banner.action {
+            Action::None => "",
+            Action::StartService => "Start service",
+            Action::StartCore => "Try again",
+        }
+        .into(),
+        bad: banner.bad,
+    });
+    window.set_banner(banner.unwrap_or_default());
+    let card = health::card(state).map(|card| CardRow {
+        title: card.title.into(),
+        words: card.words.into(),
+        details: card.details.into(),
+        more: card.more.into(),
+        start: card.start,
+    });
+    window.set_card(card.unwrap_or_default());
+    let empty = health::empty(state, page, window.get_desk()).map(|empty| EmptyRow {
+        title: empty.title.into(),
+        words: empty.words.into(),
+        button: empty.button.into(),
+        page: empty.page,
+    });
+    window.set_empty(empty.unwrap_or_default());
+    window.set_scenes_locked(health::scenes_locked(state));
+    window.set_lights_locked(health::lights_locked(state).into());
+    window.set_read_only(state.read_only.is_some());
 }
 
 /// News comes while somebody types a number. So rows change in place as long as they are about the same connectors: a
@@ -805,6 +926,7 @@ fn put_devices(window: &MainWindow, all: &[Device], asks: bool) {
             name: (&device.row.name).into(),
             value: (&device.row.value).into(),
             trouble: device.row.trouble,
+            dim: device.row.dim,
             x: x as f32,
             y: y as f32,
             width: width as f32,
@@ -841,6 +963,8 @@ fn put_devices(window: &MainWindow, all: &[Device], asks: bool) {
         can_match: lamp.is_some_and(|l| l.can_match),
         can_turn_off: panel.plug.is_some(),
         asks,
+        dim: device.row.dim,
+        can_retry: panel.retry.is_some(),
     });
 }
 
@@ -879,18 +1003,11 @@ fn effect_row(effect: &Effect) -> EffectRow {
     EffectRow { name: effect.name.into(), c0, c1, c2, c3, c4 }
 }
 
-/// Starts the program that runs the plugins, when it lies beside this one. It ends when nobody holds its input any
-/// more. If one runs already, the new one sees that and ends by itself.
-///
-/// Not where the core is a service: while that one restarts, ours would take its pipe's name and keep it out.
+/// Starts the program that runs the plugins, when it lies beside this one and the core is no service: see
+/// [`core::own_core`]. It ends when nobody holds its input any more. If one runs already, the new one sees that and ends
+/// by itself.
 fn start_core() -> Option<Child> {
-    if core::is_a_service() {
-        return None;
-    }
-    let program = std::env::current_exe().ok()?.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
-    if !program.is_file() {
-        return None;
-    }
+    let program = core::own_core(core::is_a_service(), &std::env::current_exe().ok()?)?;
     let mut command = Command::new(program);
     command.arg("--while-watched").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -909,12 +1026,14 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
     std::thread::Builder::new().name("service".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         let (for_core, its) = (window.clone(), shown.clone());
+        let gone = if core::is_a_service() { CoreLink::Waits } else { CoreLink::Gone };
         let core = core::follow(asked, move |news| {
             let shown = its.clone();
             for_core
                 .upgrade_in_event_loop(move |window| match news {
-                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(snapshot)),
-                    core::News::Gone => shown.heard_core(&window, None),
+                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot), CoreLink::Fine),
+                    core::News::Gone => shown.heard_core(&window, None, gone),
+                    core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
                     core::News::Refused(why) => window.set_hint(why.into()),
                 })
                 .is_ok()
@@ -928,7 +1047,8 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
                     }
                     match news {
                         News::State(state) => shown.show(&window, *state),
-                        News::Gone => shown.no_service(&window),
+                        News::Gone => shown.no_service(&window, false),
+                        News::Differs => shown.no_service(&window, true),
                     }
                 })
                 .is_ok()
@@ -957,6 +1077,7 @@ fn put(window: &MainWindow, home: Home) {
             value: row.value.into(),
             colour: if row.colour == Rgb::DARK { slint::Color::from_rgb_u8(58, 62, 76) } else { colour(row.colour) },
             trouble: row.trouble,
+            dim: row.dim,
         })
         .collect();
     window.set_room(ModelRc::new(VecModel::from(room)));
@@ -978,7 +1099,8 @@ fn put(window: &MainWindow, home: Home) {
         Mood::Unknown => 1,
         Mood::Bad => 2,
     });
-    window.set_link(if home.pretend { Link::Pretend } else { Link::Live });
+    window.set_pretending(home.pretend);
+    window.set_seen(home.seen.into());
 }
 
 fn colour(c: Rgb) -> slint::Color {

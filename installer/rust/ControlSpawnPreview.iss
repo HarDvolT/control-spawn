@@ -51,6 +51,7 @@ Name: "{commonprograms}\Control Spawn Preview\Go back to the earlier preview"; F
 Type: filesandordirs; Name: "{app}\current"
 Type: filesandordirs; Name: "{app}\previous"
 Type: filesandordirs; Name: "{app}\incoming"
+Type: filesandordirs; Name: "{app}\dropped"
 
 [Code]
 var
@@ -67,32 +68,50 @@ begin
 end;
 #endif
 
-function RunHelper(const Script, Mode: String): Boolean;
+// The helper's exit code, or -1 when it could not be run.
+function RunHelper(const Script, Mode: String): Integer;
 var Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Script +
     '" -Mode ' + Mode + ' -InstallDir "' + ExpandConstant('{app}') + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+    '', SW_HIDE, ewWaitUntilTerminated, Code) then Code := -1;
+  Result := Code;
+end;
+
+// What to tell the user. 3 is the helper's word for an unpacked preview that is open, 4 for a restart that is owed.
+// Logged for a silent setup.
+function WhatFailed(Code: Integer; const General: String): String;
+begin
+  Result := General;
+  if Code = 3 then Result := 'Close the other preview first.';
+  if Code = 4 then Result := 'Restart the PC first. Choose Restart, not Shut down. Windows still has to delete what is left of the preview''s old service profile when it starts, and would delete the new one with it.';
+  Log(Result);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var Code: Integer;
 begin
   Result := '';
   ExtractTemporaryFile('Configure-Preview.ps1');
-  if not RunHelper(ExpandConstant('{tmp}\Configure-Preview.ps1'), 'Prepare') then
-    Result := 'Setup can''t go on. See ControlSpawnPreview-setup.log in the temp folder.';
+  Code := RunHelper(ExpandConstant('{tmp}\Configure-Preview.ps1'), 'Prepare');
+  if Code <> 0 then
+    Result := WhatFailed(Code, 'Setup can''t go on. See ControlSpawnPreview-setup.log in the temp folder.');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var Code: Integer;
 begin
   // Nested, so that the helper can't run at another step.
-  if CurStep = ssPostInstall then
-    if not RunHelper(ExpandConstant('{app}\Configure-Preview.ps1'), 'Install') then begin
+  if CurStep = ssPostInstall then begin
+    Code := RunHelper(ExpandConstant('{app}\Configure-Preview.ps1'), 'Install');
+    if Code <> 0 then begin
       Failed := True;
-      SuppressibleMsgBox('The preview''s service could not be set up. See ControlSpawnPreview-setup.log in the temp folder.',
+      SuppressibleMsgBox(WhatFailed(Code,
+        'The preview''s service could not be set up. See ControlSpawnPreview-setup.log in the temp folder.'),
         mbCriticalError, MB_OK, IDOK);
     end;
+  end;
 end;
 
 // An error after the files are copied doesn't change Setup's exit code by itself.
@@ -105,6 +124,6 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    if not RunHelper(ExpandConstant('{app}\Configure-Preview.ps1'), 'Uninstall') then
+    if RunHelper(ExpandConstant('{app}\Configure-Preview.ps1'), 'Uninstall') <> 0 then
       RaiseException('The preview''s service could not be removed, so its files stay. See ControlSpawnPreview-setup.log.');
 end;

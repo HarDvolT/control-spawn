@@ -26,8 +26,14 @@ use crate::{ChipError, FanSetting, GuardNews, Ports, Settings, StopSpeed, Stored
 const LONGEST_GAP: Duration = Duration::from_secs(5);
 /// FanGuard answers every `armed` and beat. This long without an answer and it is stuck.
 const GUARD_SILENT: Duration = Duration::from_secs(3);
-/// Until `ready`, FanGuard says `waiting` about once a second. This long without a word and it hangs.
+/// Until `ready`, FanGuard says `waiting` about once a second. This long without a word and it hangs. For its first word
+/// the limit doubles, up to [`LONGEST_FIRST_WORD`], with each FanGuard that never said one: on a slow PC a fixed limit
+/// would end every one of them, and the fans would never be given back.
 const GUARD_HUNG: Duration = Duration::from_secs(5);
+const LONGEST_FIRST_WORD: Duration = Duration::from_secs(30);
+/// A baseline that can't be read is asked for again for so long, as FanGuard does: one busy moment must not mean 100%
+/// until a restart.
+const BUSY_FILE: Duration = Duration::from_secs(2);
 /// So many FanGuards in a row that never got ready, and the user should be told.
 const GUARDS_FAILED: u32 = 3;
 /// Before looking again at something that rarely changes, such as the board.
@@ -168,6 +174,8 @@ pub struct Guardian {
     waits_seen: u32,
     /// When it last said one, or the wait for it began.
     spoke: Duration,
+    /// How long the next FanGuard may take for its first word.
+    first_word: Duration,
     /// It said `ready`.
     was_ready: bool,
     /// FanGuards in a row that were gone before they said `ready`.
@@ -176,6 +184,8 @@ pub struct Guardian {
     answered: u64,
     /// When the guard last answered a new beat, or got one with none outstanding.
     heard: Duration,
+    /// When the baseline was first found unreadable, and when last. None: it could be read.
+    unreadable: Option<(Duration, Duration)>,
     now: Duration,
     stepped: bool,
     backoff: Duration,
@@ -201,11 +211,13 @@ impl Guardian {
             asked: 0,
             waits_seen: 0,
             spoke: Duration::ZERO,
+            first_word: GUARD_HUNG,
             was_ready: false,
             unready: 0,
             beat: 0,
             answered: 0,
             heard: Duration::ZERO,
+            unreadable: None,
             now: Duration::ZERO,
             stepped: false,
             backoff: SOON,
@@ -397,8 +409,15 @@ impl Guardian {
         if self.guard != Some(news.generation) {
             return;
         }
+        let silent = !self.has_spoken();
         if news.ready {
             (self.was_ready, self.unready) = (true, 0);
+        }
+        if silent && (news.ready || news.waiting > 0) && input.now.saturating_sub(self.spoke) <= GUARD_HUNG {
+            self.first_word = GUARD_HUNG;
+        }
+        if news.waiting != self.waits_seen {
+            (self.waits_seen, self.spoke) = (news.waiting, input.now);
         }
         if news.alive {
             return;
@@ -458,6 +477,11 @@ impl Guardian {
         self.phase = Phase::Waiting { to, mark };
     }
 
+    /// The running FanGuard has said something.
+    fn has_spoken(&self) -> bool {
+        self.was_ready || self.waits_seen > 0
+    }
+
     fn count_unready(&mut self) {
         self.unready = self.unready.saturating_add(1);
     }
@@ -478,6 +502,33 @@ impl Guardian {
     /// Has our FanGuard answered the last `armed`?
     fn answered_armed(&self, news: GuardNews) -> bool {
         self.armed.is_some() && self.guard_holds(news) && news.armed >= self.asked
+    }
+
+    /// `armed` was sent too long ago, answered or not: FanGuard counts from when it was sent, so it is taking over by now.
+    /// An answer seen late, because we were held up, is no leave to write. True: that FanGuard is ended.
+    fn armed_too_long(&mut self, ports: &mut Ports) -> bool {
+        let late = self.armed.is_some_and(|sent| self.now.saturating_sub(sent) >= GUARD_SILENT);
+        if late {
+            self.end_guard(ports);
+            self.may_have_written();
+            self.fail(Fault::GuardSilent);
+        }
+        late
+    }
+
+    /// Whether to ask for the baseline again before judging it.
+    fn baseline_is_busy(&mut self, baseline: &Stored) -> bool {
+        if *baseline != Stored::Unreadable {
+            self.unreadable = None;
+            return false;
+        }
+        // Another one much later is a new moment.
+        let first = self
+            .unreadable
+            .filter(|(_, last)| self.now.saturating_sub(*last) <= LONGEST_GAP)
+            .map_or(self.now, |(first, _)| first);
+        self.unreadable = Some((first, self.now));
+        self.now.saturating_sub(first) < BUSY_FILE
     }
 
     /// Only with nothing of ours on the chip: FanGuard may stop counting.
@@ -569,6 +620,11 @@ impl Guardian {
             Err(why) => return self.no_chip(Some(why), ports),
         };
         let looked = ports.store.look();
+        if !self.observe && self.baseline_is_busy(&looked.baseline) {
+            // Looked at again on the next step.
+            self.phase = Phase::Probing;
+            return;
+        }
         let verdict = judge(board, looked.files(), input.boot, input.wall);
         self.restart_needed = matches!(verdict.state(), Files::Lost(_));
         if self.observe {
@@ -598,7 +654,7 @@ impl Guardian {
             // Should we hang after that, FanGuard has to finish it, and it counts our silence only while armed.
             let right = reads_right(ports.chip, &to);
             if !right {
-                if self.armed.is_none() && !self.arm(ports) {
+                if self.armed_too_long(ports) || self.armed.is_none() && !self.arm(ports) {
                     return;
                 }
                 if !self.answered_armed(input.guard) {
@@ -666,11 +722,12 @@ impl Guardian {
     fn wait(&mut self, to: Handback, mark: Option<Vec<u8>>, input: &Input, ports: &mut Ports) {
         let news = input.guard;
         if !self.guard_holds(news) {
-            if self.guard == Some(news.generation) && news.waiting != self.waits_seen {
-                (self.waits_seen, self.spoke) = (news.waiting, input.now);
-            }
+            let spoken = self.has_spoken();
             // One that says `waiting` may be at a chip that takes no writes, or behind an older FanGuard: left alone.
-            if input.now.saturating_sub(self.spoke) >= GUARD_HUNG {
+            if input.now.saturating_sub(self.spoke) >= if spoken { GUARD_HUNG } else { self.first_word } {
+                if !spoken {
+                    self.first_word = (self.first_word * 2).min(LONGEST_FIRST_WORD);
+                }
                 self.end_guard(ports);
                 self.may_have_written();
                 self.count_unready();
@@ -679,13 +736,10 @@ impl Guardian {
             self.phase = Phase::Waiting { to, mark };
             return;
         }
-        if let Some(sent) = self.armed
-            && !self.answered_armed(news)
-        {
-            if input.now.saturating_sub(sent) >= GUARD_SILENT {
-                self.end_guard(ports);
-                return self.fail(Fault::GuardSilent);
-            }
+        if self.armed_too_long(ports) {
+            return;
+        }
+        if self.armed.is_some() && !self.answered_armed(news) {
             self.phase = Phase::Waiting { to, mark };
             return;
         }
@@ -705,12 +759,13 @@ impl Guardian {
             // A damaged value means full speed for that fan.
             let _ = logic.set_stops_below(header, self.settings.stops[header.index()].percent());
         }
+        // Also when a restore armed it: baseline, mark, first write, whatever happened to the files in between.
+        if let Some(mark) = &mark
+            && ports.store.save_mark(mark).is_err()
+        {
+            return self.fail(Fault::SaveFailed);
+        }
         if self.armed.is_none() {
-            if let Some(mark) = &mark
-                && ports.store.save_mark(mark).is_err()
-            {
-                return self.fail(Fault::SaveFailed);
-            }
             if self.arm(ports) {
                 self.phase = Phase::Waiting { to, mark: None };
             }

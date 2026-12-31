@@ -4,8 +4,9 @@ use std::fmt;
 
 /// The UDP port of the lights.
 pub const PORT: u16 = 56700;
-/// The longest answer read here. Receive into a bigger buffer, so that a longer packet shows as one.
-pub const MAX_ANSWER: usize = HEADER + 52;
+/// The longest answer expected here, a chain of tiles: 16 places of 55 bytes and two more. Receive into a bigger
+/// buffer: Windows drops a packet that doesn't fit, and a tile's answer must not get lost that way.
+pub const MAX_ANSWER: usize = HEADER + 882;
 
 pub(crate) const HEADER: usize = 36;
 const PROTOCOL: u16 = 1024;
@@ -111,12 +112,7 @@ pub(crate) struct Answer<'a> {
 ///
 /// Reserved fields, the flags and the tagged and origin bits are not looked at: "reserved" means send zero and don't
 /// rely on what comes. That is our reading, unconfirmed on a real light.
-pub(crate) fn open(
-    packet: &[u8],
-    asked: Option<Serial>,
-    source: Source,
-    sequence: u8,
-) -> Result<Answer<'_>, ReplyError> {
+pub(crate) fn open(packet: &[u8], asked: Option<Serial>, source: Source, sequence: u8) -> Result<Answer<'_>, ReplyError> {
     let (header, payload) = packet.split_first_chunk::<HEADER>().ok_or(ReplyError::Length)?;
     #[rustfmt::skip]
     let &[

@@ -1193,6 +1193,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-internet"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "cs-ipc"
 version = "0.0.0"
 dependencies = [
@@ -3186,6 +3194,20 @@ checksum = "3c8469b4a23b962c1396b9b451dda50ef5b283e8dd309d69033475fa9b334324"
 dependencies = [
  "libc",
  "pkg-config",
+]
+
+[[package]]
+name = "lifx"
+version = "0.1.0"
+dependencies = [
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "semver",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
 ]
 
 [[package]]

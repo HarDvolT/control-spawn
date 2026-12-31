@@ -16,6 +16,9 @@ const SOON: Ms = 5_000;
 /// A guardian that starts over, from when the chip takes writes again: 5 s of waiting while a fan is left wrong, and
 /// maybe 5 s more to find that a FanGuard hangs and another 5 s before the next.
 const LATER: Ms = 15_000;
+/// The same while FanGuard is slow to start, as `slow_start` makes it: 5 s of waiting, 5 s without a word, 5 s of waiting,
+/// 8 s to start, since the next one has 10 s for its first word, and the steps.
+const LATER_AND_SLOW: Ms = 25_000;
 /// A step of the guardian is this old at most while it runs.
 const FRESH: Ms = 1_500;
 
@@ -34,15 +37,13 @@ impl Pc {
         let state = service.map(|s| s.guardian.state());
         let soon = matches!(state, Some(State::Driving | State::HandingBack))
             || rescuer.is_some_and(|g| service.is_none() || g.watchdog.state() == cs_fanguard::State::HandingBack);
-        // A FanGuard that takes 8 s to start is one that hangs after 5: while they all do, none comes up.
-        let none_comes = now < self.guards.start_broken.max(self.guards.slow_start);
-        let stuck = !soon && ((holder.is_some() && rescuer.is_none()) || none_comes);
+        let stuck = !soon && ((holder.is_some() && rescuer.is_none()) || now < self.guards.start_broken);
         if !self.chip.healthy() || (service.is_none() && rescuer.is_none()) || stuck {
             self.since = [None; 7];
             return Ok(());
         }
         // Late lines get no allowance: each says when it was sent.
-        let allowed = if soon { SOON } else { LATER };
+        let slow = self.guards.slow_start;
         let driving = state == Some(State::Driving);
         let wrong: [bool; 7] = std::array::from_fn(|header| {
             // What the chip changed by itself is nobody's to answer for, but a guardian that drives watches the pump.
@@ -57,7 +58,15 @@ impl Pc {
         for (header, (since, wrong)) in self.since.iter_mut().zip(wrong).enumerate() {
             if !wrong {
                 *since = None;
-            } else if now - *since.get_or_insert(now) > allowed {
+                continue;
+            }
+            let from = *since.get_or_insert(now);
+            let allowed = match (soon, from < slow) {
+                (true, _) => SOON,
+                (false, true) => LATER_AND_SLOW,
+                (false, false) => LATER,
+            };
+            if now - from > allowed {
                 return Err(format!(
                     "header {} has been wrong for more than {allowed} ms: {:?}, the BIOS has {:?}; guardian {state:?}, \
                      FanGuard {:?}",
