@@ -28,6 +28,8 @@ pub struct Stats {
     pub events: u64,
     pub sleeps: u64,
     pub reboots: u64,
+    /// The longest that a fan was wrong, for each limit in `check.rs`, in their order.
+    pub longest: [Ms; 4],
 }
 
 pub struct Pc {

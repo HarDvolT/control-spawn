@@ -31,9 +31,9 @@ const GUARD_SILENT: Duration = Duration::from_secs(3);
 /// would end every one of them, and the fans would never be given back.
 const GUARD_HUNG: Duration = Duration::from_secs(5);
 const LONGEST_FIRST_WORD: Duration = Duration::from_secs(30);
-/// A baseline that can't be read is asked for again for so long, as FanGuard does: one busy moment must not mean 100%
-/// until a restart.
-const BUSY_FILE: Duration = Duration::from_secs(2);
+/// A baseline that can't be read is asked for again on so many steps, about 2 s as in FanGuard: one busy moment must not
+/// mean 100% until a restart. Steps and no time, so that no clock can make it longer.
+const BUSY_FILE: u8 = 2;
 /// So many FanGuards in a row that never got ready, and the user should be told.
 const GUARDS_FAILED: u32 = 3;
 /// Before looking again at something that rarely changes, such as the board.
@@ -184,8 +184,8 @@ pub struct Guardian {
     answered: u64,
     /// When the guard last answered a new beat, or got one with none outstanding.
     heard: Duration,
-    /// When the baseline was first found unreadable, and when last. None: it could be read.
-    unreadable: Option<(Duration, Duration)>,
+    /// How often the baseline was asked for again since it could last be read.
+    asked_again: u8,
     now: Duration,
     stepped: bool,
     backoff: Duration,
@@ -217,7 +217,7 @@ impl Guardian {
             beat: 0,
             answered: 0,
             heard: Duration::ZERO,
-            unreadable: None,
+            asked_again: 0,
             now: Duration::ZERO,
             stepped: false,
             backoff: SOON,
@@ -519,16 +519,13 @@ impl Guardian {
     /// Whether to ask for the baseline again before judging it.
     fn baseline_is_busy(&mut self, baseline: &Stored) -> bool {
         if *baseline != Stored::Unreadable {
-            self.unreadable = None;
+            self.asked_again = 0;
             return false;
         }
-        // Another one much later is a new moment.
-        let first = self
-            .unreadable
-            .filter(|(_, last)| self.now.saturating_sub(*last) <= LONGEST_GAP)
-            .map_or(self.now, |(first, _)| first);
-        self.unreadable = Some((first, self.now));
-        self.now.saturating_sub(first) < BUSY_FILE
+        // Only a look that can read it starts this again. Else each new FanGuard, wake or jump of the clock would add to it.
+        let busy = self.asked_again < BUSY_FILE;
+        self.asked_again += u8::from(busy);
+        busy
     }
 
     /// Only with nothing of ours on the chip: FanGuard may stop counting.

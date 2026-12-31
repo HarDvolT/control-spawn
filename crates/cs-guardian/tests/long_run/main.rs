@@ -65,9 +65,9 @@ impl Pc {
         (disk.full, disk.folder_open, disk.foreign_owner) = (0, 0, 0);
         (disk.baseline_unreadable, disk.mark_unreadable) = (0, 0);
         let guards = &mut self.guards;
-        (guards.start_broken, guards.lag_until, guards.unkillable) = (0, 0, 0);
+        (guards.start_broken, guards.unkillable) = (0, 0);
         // Not zero: a fan left wrong before now had the longer time.
-        guards.slow_start = guards.slow_start.min(self.now);
+        (guards.slow_start, guards.lag_until) = (guards.slow_start.min(self.now), guards.lag_until.min(self.now));
         for guard in &mut guards.list {
             guard.frozen = 0;
             guard.fuse.set(u32::MAX);
@@ -134,6 +134,9 @@ fn days_of_random_faults_leave_no_fan_behind() {
                             results.0.events += stats.events;
                             results.0.sleeps += stats.sleeps;
                             results.0.reboots += stats.reboots;
+                            for (longest, day) in results.0.longest.iter_mut().zip(stats.longest) {
+                                *longest = day.max(*longest);
+                            }
                         }
                         Err(story) => {
                             failed.store(true, Ordering::Relaxed);
