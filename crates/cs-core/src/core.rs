@@ -36,6 +36,7 @@ use crate::service::{self, Resizes, Rules};
 use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
+use crate::words::Words;
 
 mod ruling;
 mod undoing;
@@ -120,6 +121,10 @@ pub struct Core {
     tries: Tries,
     /// For each plugin that talks to OpenRGB: the one such message its thread lets through.
     resizes: BTreeMap<PluginId, Arc<Resizes>>,
+    /// What happened with OpenRGB, for afterwards.
+    words: Words,
+    /// How many devices its plugin has told of, once it runs.
+    told: Option<usize>,
     ticker: Ticker,
     coloured: JoinSet<(DeviceId, bool)>,
     store: Option<Store>,
@@ -157,6 +162,8 @@ impl Core {
             saw_hidden: false,
             tries: Tries::default(),
             resizes: BTreeMap::new(),
+            words: Words::default(),
+            told: None,
             ticker: Ticker::start(),
             coloured: JoinSet::new(),
             store: None,
@@ -185,6 +192,11 @@ impl Core {
     /// Before the plugins, and only for tests: the PC's memory gets colours too.
     pub fn colour_memory_too(&mut self) {
         self.lights.memory_too = true;
+    }
+
+    /// Before the plugins. Without it, nothing is written down about OpenRGB.
+    pub fn keep_words(&mut self, words: Words) {
+        self.words = words;
     }
 
     /// Before the plugins. Without it, nothing can be typed in for them.
@@ -226,9 +238,10 @@ impl Core {
             let (hidden, memory_too) = (self.hidden.clone(), self.lights.memory_too);
             let resizes = Arc::<Resizes>::default();
             self.resizes.insert(id.clone(), resizes.clone());
+            let words = self.words.clone();
             self.open_desk(&id, Desk::Service, move |questions| {
                 let rules = Rules { colours: &may, resizes: &resizes, memory_too };
-                service::answer(address, &rules, &hidden, &questions, &answers);
+                service::answer(address, &rules, &hidden, &questions, &answers, &words);
             });
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
@@ -269,6 +282,7 @@ impl Core {
                     lights.parts = self.lights.found();
                     lights.left_alone = self.lights.left_alone();
                 }
+                self.note_devices(&snapshot.devices);
                 self.snapshots.send_replace(Arc::new(snapshot));
             }
             self.send_colours();
@@ -299,6 +313,33 @@ impl Core {
         self.since.elapsed()
     }
 
+    fn note_devices(&mut self, devices: &[wire::Device]) {
+        let found = devices.iter().filter(|device| self.resizes.contains_key(device.id.plugin())).count();
+        if self.told.is_some_and(|told| told != found) {
+            self.told = Some(found);
+            self.words.say(format!("Devices the plugin has told of: {found}."));
+        }
+    }
+
+    /// Only of the plugin that talks to OpenRGB: what other plugins say can name a lamp or an address.
+    fn note_plugin(&mut self, id: &PluginId, report: &Report) {
+        if !self.resizes.contains_key(id) {
+            return;
+        }
+        match report {
+            Report::State(State::Running { .. }) => {
+                self.told = Some(0);
+                self.words.say("The OpenRGB plugin started. Devices it has told of so far: 0.");
+            }
+            Report::NotStarted(why) => self.words.say(format!("The OpenRGB plugin couldn't be started: {why}")),
+            Report::Plugin { event: Event::Over(ending), .. } => self.words.say(format!("The OpenRGB plugin ended: {ending}.")),
+            Report::Plugin { event: Event::Log { level: LogLevel::Warning | LogLevel::Error, text }, .. } => {
+                self.words.say(format!("The plugin says: {text}"));
+            }
+            _ => {}
+        }
+    }
+
     fn look_around(&mut self) {
         // It is set before the plugin hears about such a program, so this is noticed before its devices get a colour.
         let hidden = self.hidden.load(Ordering::Relaxed);
@@ -311,6 +352,10 @@ impl Core {
         let shows = waits.is_none();
         self.looks_around_at = self.now() + if shows { LOOKS_CLOSELY_EVERY } else { LOOKS_AROUND_EVERY };
         if waits != self.waits || self.may_colour.load(Ordering::Relaxed) != shows {
+            match &waits {
+                Some(why) => self.words.say(format!("No colours go out: {why}")),
+                None => self.words.say("Colours may go out."),
+            }
             self.waits = waits;
             self.tell_lights();
         }
@@ -636,6 +681,7 @@ impl Core {
     }
 
     fn heard(&mut self, id: &PluginId, report: Report) {
+        self.note_plugin(id, &report);
         match report {
             Report::State(state) => {
                 self.hub.plugin_state(id, state);

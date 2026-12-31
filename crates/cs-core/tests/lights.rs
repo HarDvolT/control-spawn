@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
 use cs_core::saving::KEEPS;
-use cs_core::service::{Again, HIDDEN, Program, check_in_tests};
+use cs_core::service::{Again, HIDDEN, No, Program, check_in_tests};
 use cs_core::store::{Store, Vault};
+use cs_core::words::Words;
 use cs_ipc::core::{Ask, ConnectorLights, EveryPart, Health, LightPart, LightsLook, PartLook, Snapshot, Tried};
 use cs_model::{PartKind, Rgb};
 use cs_plugin_host::runner::Launcher;
@@ -750,11 +751,67 @@ async fn an_openrgb_that_still_looks_for_lights_is_read_again() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let mut state = openrgb.0.lock().unwrap();
         state.devices.push(part);
-        let news = [101, 102, 102, 100, 102, 103].map(|kind| theirs::packet(0, kind, &[0; 12][..if kind == 102 { 12 } else { 0 }]));
+        let news =
+            [101, 102, 102, 100, 102, 103].map(|kind| theirs::packet(0, kind, &[0; 12][..if kind == 102 { 12 } else { 0 }]));
         state.talks.as_mut().unwrap().write_all(&news.concat()).unwrap();
     }
     let began = Instant::now();
     until(&door, |s| s.devices.iter().filter(|d| d.zones.is_some() && d.health == Health::Online).count() == 4).await;
     println!("all four after {:?}", began.elapsed());
     core.abort();
+}
+
+/// The parts appear and OpenRGB never says that its list changed. So the plugin asks by itself while it has none.
+#[tokio::test]
+async fn lights_that_appear_without_a_word_are_found_and_written_down() {
+    let file = std::env::temp_dir().join(format!("cs words {}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let openrgb = Pretend::default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.keep_words(Words::into_file(file.clone()));
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    let none = "OpenRGB is running, but it found no lights.";
+    until(&door, |s| s.plugins.iter().any(|p| p.why.as_deref() == Some(none))).await;
+
+    let parts = whole_pc().0.lock().unwrap().devices.clone();
+    openrgb.0.lock().unwrap().devices = parts;
+    until(&door, |s| s.devices.iter().filter(|d| d.zones.is_some() && d.health == Health::Online).count() == 4).await;
+
+    // With parts there, it stops asking.
+    let counted = || openrgb.0.lock().unwrap().heard.iter().filter(|kind| **kind == 0).count();
+    let before = counted();
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(counted(), before);
+
+    let words = || std::fs::read_to_string(&file).unwrap_or_default();
+    eventually("written down", || words().contains("has told of: 4.")).await;
+    core.abort();
+    let words = words();
+    for wanted in ["The core ", "proven to be OpenRGB", "The OpenRGB plugin started.", none] {
+        assert!(words.contains(wanted), "{wanted} isn't in {words}");
+    }
+    assert!(!words.contains("Pretend board") && !words.contains("127.0.0.1"), "{words}");
+    let _ = std::fs::remove_file(&file);
+}
+
+#[tokio::test]
+async fn why_there_is_no_connection_is_written_down_without_a_user_s_name() {
+    let file = std::env::temp_dir().join(format!("cs refusal {}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let place = free_place();
+    let (mut core, _door) = Core::new();
+    core.find_openrgb_at(place);
+    check_in_tests(place, |_| Err(No::Because(r"Close it. It is C:\Users\somebody-made-up\tool.exe".into())));
+    core.keep_words(Words::into_file(file.clone()));
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    let words = || std::fs::read_to_string(&file).unwrap_or_default();
+    eventually("written down", || words().contains(r"No connection: Close it. It is C:\Users\...\tool.exe")).await;
+    core.abort();
+    assert!(!words().contains("somebody-made-up"), "{}", words());
+    let _ = std::fs::remove_file(&file);
 }

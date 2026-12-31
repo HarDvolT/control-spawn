@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 
 use crate::desk::Question;
 use crate::guard::{OpenRgb, Resize};
+use crate::words::Words;
 
 /// Where OpenRGB listens, for programs on this PC only.
 pub const OPENRGB: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 6742);
@@ -194,6 +195,7 @@ pub fn answer(
     hidden: &AtomicBool,
     questions: &Receiver<Question>,
     answers: &mpsc::Sender<Order>,
+    words: &Words,
 ) {
     let mut line: Option<Line> = None;
     loop {
@@ -204,7 +206,9 @@ pub fn answer(
                 let result = match ask {
                     Ask::Service(request) => {
                         let check = check_of(address);
-                        talk(address, &check, run, &mut line, &request, rules, hidden).map(|received| json!(received))
+                        let answer = talk(address, &check, run, &mut line, &request, rules, hidden);
+                        note(words, request.fresh, line.as_ref(), answer.as_ref().err());
+                        answer.map(|received| json!(received))
                     }
                     _ => Err(RpcError::new(rpc::code::INTERNAL, "That isn't about a program.")),
                 };
@@ -222,6 +226,23 @@ pub fn answer(
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// Writes down which program was found, and every no. `line` is what is left of the connection afterwards.
+fn note(words: &Words, fresh: bool, line: Option<&Line>, no: Option<&RpcError>) {
+    if let Some(line) = line.filter(|_| fresh) {
+        words.say(match line.program {
+            Program::Proven => "Connected. The program that listens is proven to be OpenRGB.",
+            Program::Hidden => "Connected. Windows hides the program that listens, so it is only asked.",
+        });
+    }
+    let Some(no) = no else { return };
+    let what = match line {
+        Some(_) => "Refused",
+        None if fresh => "No connection",
+        None => "The connection ended",
+    };
+    words.say(format!("{what}: {}", no.message));
 }
 
 /// A new connection, only to a program that passes the check before and after.
