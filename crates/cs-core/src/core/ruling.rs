@@ -75,6 +75,12 @@ impl Ruling {
         self.journal.lights.as_mut().map(|lit| &mut lit.before)
     }
 
+    /// A scene that the user picks now ends no rule, so taking it back leaves no rule out.
+    pub(super) fn are_quiet(&self) -> bool {
+        let Journal { rules, lamps, lights } = &self.journal;
+        self.engine.is_quiet() && lamps.is_empty() && lights.is_none() && rules.values().all(|noted| noted.run.is_none())
+    }
+
     pub(super) fn held(&self, lamp: &DeviceId) -> Option<&Held> {
         self.journal.lamps.get(lamp)
     }

@@ -1,14 +1,17 @@
-//! Ten seconds to take back what the user last changed on a lamp or on the PC's lights.
+//! Ten seconds to take back what the user last changed on a lamp or on the PC's lights, or the scene they picked.
 //!
 //! The core does it and not the window, because only the core can tell whether anything else happened since: a rule that
 //! started or ended, a scene, a change in another app or on the wall. Then nothing is taken back. What comes back is
 //! what was asked before, not the value that showed, so that a rule's value never becomes the user's own.
 //!
+//! A scene is both at once: the PC's lights and every lamp. One that ended a rule can't be taken back.
+//!
 //! It is not for a plug or an appliance, also when that has a light.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use cs_ipc::core::{CanUndo, Changed, EveryPart, LampChange, LightPart, LightsLook, LookChange, PartLook};
+use cs_ipc::core::{CanUndo, Changed, EveryPart, LampChange, LightPart, LightsLook, LookChange, PartLook, Started};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Asked, Moment, Want};
 use cs_model::{DeviceId, LightSet};
@@ -39,8 +42,8 @@ struct Step {
 
 struct Before {
     state: State,
-    /// What the lamp showed in the fields that nobody had asked anything of.
-    shown: Want,
+    /// What each lamp showed in the fields that nobody had asked anything of.
+    shown: BTreeMap<DeviceId, Want>,
     /// Whether the change set on or off, the brightness and the tone.
     fields: [bool; 3],
 }
@@ -57,12 +60,19 @@ enum State {
         chosen: Box<SavedLights>,
         held: Option<Box<Lit>>,
     },
+    /// The PC's lights and the lamps, for a scene.
+    All(Vec<State>),
 }
 
 impl Undoing {
     /// A look that comes back must not count as one of a scene that has another name by now, or none.
     pub(super) fn scene_is_now(&mut self, old: &str, new: Option<&str>) {
         let Some(step) = &mut self.step else { return };
+        // What the lamps were asked carries the name too.
+        if let Changed::Scene { .. } = step.changed {
+            self.step = None;
+            return;
+        }
         for state in [&mut step.before.state, &mut step.after] {
             if let State::Lights { chosen, held } = state {
                 chosen.from_scene.rename(old, new);
@@ -92,9 +102,13 @@ impl Core {
         let Some(Step { before, .. }) = step else {
             return Err(RpcError::new(code::NOT_ALLOWED, "That can't be taken back any more."));
         };
-        match before.state {
+        self.put_back(before.state, &before.shown)
+    }
+
+    fn put_back(&mut self, state: State, shown: &BTreeMap<DeviceId, Want>) -> Result<(), RpcError> {
+        match state {
             State::Lamp { device, asked, held } => {
-                self.hub.put_back(&device, asked, before.shown);
+                self.hub.put_back(&device, asked, shown.get(&device).copied().unwrap_or_default());
                 self.rules.hold_again(&device, held);
                 self.rules.save(self.store.as_ref());
                 Ok(())
@@ -105,7 +119,50 @@ impl Core {
                 self.lights.picked(|_| true);
                 self.keep_lights()
             }
+            // All of them, also when the lights couldn't be saved.
+            State::All(states) => states.into_iter().map(|state| self.put_back(state, shown)).fold(Ok(()), Result::and),
         }
+    }
+
+    /// The user picks a scene. The offer to take it back is only made when it gives everything back.
+    pub(super) fn pick_scene(&mut self, name: &str, now: Moment) -> Result<Started, RpcError> {
+        let last = self.undoing.step.take().filter(|step| self.is_untouched(step, now));
+        let quiet = self.rules.are_quiet();
+        let lamps: Vec<DeviceId> = self.hub.lamps().cloned().collect();
+        let values: Vec<(Want, Want)> = lamps.iter().map(|lamp| self.hub.values(lamp)).collect();
+        let states = std::iter::once(self.lights_state()).chain(lamps.iter().map(|lamp| self.lamp_state(lamp)));
+        let mut before = Before { state: State::All(states.collect()), shown: BTreeMap::new(), fields: [false; 3] };
+        let looks = self.chosen.clone();
+
+        let started = self.start_scene(name);
+        // In the capitals of the list, not in those it was asked with.
+        let found = self.scenes.as_ref().and_then(|scenes| scenes.find(name)).map(|scene| scene.name.clone());
+        let (Ok(_), Some(name)) = (&started, found) else {
+            // Looked at again before it is offered or used.
+            self.undoing.step = last;
+            return started;
+        };
+        let changed = Changed::Scene { name };
+        let mut same = self.chosen.has_looks_of(&looks);
+        for (lamp, (asked, shows)) in lamps.iter().zip(values) {
+            let (wants, _) = self.hub.values(lamp);
+            same &= wants == asked;
+            let mut shown = shows.only(&wants);
+            shown.yield_to(&asked);
+            // Of a lamp that never said what it shows, nobody knows what to give back.
+            if shows == Want::default() && wants != wants.only(&asked) {
+                return started;
+            }
+            before.shown.insert(lamp.clone(), shown);
+        }
+        match last {
+            // Pressed twice: back to before the first press.
+            Some(step) if step.changed == changed => before = step.before,
+            _ if same || !quiet => return started,
+            _ => {}
+        }
+        self.offer(before, changed, now);
+        started
     }
 
     pub(super) fn set_lamp(&mut self, device: &DeviceId, set: &LightSet, now: Moment) -> Result<(), RpcError> {
@@ -117,6 +174,7 @@ impl Core {
             // Of a lamp that never said what it shows, nobody knows what to give back.
             let known = fields.only(&stood) == fields;
             let set = [fields.on.is_some(), fields.brightness.is_some(), fields.tone.is_some()];
+            let shown = BTreeMap::from([(device.clone(), shown)]);
             known.then(|| (Before { state: self.lamp_state(device), shown, fields: set }, stood == fields))
         });
         let change = match fields {
@@ -156,7 +214,7 @@ impl Core {
     ) -> Result<(), RpcError> {
         let parts_lost_theirs = part.is_none() && !self.chosen.own.is_empty();
         let changed = Changed::Lights { part, change, parts_lost_theirs };
-        let before = Before { state: self.lights_state(), shown: Want::default(), fields: [false; 3] };
+        let before = Before { state: self.lights_state(), shown: BTreeMap::new(), fields: [false; 3] };
         self.undoable(Some((before, same)), changed, now, make)
     }
 
@@ -192,19 +250,29 @@ impl Core {
             }
             _ => {}
         }
+        self.offer(before, changed, now);
+        made
+    }
+
+    /// The change was made just now.
+    fn offer(&mut self, before: Before, changed: Changed, now: Moment) {
         let after = self.state_like(&before.state);
         self.undoing.number = self.undoing.number.wrapping_add(1);
         let (number, until) = (self.undoing.number, now + FOR);
         self.undoing.step = Some(Step { number, until, changed, before, after });
-        made
     }
 
     fn is_untouched(&self, step: &Step, now: Moment) -> bool {
-        let lamp = match &step.after {
+        now < step.until && self.has_lamps_of(&step.after) && self.state_like(&step.after).is_like(&step.after)
+    }
+
+    /// The lamps are still there, and still nothing else.
+    fn has_lamps_of(&self, state: &State) -> bool {
+        match state {
             State::Lamp { device, .. } => self.hub.is_lamp(device),
             State::Lights { .. } => true,
-        };
-        now < step.until && lamp && self.state_like(&step.after).is_like(&step.after)
+            State::All(states) => states.iter().all(|state| self.has_lamps_of(state)),
+        }
     }
 
     /// How that lamp, or the PC's lights, are now.
@@ -212,6 +280,7 @@ impl Core {
         match state {
             State::Lamp { device, .. } => self.lamp_state(device),
             State::Lights { .. } => self.lights_state(),
+            State::All(states) => State::All(states.iter().map(|state| self.state_like(state)).collect()),
         }
     }
 
@@ -229,6 +298,9 @@ impl State {
         match (self, other) {
             (State::Lights { chosen, held }, State::Lights { chosen: other, held: theirs }) => {
                 chosen.has_looks_of(other) && held == theirs
+            }
+            (State::All(states), State::All(others)) => {
+                states.len() == others.len() && states.iter().zip(others).all(|(state, other)| state.is_like(other))
             }
             _ => self == other,
         }
@@ -292,6 +364,12 @@ mod tests {
             let number = self.offer().map_or(0, |offer| offer.number);
             self.ask(Ask::Undo(UndoStep { number })).is_ok()
         }
+        fn pick(&mut self, name: &str) {
+            self.ask(Ask::StartScene(SceneName { name: name.into() })).unwrap();
+        }
+        fn wants(&self, local: &str) -> Want {
+            self.core.hub.values(&other(local)).0
+        }
         /// On, and how bright.
         fn should(&self) -> (Option<bool>, Option<u8>) {
             let (asked, _) = self.core.hub.values(&lamp());
@@ -302,6 +380,10 @@ mod tests {
             let state = serde_json::from_value(state).unwrap();
             self.core.hub.heard(Event::Light { device: lamp(), state }, Duration::from_secs(1000));
         }
+    }
+
+    fn other(local: &str) -> DeviceId {
+        format!("com.example.lamp:{local}").parse().unwrap()
     }
 
     fn pc() -> (Pretend, Pc) {
@@ -529,9 +611,9 @@ mod tests {
         assert!(!pc.take_back());
         assert_eq!(pc.pc_lights(), 0.6);
         pc.set(json!({ "brightness": 20 }));
-        pc.ask(Ask::StartScene(SceneName { name: "Bright".into() })).unwrap();
-        assert!(!pc.take_back());
+        pc.pick("Bright");
         assert_eq!(pc.should().1, Some(90));
+        assert_eq!(pc.offer().unwrap().changed, Changed::Scene { name: "Bright".into() }, "only the scene can be taken back");
     }
 
     #[test]
@@ -565,5 +647,111 @@ mod tests {
         pc.core.hub.heard(health(HealthState::Online), Duration::ZERO);
         let back = LightState { brightness: Some(50.try_into().unwrap()), ..LightState::default() };
         assert_eq!(pc.sent(), [(lamp(), back)]);
+    }
+
+    #[test]
+    fn a_scene_goes_back_as_a_whole() {
+        let (_, mut pc) = pc();
+        pc.add("2", vec![CapabilityKind::Light], 70);
+        pc.add("plug", vec![CapabilityKind::Light, CapabilityKind::Switch], 60);
+        pc.part(LightPart::Memory, Some(dimmed(0.3)));
+        pc.set(json!({ "on": false }));
+        pc.sent();
+        let looks = pc.core.chosen.clone();
+        pc.pick("dim");
+        assert_eq!(pc.offer().unwrap().changed, Changed::Scene { name: "Dim".into() });
+        assert_eq!((pc.should(), pc.pc_lights(), pc.sent().len()), ((Some(true), Some(10)), 0.2, 2));
+        assert!(pc.take_back());
+        assert!(pc.core.chosen.has_looks_of(&looks));
+        let devices = pc.core.hub.snapshot().devices;
+        assert!(devices.iter().find(|d| d.id == lamp()).unwrap().by_hand, "off by hand, as before");
+        assert!(!devices.iter().find(|d| d.id == other("2")).unwrap().by_hand);
+        assert_eq!(pc.should(), (Some(false), Some(50)));
+        let two: LightState = serde_json::from_value(json!({ "brightness": 70 })).unwrap();
+        let sent = pc.sent();
+        assert_eq!((sent.len(), sent.iter().find(|(id, _)| *id == other("2"))), (2, Some(&(other("2"), two))));
+        assert_eq!(pc.wants("plug"), Want::default());
+        assert!(!pc.take_back());
+    }
+
+    #[test]
+    fn a_scene_pressed_twice_goes_back_to_before_the_first_press() {
+        let (_, mut pc) = pc();
+        for _ in 0..2 {
+            pc.pick("Dim");
+        }
+        assert!(pc.take_back());
+        assert_eq!((pc.should().1, pc.pc_lights()), (Some(50), 1.0));
+        // Another scene goes back to the one before it, and that one can still be told apart from the user's own.
+        pc.pick("Dim");
+        pc.pick("Bright");
+        assert!(pc.take_back());
+        assert_eq!((pc.should().1, pc.pc_lights()), (Some(10), 0.2));
+        assert_eq!(pc.core.chosen.from_scene.all.as_deref(), Some("Dim"));
+        let wakes = pc.core.now() + FOR;
+        pc.core.offer_undo(wakes);
+        pc.pick("Dim");
+        assert_eq!(pc.offer(), None, "nothing changed");
+    }
+
+    #[test]
+    fn a_scene_that_ended_a_rule_stays() {
+        let only_lamp = |then| rule("r", json!("pcLocked"), set_lamp(5), json!(then));
+        // One that stays is over at once, but what it set is still its own.
+        for rule in [locked_dims(), only_lamp("goBackWhenItEnds"), only_lamp("stay")] {
+            let (world, mut pc) = pc();
+            pc.save(rule);
+            pc.tick(1);
+            world.lock(true);
+            pc.tick(1);
+            pc.pick("Bright");
+            assert_eq!((pc.offer(), pc.should().1), (None, Some(90)));
+            // The rule has nothing left now, so the next one can be taken back.
+            pc.pick("Dim");
+            assert!(pc.take_back());
+            assert_eq!(pc.should().1, Some(90));
+        }
+    }
+
+    #[test]
+    fn a_scene_stays_when_something_happened_since() {
+        let gone = |pc: &mut Pc| pc.core.hub.heard(Event::Removed(lamp()), Duration::ZERO);
+        let plug = |pc: &mut Pc| pc.add("1", vec![CapabilityKind::Light, CapabilityKind::Switch], 50);
+        let wall = |pc: &mut Pc| {
+            pc.sent();
+            pc.outside(json!({ "on": false, "brightness": 10 }));
+        };
+        let renamed = |pc: &mut Pc| {
+            let rename = SceneRename { name: "Dim".into(), to: "Darker".into() };
+            pc.ask(Ask::RenameScene(rename)).unwrap();
+        };
+        for since in [gone, plug, wall, renamed] {
+            let (_, mut pc) = pc();
+            pc.pick("Dim");
+            let number = pc.offer().unwrap().number;
+            since(&mut pc);
+            assert!(pc.ask(Ask::Undo(UndoStep { number })).is_err());
+            assert_eq!((pc.offer(), pc.pc_lights()), (None, 0.2));
+        }
+        // A rule that starts in between.
+        let (world, mut pc) = pc();
+        pc.save(locked_dims());
+        pc.pick("Bright");
+        world.lock(true);
+        pc.tick(1);
+        assert_eq!((pc.offer(), pc.pc_lights()), (None, 0.2));
+    }
+
+    #[test]
+    fn a_scene_is_not_offered_back_with_a_lamp_that_never_said_what_it_shows() {
+        let (_, mut pc) = pc();
+        let (device, health) = (other("2"), HealthState::Online);
+        let capabilities = vec![CapabilityKind::Light];
+        let silent = Event::Added { device: device.clone(), name: "2".into(), model: None, capabilities };
+        for event in [silent, Event::Health { device, state: health, reason: None }] {
+            pc.core.hub.heard(event, Duration::ZERO);
+        }
+        pc.pick("Dim");
+        assert_eq!((pc.offer(), pc.should().1), (None, Some(10)));
     }
 }

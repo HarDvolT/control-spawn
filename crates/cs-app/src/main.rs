@@ -791,10 +791,7 @@ fn choose_scene(window: &MainWindow, shown: &Shown, name: &str) {
         return;
     }
     let next = demo::choose(&before, scene);
-    // As the real core: it can't take a scene back yet.
-    if !scenes::list(&before).of_core {
-        shown.offer(window, undo::scene(&before, &next, scene));
-    }
+    shown.offer(window, undo::scene(&before, &next, scene));
     shown.show(window, next);
 }
 
