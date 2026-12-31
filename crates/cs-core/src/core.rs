@@ -217,11 +217,6 @@ impl Core {
         self.scenes = store.scenes().ok();
         self.load_rules(&store);
         self.store = Some(store);
-        self.tell_notes();
-    }
-
-    fn tell_notes(&mut self) {
-        self.hub.notes(self.store.as_ref().map(Store::notes).unwrap_or_default());
     }
 
     /// Two programs that set the same lights make them flicker. As long as this gives a reason, we don't.
@@ -235,11 +230,14 @@ impl Core {
         let (orders, for_runner) = mpsc::channel(ORDERS);
         let (tell, mut told) = mpsc::channel(8);
         let settings = self.store.as_ref().and_then(|store| store.settings(&id, &manifest.name).ok()).unwrap_or_default();
+<<<<<<< HEAD
         self.tell_notes();
         // Before it runs, so that its first line has nothing of this in it.
         self.secret_names.insert(id.clone(), manifest.permissions.secrets.clone());
         hide_settings(&self.logs, &id, &settings);
         self.hide_secrets(&id);
+=======
+>>>>>>> origin/main
         let runner = Runner::new(launcher, Allowed::from(manifest), data_dir, settings, for_runner, tell);
         self.runners.spawn(runner.run());
         let (everyone, name) = (self.for_plugins.clone(), id.clone());
@@ -296,6 +294,8 @@ impl Core {
             self.look_around();
             self.set_connectors();
             self.offer_undo(self.now());
+            // Any use of a file can add one.
+            self.hub.notes(self.store.as_ref().map(Store::notes).unwrap_or_default());
             if let Some(mut snapshot) = self.hub.news() {
                 self.lights.are(&snapshot.devices);
                 // The hub only passes the lights on, and these follow from its devices.
@@ -803,7 +803,6 @@ impl Core {
                 if let Some(store) = &self.store {
                     store.close_note(&note.text);
                 }
-                self.tell_notes();
                 Ok(())
             }
             Ask::Undo(step) => self.undo(step.number, self.now()),
