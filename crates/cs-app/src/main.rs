@@ -3,7 +3,7 @@
 //! `--reading`, `--range`, `--history` and `--size` choose what that is, and `--check` says in words if today's service
 //! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
 //! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
-//! `no-core`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`, `service-version` or
+//! `no-core`, `core-waits`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`, `service-version` or
 //! `plugin-stopped`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
@@ -829,6 +829,7 @@ fn put_health(window: &MainWindow, state: &State) {
         title: card.title.into(),
         words: card.words.into(),
         details: card.details.into(),
+        more: card.more.into(),
         start: card.start,
     });
     window.set_card(card.unwrap_or_default());
@@ -1002,18 +1003,11 @@ fn effect_row(effect: &Effect) -> EffectRow {
     EffectRow { name: effect.name.into(), c0, c1, c2, c3, c4 }
 }
 
-/// Starts the program that runs the plugins, when it lies beside this one. It ends when nobody holds its input any
-/// more. If one runs already, the new one sees that and ends by itself.
-///
-/// Not where the core is a service: while that one restarts, ours would take its pipe's name and keep it out.
+/// Starts the program that runs the plugins, when it lies beside this one and the core is no service: see
+/// [`core::own_core`]. It ends when nobody holds its input any more. If one runs already, the new one sees that and ends
+/// by itself.
 fn start_core() -> Option<Child> {
-    if core::is_a_service() {
-        return None;
-    }
-    let program = std::env::current_exe().ok()?.with_file_name(format!("controlspawn-core{}", std::env::consts::EXE_SUFFIX));
-    if !program.is_file() {
-        return None;
-    }
+    let program = core::own_core(core::is_a_service(), &std::env::current_exe().ok()?)?;
     let mut command = Command::new(program);
     command.arg("--while-watched").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -1032,12 +1026,13 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
     std::thread::Builder::new().name("service".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         let (for_core, its) = (window.clone(), shown.clone());
+        let gone = if core::is_a_service() { CoreLink::Waits } else { CoreLink::Gone };
         let core = core::follow(asked, move |news| {
             let shown = its.clone();
             for_core
                 .upgrade_in_event_loop(move |window| match news {
-                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(snapshot), CoreLink::Fine),
-                    core::News::Gone => shown.heard_core(&window, None, CoreLink::Gone),
+                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot), CoreLink::Fine),
+                    core::News::Gone => shown.heard_core(&window, None, gone),
                     core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
                     core::News::Refused(why) => window.set_hint(why.into()),
                 })

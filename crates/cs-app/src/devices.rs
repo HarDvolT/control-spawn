@@ -896,4 +896,14 @@ mod tests {
         change(&mut lamp, &LampChange { on: Some(false), matches_pc: Some(true), ..LampChange::default() });
         assert!(!lamp.on && lamp.matches_pc());
     }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        for state in crate::nothing::states() {
+            let room = all(&state);
+            assert_eq!(room.iter().map(|d| d.thing).collect::<Vec<_>>(), [Thing::Pc], "only the PC itself");
+            assert!(on_the_desk(&state).is_empty());
+            crate::nothing::nameless(&crate::nothing::said(&room));
+        }
+    }
 }

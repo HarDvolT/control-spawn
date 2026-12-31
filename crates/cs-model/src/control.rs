@@ -156,6 +156,15 @@ impl Control {
         }
     }
 
+    /// The scene has a new name, and what it asked for is still its own.
+    pub fn rename_scene(&mut self, from: &str, to: &str) {
+        for r in &mut self.requests {
+            if matches!(&r.source, Source::Scene(name) if name == from) {
+                r.source = Source::Scene(to.to_owned());
+            }
+        }
+    }
+
     /// A rule switches the scene. Hand changes step aside until [`Control::end_rule`].
     pub fn start_rule(&mut self, rule: &str, wants: impl IntoIterator<Item = (DeviceId, Want)>) {
         // When "locked" takes over from "game", the game's requests are over.
@@ -253,6 +262,18 @@ mod tests {
         assert_eq!(out.brightness.unwrap().value.get(), 20);
         assert_eq!(out.controlled_by(), Some(&Source::App));
         assert_eq!(c.outcome(&lamp(2)).controlled_by(), None);
+    }
+
+    #[test]
+    fn a_renamed_scene_keeps_what_it_asked_for() {
+        let mut c = Control::default();
+        c.pick_scene("Work", [(lamp(1), dim(80))]);
+        c.rename_scene("Play", "Fun");
+        assert_eq!(c.outcome(&lamp(1)).controlled_by(), Some(&Source::Scene("Work".into())));
+        c.rename_scene("Work", "Day");
+        assert_eq!(c.outcome(&lamp(1)).controlled_by(), Some(&Source::Scene("Day".into())));
+        c.end(&Source::Scene("Day".into()));
+        assert_eq!(brightness(&c), None);
     }
 
     #[test]

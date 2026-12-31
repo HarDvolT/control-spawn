@@ -38,6 +38,8 @@ pub enum CoreLink {
     #[default]
     Fine,
     Gone,
+    /// Gone too, and it is an installed service: this window may not start one of its own.
+    Waits,
     Differs,
 }
 
@@ -129,6 +131,10 @@ const SERVICE_DETAILS: &str = "Windows service: ControlSpawn. Pipe: \\\\.\\pipe\
                                permission.";
 const CORE_DETAILS: &str = "Program: controlspawn-core, beside this one. Pipe: \\\\.\\pipe\\controlspawn-core.";
 
+const WAITS: &str = "Waiting for the preview's service, which runs the plugins. It lets in only the window that was \
+                     installed with it.";
+const WAITS_DETAILS: &str = "Windows service: ControlSpawnCore. Pipe: \\\\.\\pipe\\controlspawn-core.";
+
 fn version_details() -> String {
     format!("This window is version {}.", env!("CARGO_PKG_VERSION"))
 }
@@ -216,16 +222,15 @@ pub fn banner(state: &State, page: i32) -> Option<Banner> {
         return say("Looking only: controls are off", why, why.clone(), Action::None, false);
     }
     // Cooling, rules and the readings don't need it.
-    if state.core_link == CoreLink::Gone && matches!(page, OVERVIEW | DEVICES | LIGHTING | PLUGINS) {
-        return say(
-            "The part that runs plugins isn't running",
-            "Your PC and today's app work without it.",
-            CORE_DETAILS.into(),
-            Action::StartCore,
-            false,
-        );
+    if !matches!(page, OVERVIEW | DEVICES | LIGHTING | PLUGINS) {
+        return None;
     }
-    None
+    let title = "The part that runs plugins isn't running";
+    match state.core_link {
+        CoreLink::Gone => say(title, "Your PC and today's app work without it.", CORE_DETAILS.into(), Action::StartCore, false),
+        CoreLink::Waits => say(title, WAITS, WAITS_DETAILS.into(), Action::None, false),
+        CoreLink::Fine | CoreLink::Differs => None,
+    }
 }
 
 /// What stands in the place of a page that has nothing to show.
@@ -233,6 +238,8 @@ pub fn banner(state: &State, page: i32) -> Option<Banner> {
 pub struct Card {
     pub title: &'static str,
     pub words: &'static str,
+    /// About the part that runs plugins, or empty.
+    pub more: &'static str,
     pub details: String,
     /// "Start service" is offered.
     pub start: bool,
@@ -243,12 +250,14 @@ pub fn card(state: &State) -> Option<Card> {
         Service::Absent => Some(Card {
             title: "Control Spawn's service isn't running",
             words: "We can't check your fans from here. Start the service, or look around with pretend numbers.",
+            more: if state.core.is_none() && state.core_link == CoreLink::Waits { WAITS } else { "" },
             details: SERVICE_DETAILS.into(),
             start: true,
         }),
         Service::Differs => Some(Card {
             title: "The window and the service are from different versions",
             words: "We can't check your fans from here. Install the same version of both. Today's app still works.",
+            more: "",
             details: version_details(),
             start: false,
         }),
@@ -331,6 +340,12 @@ mod tests {
         }
         assert_eq!(title("no-core", DEVICES), "The part that runs plugins isn't running");
         assert_eq!(title("no-core", COOLING), "", "it doesn't touch the fans");
+        // Where the core is a service, the window can't start it and doesn't offer to.
+        let waits = banner(&pretend("core-waits"), DEVICES).unwrap();
+        assert_eq!((waits.action, waits.words.as_str()), (Action::None, WAITS));
+        let nobody = State { core_link: CoreLink::Waits, ..pretend("no-service") };
+        assert_eq!(card(&nobody).unwrap().more, WAITS);
+        assert_eq!(card(&pretend("no-service")).unwrap().more, "");
         assert_eq!(banner(&pretend("no-service"), OVERVIEW), None, "the card says it");
         assert!(card(&pretend("no-service")).unwrap().start);
         assert_eq!(banner(&pretend("loading"), OVERVIEW), None);

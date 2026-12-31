@@ -501,4 +501,18 @@ mod tests {
         change(&mut state.lighting, None, &Change { effect: Some("Off".into()), ..Change::default() });
         assert_eq!(colours(&state), [Rgb::DARK; LIGHTS]);
     }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        let [before, alone] = crate::nothing::states();
+        for state in [&before, &alone] {
+            assert!(found(state).is_empty() && connectors(state).is_empty());
+            crate::nothing::nameless(&crate::nothing::said(&setter(state)));
+        }
+        // Once the core has looked, every part of the picture is one it didn't find.
+        assert!(PARTS.into_iter().all(|part| missing(&alone, part)));
+        for effect in &EFFECTS {
+            crate::nothing::nameless(effect.name);
+        }
+    }
 }

@@ -13,12 +13,13 @@ use crate::state::*;
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
 /// What can go wrong, by the names `--state` takes.
-pub const STATES: [&str; 13] = [
+pub const STATES: [&str; 14] = [
     "loading",
     "empty",
     "old",
     "no-service",
     "no-core",
+    "core-waits",
     "no-guardian",
     "bios-lost",
     "limit",
@@ -59,6 +60,7 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
         }
         "old" => (pc.service, pc.timestamp) = (Service::Old, "2026-12-30T22:14:00+01:00".into()),
         "no-core" => (pc.core, pc.core_link) = (None, CoreLink::Gone),
+        "core-waits" => (pc.core, pc.core_link) = (None, CoreLink::Waits),
         "versions" => (pc.core, pc.core_link) = (None, CoreLink::Differs),
         "read-only" => pc.read_only = Some("The service lets this window look, and change nothing.".into()),
         "bios-lost" => {
@@ -387,7 +389,10 @@ fn plugins() -> Snapshot {
     Snapshot {
         devices: mouse.into_iter().chain(router).chain(plug).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
+        // The window has no scene buttons yet.
+        scenes: Vec::new(),
         lights: Some(core::Lights {
+            from_scene: Default::default(),
             on: true,
             look: core::LightsLook::default(),
             own: Default::default(),
