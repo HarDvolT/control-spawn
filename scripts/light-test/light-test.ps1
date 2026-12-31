@@ -238,6 +238,8 @@ finally {
     try { $back = Restore-Today } catch { Say "$_" 'Yellow' }
 }
 
+# An Enter too many must not close the window before the next words are read.
+for ($i = 0; $i -lt 5; $i++) { $null = Read-Typed; Start-Sleep -Milliseconds 200 }
 if (!$back) { Stop-Here 'Today''s service did not start again. Please restart the PC now (Restart, not Shut down). It starts with Windows.' }
 Say 'Today''s service runs again.' 'Green'
 # Its work is done, and this window may stay open.

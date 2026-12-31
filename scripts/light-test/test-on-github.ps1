@@ -139,6 +139,18 @@ try {
     Complete-Test $test
     Assert (!(Test-Path $heard)) 'OpenRGB was never started'
 
+    Write-Host 'A service that does not start again, and an Enter too many'
+    $test = Start-UntilQuestion
+    Set-Service ControlSpawn -StartupType Disabled
+    foreach ($line in 'n', '', '') { Send-Line $test $line }
+    Wait-Said $test 'Please restart the PC now'
+    Assert (!$test.WaitForExit(5000)) 'the words stay on the screen'
+    Send-Line $test ''
+    if (!$test.WaitForExit(20000)) { throw 'The window stayed open.' }
+    Set-Service ControlSpawn -StartupType Automatic
+    Wait-Until 60 { (Get-Status) -eq 'Running' -and !(Get-Helper) } 'the helper goes on trying'
+    Assert-Back
+
     Write-Host 'Nobody answers'
     $test = Start-UntilQuestion '-Limit 60'
     Wait-Said $test 'The time is up'
