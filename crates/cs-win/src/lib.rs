@@ -63,4 +63,4 @@ pub use pipe::{account, client_process, guardian_pipe, guardian_pipe_as, server_
 #[cfg(windows)]
 pub use running::Running;
 #[cfg(windows)]
-pub use window::{Caller, caller, let_service_see_us, open_core_pipe, open_pipe, service_installed};
+pub use window::{Caller, caller, let_service_see_us, open_core_pipe, open_pipe, service_disabled, service_installed};

@@ -13,6 +13,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until};
 
+use crate::health::CoreLink;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
     /// Boxed: it is far larger than the other news.
@@ -50,6 +52,27 @@ pub fn counts_as_service(installed: io::Result<bool>) -> bool {
     installed.unwrap_or(true)
 }
 
+/// What to make of a core that doesn't answer. Asked anew each time: setup changes the answer while the window is open.
+#[cfg(windows)]
+pub fn why_gone() -> CoreLink {
+    link_when_gone(cs_win::service_disabled(SERVICE))
+}
+
+#[cfg(not(windows))]
+pub fn why_gone() -> CoreLink {
+    CoreLink::Gone
+}
+
+/// `disabled` is None where there is no service. When Windows can't say, the window only waits: nobody is told to run
+/// setup on a guess.
+pub fn link_when_gone(disabled: io::Result<Option<bool>>) -> CoreLink {
+    match disabled {
+        Ok(None) => CoreLink::Gone,
+        Ok(Some(true)) => CoreLink::Disabled,
+        Ok(Some(false)) | Err(_) => CoreLink::Waits,
+    }
+}
+
 /// The core that a window may start: the one beside it, if one lies there. None where the core is a service, wherever
 /// the window came from: while the service is down, ours would take its pipe's name and keep it out.
 pub fn own_core(service: bool, window: &Path) -> Option<PathBuf> {
@@ -60,6 +83,12 @@ pub fn own_core(service: bool, window: &Path) -> Option<PathBuf> {
 const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// So many tries without a pipe, and nobody is there. A core that was just started needs a moment.
 const PATIENCE: u32 = 5;
+
+/// Said once it gets there, and again every so often: why nobody is there can change meanwhile.
+fn says_gone(missed: u32) -> bool {
+    missed.is_multiple_of(PATIENCE)
+}
+
 /// A mouse can move a slider a thousand times a second. The core gets one change in this time.
 const GATHER: Duration = Duration::from_millis(20);
 
@@ -77,9 +106,8 @@ pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut
                 }
             }
             Err(_) => {
-                // Said once, when it gets there.
                 missed = missed.saturating_add(1);
-                (missed == PATIENCE).then_some(News::Gone)
+                says_gone(missed).then_some(News::Gone)
             }
         };
         if news.is_some_and(|news| !tell(news)) {
@@ -269,6 +297,20 @@ mod tests {
         assert_eq!(start(Ok(true)), None, "installed, running or not, and wherever this window lies");
         assert_eq!(start(Err(io::Error::other("no answer"))), None, "Windows can't say");
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_a_disabled_service_asks_for_setup() {
+        assert_eq!(link_when_gone(Ok(None)), CoreLink::Gone);
+        assert_eq!(link_when_gone(Ok(Some(true))), CoreLink::Disabled);
+        assert_eq!(link_when_gone(Ok(Some(false))), CoreLink::Waits);
+        assert_eq!(link_when_gone(Err(io::Error::other("no answer"))), CoreLink::Waits, "Windows can't say");
+    }
+
+    #[test]
+    fn a_missing_core_is_told_again_and_again() {
+        let told: Vec<u32> = (1..=16).filter(|missed| says_gone(*missed)).collect();
+        assert_eq!(told, [5, 10, 15]);
     }
 
     #[tokio::test]
