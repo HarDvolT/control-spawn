@@ -135,6 +135,9 @@ pub enum RuleNow {
 #[serde(deny_unknown_fields)]
 pub struct RuleSave {
     pub rule: Rule,
+    /// The rule as the window knows it, or nothing for a new one. If the core has another one by now, it keeps that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Rule>,
 }
 
 /// Which rule. Anything more is refused.
@@ -880,7 +883,11 @@ mod tests {
 
     #[test]
     fn rule_requests_read_back_as_they_were_written() {
-        for (method, params) in [("rule.save", json!({ "rule": rule() })), ("rule.delete", json!({ "id": "r1" }))] {
+        for (method, params) in [
+            ("rule.save", json!({ "rule": rule() })),
+            ("rule.save", json!({ "rule": rule(), "was": rule() })),
+            ("rule.delete", json!({ "id": "r1" })),
+        ] {
             let ask = Ask::from_request(method, params.clone()).unwrap();
             assert_eq!(ask.into_request(1), Message::Request { id: 1, method: method.into(), params });
         }
@@ -894,6 +901,7 @@ mod tests {
         };
         refused("rule.save", json!({}));
         refused("rule.save", json!({ "rule": rule(), "fans": "Silent" }));
+        refused("rule.save", json!({ "rule": rule(), "was": { "id": "r1" } }));
         refused("rule.delete", json!({}));
         refused("rule.delete", json!({ "id": "no spaces" }));
         refused("rule.delete", json!({ "id": "r1", "also": true }));

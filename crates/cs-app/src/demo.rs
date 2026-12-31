@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn pretend_rules_can_be_made_switched_and_deleted() {
         let mut pc = state("Gaming");
-        let save = |pc: &mut State, rule: Rule| change_rules(pc, &Ask::SaveRule(core::RuleSave { rule }));
+        let save = |pc: &mut State, rule: Rule| change_rules(pc, &Ask::SaveRule(core::RuleSave { rule, was: None }));
         let list = |pc: &State| pc.rules.clone().unwrap().rules;
         let first = list(&pc)[0].clone();
         assert_ne!(first.last, Last::NotYet);

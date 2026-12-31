@@ -1115,7 +1115,7 @@ fn listen_to_rules(window: &MainWindow, shown: &Arc<Shown>) {
     window.on_flip_rule(move |row, on| {
         let Some(window) = weak.upgrade() else { return };
         if let Some(rule) = rule(&for_flip, &window, row) {
-            ask(&window, &for_flip, Ask::SaveRule(RuleSave { rule: Rule { enabled: on, ..rule } }));
+            ask(&window, &for_flip, Ask::SaveRule(RuleSave { rule: Rule { enabled: on, ..rule.clone() }, was: Some(rule) }));
         }
     });
     on_window(window, MainWindow::on_change_rule, shown, |window, shown, row: i32| {
@@ -1190,16 +1190,20 @@ fn listen_to_rules(window: &MainWindow, shown: &Arc<Shown>) {
         let ready = {
             let state = shown.state();
             let list = rules::list(&state);
-            shown.draft().as_mut().and_then(|draft| draft.save(list.as_deref(), since.as_millis()))
+            let rule = shown.draft().as_mut().and_then(|draft| draft.save(list.as_deref(), since.as_millis()));
+            rule.map(|rule| {
+                let known = list.iter().flat_map(|list| &list.rules).map(|seen| &seen.rule);
+                RuleSave { was: known.into_iter().find(|now| now.id == rule.id).cloned(), rule }
+            })
         };
         match ready {
             // The pretend PC says yes at once.
-            Some(rule) if shown.pretends() => {
+            Some(save) if shown.pretends() => {
                 close(&window, &shown);
-                ask(&window, &shown, Ask::SaveRule(RuleSave { rule }));
+                ask(&window, &shown, Ask::SaveRule(save));
             }
-            Some(rule) => {
-                shown.ask(Ask::SaveRule(RuleSave { rule }));
+            Some(save) => {
+                shown.ask(Ask::SaveRule(save));
                 shown.put_rule_form(&window, &shown.state());
             }
             None => shown.put_rule_form(&window, &shown.state()),
