@@ -416,7 +416,8 @@ function Uninstall-Core {
         # 1072: marked for deletion already. Windows removes it when the last window on it closes.
         if ($LASTEXITCODE -notin 0, 1072) { throw "sc.exe delete $serviceName failed ($LASTEXITCODE)." }
     }
-    if ($sid) { Remove-Profile $sid }
+    # Whatever goes wrong with the profile, the typed-in keys below still have to go.
+    if ($sid) { try { Remove-Profile $sid } catch { Write-Warning "The service's profile stays: $_" } }
     # Settings and typed-in keys of the preview. Nothing of today's app is in here.
     Remove-Folder $dataRoot
 }
