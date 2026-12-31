@@ -1,0 +1,59 @@
+name: Rust release build
+# Builds what a release would hold, and releases nothing. See docs/rust/crates-and-ci.md.
+on:
+  workflow_dispatch:
+  # Never pull_request_target: a pull request's code runs here, so it must get no rights and no secrets.
+  pull_request:
+    paths: [Cargo.lock, .github/workflows/rust-release-build.yml]
+permissions:
+  contents: read
+concurrency:
+  group: rust-release-build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      # The code built below has no business with the token.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # No cache: nothing a pull request builds is handed to a later run.
+      - run: rustup toolchain install
+      - run: python -m unittest discover -s scripts -p "test_*.py"
+      - run: cargo install cargo-auditable --version 0.7.8 --locked
+      - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
+      - id: build
+        run: python scripts/release-build.py build
+      # One failed check doesn't hide the others.
+      - name: licence texts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python scripts/release-build.py licences
+      - name: parts list
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python scripts/release-build.py sbom
+      - name: sizes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python scripts/release-build.py sizes
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: release-build-reports
+          path: |
+            out/licences
+            out/sbom
+            out/sizes.md
+          retention-days: 14
+      # A fork's programs are a stranger's programs. Nobody should find them on our run page and trust them.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        with:
+          name: release-build-unsigned
+          path: |
+            out/ship
+            out/licences
+            out/symbols
+          retention-days: 14
