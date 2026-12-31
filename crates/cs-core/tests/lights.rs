@@ -265,6 +265,43 @@ async fn colours_reach_every_device_and_stop_for_today_s_app() {
     assert_eq!(heard, [0, 1, 40, 50, 1050, 1051, 1100].into(), "1051 is the card, one zone at a time");
 }
 
+/// The user searches again in OpenRGB: the devices have other numbers, one is gone, and one is in a mode that saves.
+#[tokio::test]
+async fn a_changed_list_is_read_before_the_next_colour() {
+    let openrgb = whole_pc();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    door.ask(look("Static", Rgb { r: 200, g: 40, b: 30 })).await.unwrap();
+    first_lights(&openrgb, [[200, 40, 30]; 4]).await;
+    // Colours that stay are sent again every 2 seconds, so nothing is on its way now.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    {
+        let mut state = openrgb.0.lock().unwrap();
+        let mut card = state.devices.pop().unwrap();
+        card[4] = 2;
+        let mut memory = theirs::board(&[("Static", theirs::SAVES), theirs::DIRECT], 0, &[(10, 10, 10)]);
+        memory[4] = 1;
+        state.devices = vec![card, memory];
+        (state.heard, state.colours) = (Vec::new(), Vec::new());
+        state.talks.as_mut().unwrap().write_all(&theirs::packet(0, 100, &[])).unwrap();
+    }
+    door.ask(look("Static", Rgb { r: 30, g: 40, b: 200 })).await.unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    let shown = || openrgb.0.lock().unwrap().colours.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>();
+    while ![0, 1].iter().all(|device| shown().contains(&(*device, [30, 40, 200]))) {
+        assert!(Instant::now() < until, "{:?}", shown());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    core.abort();
+    let heard = openrgb.0.lock().unwrap().heard.clone();
+    assert_eq!(heard[..3], [0, 1, 1], "the new list comes first: {heard:?}");
+    assert_eq!(heard.iter().filter(|kind| **kind == 1100).count(), 2, "each one is told again: {heard:?}");
+}
+
 #[tokio::test]
 async fn a_hidden_openrgb_is_only_asked_until_it_is_shown() {
     static SHOWN: AtomicBool = AtomicBool::new(false);

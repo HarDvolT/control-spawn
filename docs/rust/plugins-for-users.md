@@ -95,6 +95,10 @@ If you choose the colour it had before an effect, nothing happens. Choose anothe
 | "OpenRGB isn't running on this PC." | Start OpenRGB. Then open its "SDK Server" tab and press "Start Server" |
 | "OpenRGB doesn't find it any more." | Look for the device in OpenRGB's own window |
 | "This version can't show lights of this size." | Nothing yet |
+| "Install OpenRGB in C:\Program Files. …" | The OpenRGB that runs lies in a folder that any program may change, such as Downloads, so its place can't be trusted. Close it and install OpenRGB in `C:\Program Files` |
+| "Close the program on port 6742, then start OpenRGB. …" | Another program sits where OpenRGB should be. The sentence names it |
+| "Close all but OpenRGB: …" | Two programs listen there. Leave only OpenRGB open |
+| "Start OpenRGB again: …" | The program there changed or couldn't be read. Close OpenRGB and start it again |
 | "The lights are shown, but can't be changed yet: OpenRGB was started by today's app or by Windows." | Nothing can be done in this window yet. Today's app, if you use it, still sets them |
 
 It was also tried with the real OpenRGB program, but only on Linux and with pretend lights.

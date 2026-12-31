@@ -28,6 +28,8 @@ use crate::guard::OpenRgb;
 pub const OPENRGB: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 6742);
 const CONNECTS_WITHIN: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(2);
+/// More than this without a question from us, and it isn't OpenRGB.
+const MOST_WAITING: usize = 1024 * 1024;
 /// A plugin that is alive asks every few seconds.
 const HANGS_UP_AFTER: Duration = Duration::from_secs(15);
 /// How often we look again at a hidden program. Each look reads Windows' tables, so not for every message.
@@ -147,6 +149,8 @@ struct Line {
     run: u64,
     open: TcpStream,
     knows: OpenRgb,
+    /// What arrived before we sent something, and the plugin hasn't got yet.
+    early: Vec<u8>,
     program: Program,
     /// Only for a hidden one.
     looks_again_at: Instant,
@@ -199,7 +203,7 @@ fn connect(address: SocketAddr, check: &dyn Fn(SocketAddr) -> Result<(Program, A
     // Small messages, each waiting for its answer.
     open.set_nodelay(true).and_then(|()| open.set_write_timeout(Some(CONNECTS_WITHIN))).map_err(|error| offline(&error))?;
     let looks_again_at = Instant::now() + LOOKS_AGAIN_AFTER;
-    Ok(Line { run, open, knows: OpenRgb::default(), program, looks_again_at })
+    Ok(Line { run, open, knows: OpenRgb::default(), early: Vec::new(), program, looks_again_at })
 }
 
 fn talk(
@@ -229,21 +233,57 @@ fn talk(
         }
         open.looks_again_at = Instant::now() + LOOKS_AGAIN_AFTER;
     }
-    let proven = open.program == Program::Proven;
-    if let Err(why) = open.knows.outgoing(&ask.message.0, colours && proven) {
-        // Nothing was sent, so the connection is as good as before.
-        *line = Some(open);
-        return Err(not_allowed(if proven { why } else { HIDDEN }));
+    let message = &ask.message.0;
+    let mut changed = false;
+    if !message.is_empty() {
+        // "My list changed" may be waiting there already. From then on a number can mean another device, so it has to be
+        // heard first. The moment until OpenRGB reads our message stays: only the number of lights helps there.
+        let waiting = waiting(&mut open.open).map_err(|error| offline(&error))?;
+        changed = open.knows.incoming(&waiting).map_err(not_allowed)?;
+        open.early.extend(waiting);
     }
-    let wait = Duration::from_millis(ask.wait_ms.into()).min(LONGEST_WAIT);
-    let received = exchange(&mut open.open, &ask.message.0, wait).map_err(|error| offline(&error))?;
-    open.knows.incoming(&received).map_err(not_allowed)?;
+    let proven = open.program == Program::Proven;
+    match open.knows.outgoing(message, colours && proven) {
+        Ok(()) => open.open.write_all(message).map_err(|error| offline(&error))?,
+        // Not sent. The plugin reads in the answer that the list changed, and asks for the new one.
+        Err(_) if changed => {}
+        Err(why) => {
+            // Nothing was sent, so the connection is as good as before.
+            *line = Some(open);
+            return Err(not_allowed(if proven { why } else { HIDDEN }));
+        }
+    }
+    let received = if open.early.is_empty() {
+        let wait = Duration::from_millis(ask.wait_ms.into()).min(LONGEST_WAIT);
+        let received = read(&mut open.open, wait).map_err(|error| offline(&error))?;
+        open.knows.incoming(&received).map_err(not_allowed)?;
+        received
+    } else {
+        // The plugin asks again for what is missing.
+        let rest = open.early.split_off(open.early.len().min(HexBytes::MOST));
+        std::mem::replace(&mut open.early, rest)
+    };
     *line = Some(open);
     Ok(ServiceAnswer { received: HexBytes(received) })
 }
 
-fn exchange(open: &mut TcpStream, message: &[u8], wait: Duration) -> io::Result<Vec<u8>> {
-    open.write_all(message)?;
+/// Everything that is there already, without waiting for more.
+fn waiting(open: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut all = Vec::new();
+    loop {
+        let more = read(open, Duration::ZERO)?;
+        if more.is_empty() {
+            return Ok(all);
+        }
+        all.extend(more);
+        if all.len() > MOST_WAITING {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "it doesn't stop talking"));
+        }
+    }
+}
+
+/// What arrives within this time. Nothing is fine too.
+fn read(open: &mut TcpStream, wait: Duration) -> io::Result<Vec<u8>> {
     // Zero as a time would mean "wait forever", and Windows makes a very short one much longer.
     open.set_nonblocking(wait.is_zero())?;
     if !wait.is_zero() {
@@ -423,6 +463,54 @@ mod tests {
         assert_eq!(error.message, "Another one.");
         assert!(line.is_none());
         assert_eq!(heard.iter().collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn a_list_that_changed_is_heard_before_a_colour_goes_out() {
+        let (listener, address) = pretend();
+        let (mut line, hidden) = (None, AtomicBool::new(false));
+        talk(address, &yes, 1, &mut line, &question(true), true, &hidden).unwrap();
+        let mut theirs = listener.accept().unwrap().0;
+        let mut got = [0; 16];
+        theirs.read_exact(&mut got).unwrap();
+        let mut say = |bytes: &[u8], line: &Option<Line>| {
+            theirs.write_all(bytes).unwrap();
+            // Until all of it is there.
+            let open = &line.as_ref().unwrap().open;
+            while open.peek(&mut vec![0; bytes.len()]).unwrap() < bytes.len() {}
+        };
+        let [direct, colour] = writes();
+
+        // Something else is waiting. A refusal keeps it for the next answer.
+        let news = packet(150, &[7; 8]);
+        say(&news, &line);
+        let error = talk(address, &yes, 1, &mut line, &send(direct.clone(), false), true, &hidden).unwrap_err();
+        assert_eq!(error.code, code::NOT_ALLOWED);
+        let next = talk(address, &yes, 1, &mut line, &send(Vec::new(), false), true, &hidden).unwrap();
+        assert_eq!(next.received.0, news);
+
+        // The list changed: the colours stay here, and the plugin reads why.
+        let changed = packet(100, &[]);
+        say(&[&changed[..], &news].concat(), &line);
+        let answer = talk(address, &yes, 1, &mut line, &send(colour, false), true, &hidden).unwrap();
+        assert_eq!(answer.received.0, [&changed[..], &news].concat());
+        talk(address, &yes, 1, &mut line, &send(direct, false), true, &hidden).expect_err("nothing is known any more");
+
+        // A question still goes out, and what was waiting comes back first.
+        say(&changed, &line);
+        let answer = talk(address, &yes, 1, &mut line, &question(false), true, &hidden).unwrap();
+        assert_eq!(answer.received.0, changed);
+        // More than fits into one answer comes in several.
+        let long = packet(150, &vec![7; HexBytes::MOST]);
+        say(&long, &line);
+        let first = talk(address, &yes, 1, &mut line, &question(false), true, &hidden).unwrap().received.0;
+        let second = talk(address, &yes, 1, &mut line, &send(Vec::new(), false), true, &hidden).unwrap().received.0;
+        assert_eq!((first.len(), [first, second].concat()), (HexBytes::MOST, long));
+
+        drop(line);
+        let mut heard = Vec::new();
+        theirs.read_to_end(&mut heard).unwrap();
+        assert_eq!(heard, question(false).message.0.repeat(2), "two questions, and nothing that changes a light");
     }
 
     #[test]

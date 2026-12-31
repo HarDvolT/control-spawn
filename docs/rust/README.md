@@ -12,13 +12,14 @@ They show what today's service knows.
 Cooling only shows: temperatures, fan speeds, modes and curves.
 Your PC shows up to an hour, because today's service keeps no more.
 On the Lighting page each part of the PC can have a look of its own, tried with a pretend OpenRGB only.
-The core checks which program is behind OpenRGB's port before it sends a colour. One that Windows hides is shown but not changed.
+The core checks which program is behind OpenRGB's port before it sends a colour. One that Windows hides is shown but not changed. It never sends what a device would save to its own memory.
 Rules shows pretend rules only, until the core keeps real ones.
 The core (`cs-core`) runs the plugins and decides who controls a lamp.
 It is a program that the window starts, or a low-rights service set up by an unsigned preview installer that only CI runs.
 No real lamp was tried, and nothing in it touches fans.
 The part that decides about the fans (`cs-guardian`) is written and was only tried against a pretend chip. Nothing runs it yet.
 The same holds for the part of FanGuard that decides (`cs-fanguard`): it has no driver, pipe or program yet.
+Both together passed 100,000 days of pretend time with random faults, on a pretend chip.
 The part that decides about updates (`cs-updater`) is written, and nothing calls it yet.
 `cs migrate` shows what would come over from today's settings, and changes nothing.
 The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk.
