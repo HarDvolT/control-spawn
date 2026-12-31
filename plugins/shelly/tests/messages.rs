@@ -1,8 +1,10 @@
 //! Every answer here is made up, after the docs. No real device was asked.
 
-use controlspawn_shelly::*;
+#![allow(clippy::unwrap_used)] // Clippy lets #[test] functions unwrap, but not the helpers beside them.
+
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use shelly::*;
 
 const ID: &str = "shellyplug-000000000000";
 
@@ -29,10 +31,6 @@ fn both() -> (SwitchId, LightId) {
     (status.switches()[0].id(), status.lights()[0].id())
 }
 
-fn sent(once: Once) -> Value {
-    serde_json::from_slice(&once.send().0.into_body()).unwrap()
-}
-
 #[test]
 fn reading_asks_and_never_sets() {
     let device = device();
@@ -51,29 +49,11 @@ fn off_says_off_and_nothing_else() {
         // The whole params object: no `toggle_after`, which would switch it on again.
         assert_eq!(body["method"], method);
         assert_eq!(body["params"], json!({ "id": 0, "on": false }));
-        // It may be sent again.
-        assert_eq!(off.clone().body(), off.body());
     }
 }
 
 #[test]
-fn what_can_switch_on_is_sent_once() {
-    let (device, (switch, light)) = (device(), both());
-    let level = Brightness::new(40).unwrap();
-    for (once, method, params) in [
-        (device.turn_on(switch), "Switch.Set", json!({ "id": 0, "on": true })),
-        (device.turn_on(light), "Light.Set", json!({ "id": 0, "on": true })),
-        (device.set_brightness(light, level), "Light.Set", json!({ "id": 0, "brightness": 40 })),
-        (device.turn_on_at(light, level), "Light.Set", json!({ "id": 0, "on": true, "brightness": 40 })),
-    ] {
-        let body = sent(once);
-        assert_eq!(body["method"], method);
-        assert_eq!(body["params"], params);
-    }
-}
-
-#[test]
-fn a_failed_on_leaves_only_an_error() {
+fn a_failed_off_leaves_an_error() {
     let (device, (switch, _)) = (device(), both());
     for (status, reply, expected) in [
         (401, vec![], ReplyError::PasswordNeeded),
@@ -84,19 +64,15 @@ fn a_failed_on_leaves_only_an_error() {
         (200, b"{".to_vec(), ReplyError::NotJson),
         (200, frame(json!({})), ReplyError::NotShelly),
     ] {
-        let (_, answer) = device.turn_on(switch).send();
-        assert_eq!(answer.read(status, &reply), Err(expected));
+        assert_eq!(device.turn_off(switch).read(status, &reply), Err(expected));
     }
 }
 
 #[test]
 fn a_command_the_device_took() {
     let (device, (switch, light)) = (device(), both());
-    let (_, answer) = device.turn_on(switch).send();
-    assert_eq!(answer.read(200, &frame(json!({ "was_on": false }))), Ok(Done));
-    let (_, answer) = device.turn_on(light).send();
-    assert_eq!(answer.read(200, &frame(Value::Null)), Ok(Done));
     assert_eq!(device.turn_off(switch).read(200, &frame(json!({ "was_on": true }))), Ok(Done));
+    assert_eq!(device.turn_off(light).read(200, &frame(Value::Null)), Ok(Done));
 }
 
 #[test]
@@ -167,7 +143,6 @@ fn a_brightness_outside_its_range_is_unknown() {
     for wrong in [json!(-1), json!(101), json!("50"), json!(null)] {
         assert_eq!(status(json!({ "light:0": { "brightness": wrong } })).lights()[0].brightness(), None);
     }
-    assert_eq!((Brightness::new(0), Brightness::new(101)), (None, None));
 }
 
 #[test]

@@ -1,0 +1,138 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look } from "tokens.slint";
+import { Label, Glass } from "parts.slint";
+
+// Words only. Nothing on this page can be changed, so nothing on it looks like a control.
+export struct RuleRow { sentence: string, on: bool, last: string, note: string, spoken: string }
+
+component RuleTile inherits Rectangle {
+    in property <RuleRow> rule;
+    border-radius: 18px;
+    background: #FFFFFF0D;
+    accessible-role: text;
+    accessible-label: root.rule.spoken;
+    min-height: body.preferred-height;
+    body := HorizontalLayout {
+        padding: 18px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 6px;
+            Label {
+                text: root.rule.sentence;
+                font-size: 17px;
+                font-weight: 500;
+                color: root.rule.on ? Look.text : Look.soft;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+            Label { text: root.rule.last; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.rule.note != "": Label { text: root.rule.note; font-size: 14px; color: Look.soft; wrap: word-wrap; overflow: clip; }
+        }
+        // A word with a dot that is filled or hollow. A switch here would ask to be flipped.
+        HorizontalLayout {
+            width: 52px;
+            spacing: 8px;
+            alignment: end;
+            VerticalLayout {
+                padding-top: 5px;
+                alignment: start;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    border-width: 2px;
+                    border-color: root.rule.on ? Look.ok : Look.muted;
+                    background: root.rule.on ? Look.ok : transparent;
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                Label { text: root.rule.on ? "On" : "Off"; color: root.rule.on ? Look.text : Look.muted; }
+            }
+        }
+    }
+}
+
+// Scrolls with the mouse and, once it has the focus, with the keys.
+component RuleList inherits Rectangle {
+    in property <[RuleRow]> rules;
+    min-height: 0px;
+
+    // Up is positive, as the view moves the other way.
+    function roll(step: length) {
+        scroll.content-y = max(min(0px, scroll.visible-height - scroll.content-height), min(0px, scroll.content-y + step));
+    }
+
+    // Under the list, so the mouse reaches the list first.
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) { root.roll(48px); return accept; }
+            if (event.text == Key.DownArrow) { root.roll(-48px); return accept; }
+            if (event.text == Key.PageUp) { root.roll(scroll.visible-height); return accept; }
+            if (event.text == Key.PageDown) { root.roll(-scroll.visible-height); return accept; }
+            if (event.text == Key.Home) { root.roll(100000px); return accept; }
+            if (event.text == Key.End) { root.roll(-100000px); return accept; }
+            reject
+        }
+    }
+    // Wider than the header by the bar's own place, which lies in the panel's padding.
+    scroll := ScrollView {
+        x: 0px;
+        y: 0px;
+        width: parent.width + 18px;
+        height: 100%;
+        content-width: self.visible-width;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            // Without a place of its own Slint centres it, and a long list then starts above the top.
+            x: 0px;
+            y: 0px;
+            width: scroll.visible-width - 18px;
+            height: self.preferred-height;
+            alignment: start;
+            spacing: 8px;
+            for seen in root.rules: RuleTile { rule: seen; }
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 22px;
+        height: parent.height + 8px;
+        border-radius: 12px;
+        border-width: 2px;
+        border-color: #fff;
+    }
+}
+
+export component RulesPage inherits Rectangle {
+    in property <bool> low;
+    in property <string> words;
+    in property <string> count;
+    in property <string> empty;
+    in property <[RuleRow]> rules;
+
+    // Nothing behind the words should shine through them.
+    Rectangle { background: #0C0E1680; }
+    Glass {
+        x: (root.width - self.width) / 2;
+        y: root.low ? 84px : 104px;
+        width: min(900px, root.width - 64px);
+        // Only as tall as its words when there is no list.
+        height: root.rules.length == 0 ? content.preferred-height : root.height - self.y - 28px;
+        content := VerticalLayout {
+            padding: root.low ? 20px : 28px;
+            spacing: root.low ? 12px : 20px;
+            HorizontalLayout {
+                spacing: 16px;
+                Label { text: "Rules"; font-size: 24px; font-weight: 500; horizontal-stretch: 1; }
+                Label { text: root.count; color: Look.soft; vertical-alignment: center; }
+            }
+            if root.words != "": Label { text: root.words; color: Look.soft; wrap: word-wrap; overflow: clip; }
+            if root.empty != "": Label { text: root.empty; font-size: 16px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.rules.length > 0: RuleList { vertical-stretch: 1; rules: root.rules; }
+        }
+    }
+}

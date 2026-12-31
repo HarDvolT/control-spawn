@@ -17,6 +17,12 @@ pub const MAX_BYTES: usize = 4096;
 /// The mode register value for "a fixed duty".
 pub(crate) const MANUAL: u8 = 0;
 
+/// A mode is a fixed duty when its bits 6:4 are clear, whatever the other bits say (Linux `show_pwm`, as in
+/// `cs-hw-sensors`). The duty register is then what the fan gets.
+pub fn is_manual(mode: u8) -> bool {
+    mode & 0x70 == 0
+}
+
 /// The two registers of one header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderRegs {
@@ -87,7 +93,7 @@ impl Baseline {
             Err(Distrust::NoData)
         } else if regs.iter().any(|r| r.mode == 255) {
             Err(Distrust::Mode)
-        } else if regs[PUMP] == (HeaderRegs { mode: MANUAL, duty: 0 }) {
+        } else if is_manual(regs[PUMP].mode) && regs[PUMP].duty == 0 {
             // C# takes this, but handing it back would stop the pump.
             Err(Distrust::Pump)
         } else {
@@ -280,6 +286,15 @@ mod tests {
             ("110,255]", "110,0]", Distrust::Pump),
         ] {
             assert_eq!(parse(&EXAMPLE.replace(from, to)), Err(why), "{to}");
+        }
+    }
+
+    #[test]
+    fn a_pump_that_stands_still_in_any_manual_mode_is_refused() {
+        for mode in [0x04, 0x0F, 0x80] {
+            let mut regs = parse(EXAMPLE).unwrap().regs();
+            regs[PUMP] = HeaderRegs { mode, duty: 0 };
+            assert_eq!(Baseline::new(boot(), regs), Err(Distrust::Pump), "{mode}");
         }
     }
 
