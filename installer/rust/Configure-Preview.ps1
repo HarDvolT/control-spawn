@@ -384,20 +384,54 @@ function Assert-OurProfile([string]$Folder, [string]$Recorded) {
     if (Test-Link $full) { throw "$Folder is a link." }
 }
 
+# What a process whose owner can't be read is: 'ended', 'protected' or 'unknown'. Windows itself says which ones it
+# protects. Not by name or path, because a program can fake both.
+function Get-Hidden([int]$Id) {
+    if (!('ControlSpawn.Protection' -as [type])) {
+        Add-Type -Namespace ControlSpawn -Name Protection -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint id);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessInformation(IntPtr process, int what, out uint level, int size);
+[DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+public static string Of(uint id) {
+    // 0x1000: PROCESS_QUERY_LIMITED_INFORMATION, allowed for protected ones too. 87: there is no such process.
+    IntPtr process = OpenProcess(0x1000, false, id);
+    if (process == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? "ended" : "unknown";
+    try {
+        uint code, level;
+        // 259: still running.
+        if (GetExitCodeProcess(process, out code) && code != 259) return "ended";
+        // 7: ProcessProtectionLevelInfo. 0xFFFFFFFE: not protected.
+        return GetProcessInformation(process, 7, out level, 4) && level != 0xFFFFFFFE ? "protected" : "unknown";
+    } finally { CloseHandle(process); }
+}
+'@
+    }
+    [ControlSpawn.Protection]::Of($Id)
+}
+
 # Ends every program that runs under the service's account, wherever it lies. Stop-Core knows only our folders, and a core
-# that somebody broke into could have started something else. False when one stays.
+# that somebody broke into could have started something else. False when one stays, also when a program hides its owner:
+# a wrong alarm only leaves the folder there.
 function Stop-Account([string]$Sid) {
     if ($Sid -notmatch '^S-1-5-80(-\d+){5}$') { throw "$Sid is not a service's account." }
     # So that no program can hide its owner from us.
     [Diagnostics.Process]::EnterDebugMode()
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        $left = @(Get-CimInstance Win32_Process | Where-Object {
-            $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue
-            $owner -and $owner.Sid -eq $Sid
-        })
-        if (!$left.Count) { return $true }
-        if ($clock.Elapsed.TotalSeconds -ge 30) { Write-Warning "Still running under the service's account: $($left.Name -join ', ')."; return $false }
+        $left = @(); $hidden = @()
+        # 0 and 4 are Windows itself.
+        foreach ($process in Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -notin 0, 4 }) {
+            $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+            if ($owner -and $owner.Sid) { if ($owner.Sid -eq $Sid) { $left += $process } }
+            elseif ((Get-Hidden $process.ProcessId) -eq 'unknown') { $hidden += $process }
+        }
+        if (!$left.Count -and !$hidden.Count) { return $true }
+        if ($clock.Elapsed.TotalSeconds -ge 30) {
+            if ($left.Count) { Write-Warning "Still running under the service's account: $($left.Name -join ', ')." }
+            if ($hidden.Count) { Write-Warning "Hides who it runs as: $(@($hidden | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', ')." }
+            return $false
+        }
         foreach ($process in $left) {
             Write-Host "Ending $($process.Name) ($($process.ProcessId)), which runs under the service's account."
             Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
