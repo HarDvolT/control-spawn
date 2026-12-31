@@ -3,7 +3,7 @@ mod props;
 
 use std::time::Duration;
 
-use cs_fan_logic::{CurveHeader, FanId, FullSpeed, TestStatus};
+use cs_fan_logic::{BadFloor, CurveHeader, FanId, FanSettings, FullSpeed, NotArmed, SensorKind, Source, TestStatus};
 use cs_hw_nct67xx::{ChipId, Distrust, Folder, HeaderRegs, NotVerified};
 
 use self::pretend::{FULL, World, bios, safe, two_fans};
@@ -98,7 +98,9 @@ fn a_restart_restores_first_and_never_saves_the_baseline_again() {
     world.restart();
     world.clear_log();
     world.step();
-    assert_eq!(world.chip.regs, bios(), "before FanGuard is ready");
+    untouched(&world);
+    world.step();
+    assert_eq!(world.chip.regs, bios(), "as soon as FanGuard is ready");
     assert_eq!(world.run(30).state, State::Driving);
     assert_eq!(world.count("save baseline"), 0);
     assert_eq!(world.store.baseline, saved);
@@ -109,9 +111,9 @@ fn a_restart_restores_even_with_no_header_to_drive() {
     let mut world = World::driving();
     world.restart();
     for header in CurveHeader::ALL {
-        world.guardian.set_fan(header, FanSetting::Bios);
+        world.guardian.set_fan(header, FanSetting::Bios).unwrap();
     }
-    assert_eq!(world.step().state, State::ReadOnly(Reason::NoHeaders));
+    assert_eq!(world.run(2).state, State::ReadOnly(Reason::NoHeaders));
     assert_eq!(world.chip.regs, bios());
 }
 
@@ -120,7 +122,7 @@ fn a_lost_baseline_means_full_speed_and_a_restart_banner() {
     let mut world = World::driving();
     world.store.baseline = Stored::Missing;
     world.restart();
-    let report = world.step();
+    let report = world.run(2);
     assert!(report.restart_needed);
     assert_eq!(world.chip.regs, [FULL; 7]);
     assert_eq!(world.run(30).state, State::Driving);
@@ -268,6 +270,9 @@ fn a_guard_that_stops_answering_is_ended_within_three_seconds() {
     let faults: Vec<_> = (0..4).filter_map(|_| world.step().fault).collect();
     assert_eq!(faults, [Fault::GuardSilent]);
     assert_eq!(world.count("end"), 1);
+    let log = world.log.borrow().clone();
+    let end = log.iter().position(|line| line == "end").unwrap();
+    assert_eq!(log[end - 1], "released", "handed back while it still holds the mutex");
     assert_eq!(world.chip.regs, bios());
 }
 
@@ -351,14 +356,14 @@ fn stop_is_final_and_tells_the_guard_only_once_the_chip_is_confirmed() {
 #[test]
 fn giving_every_header_back_to_the_bios_hands_the_fans_back() {
     let mut world = World::driving();
-    world.guardian.set_fan(CurveHeader::H3, FanSetting::Bios);
+    world.guardian.set_fan(CurveHeader::H3, FanSetting::Bios).unwrap();
     world.step();
     assert_eq!(world.chip.regs[2], bios()[2], "one header");
     assert_eq!(world.guardian.state(), State::Driving);
-    world.guardian.set_fan(CurveHeader::H2, FanSetting::Bios);
+    world.guardian.set_fan(CurveHeader::H2, FanSetting::Bios).unwrap();
     assert_eq!(world.step().state, State::ReadOnly(Reason::NoHeaders));
     assert_eq!(world.chip.regs, bios());
-    world.guardian.set_fan(CurveHeader::H2, two_fans().fans[1]);
+    world.guardian.set_fan(CurveHeader::H2, two_fans().fans[1]).unwrap();
     assert_eq!(world.run(3).state, State::Driving);
 }
 
@@ -379,7 +384,7 @@ fn a_damaged_curve_or_stop_speed_runs_at_full_speed() {
 }
 
 #[test]
-fn a_hot_or_missing_reading_is_full_speed_and_a_silent_reader_gets_no_beat() {
+fn a_hot_or_missing_reading_is_full_speed_and_a_hung_reader_gets_no_beat() {
     let mut world = World::driving();
     world.cpu = Some(95.0);
     world.step();
@@ -387,11 +392,204 @@ fn a_hot_or_missing_reading_is_full_speed_and_a_silent_reader_gets_no_beat() {
     world.cpu = None;
     let status = world.step().safety.unwrap();
     assert_eq!(status.full_speed, Some(FullSpeed::MissingReading));
-    world.silent = true;
+    world.stale = true;
     world.clear_log();
     world.step();
     assert_eq!(world.count("beat"), 0);
     assert_eq!((world.chip.regs[1], world.chip.regs[2]), (FULL, FULL));
+}
+
+#[test]
+fn a_processor_reading_that_is_not_there_is_a_failed_one() {
+    // Left out of the list, or a reader that gave nothing: full speed, and still a beat, or the BIOS would take the fans.
+    for silent in [false, true] {
+        let mut world = World::driving();
+        (world.cpu_left_out, world.silent) = (!silent, silent);
+        world.clear_log();
+        let status = world.step().safety.unwrap();
+        assert_eq!(status.full_speed, Some(FullSpeed::MissingReading));
+        assert_eq!(world.count("beat"), 1, "{silent}");
+        assert_eq!((world.chip.regs[1], world.chip.regs[2]), (FULL, FULL));
+    }
+}
+
+#[test]
+fn a_curve_on_a_sensor_never_read_is_kept_and_named() {
+    let mut world = World::new(two_fans());
+    world.board_sensor = false;
+    world.run(30);
+    let on_board = FanSetting::Curve(FanSettings { source: Source::Board, ..FanSettings::default() });
+    assert_eq!(world.guardian.set_fan(CurveHeader::H2, on_board), Err(NotArmed(SensorKind::Board)));
+    assert_eq!(world.guardian.settings().fans[1], on_board);
+    assert_eq!(world.step().state, State::Driving);
+    assert_eq!((world.chip.regs[1], world.chip.regs[2]), (FULL, FULL));
+    world.board_sensor = true;
+    world.run(30);
+    assert_eq!(world.chip.regs[2], IDLE);
+    // Arming again without it is waited for, with the BIOS driving.
+    world.suspend();
+    world.guardian.resume();
+    world.board_sensor = false;
+    assert_eq!(world.run(5).state, State::ReadOnly(Reason::NoReading(SensorKind::Board)));
+    assert_eq!(world.chip.regs, bios());
+}
+
+#[test]
+fn a_damaged_stop_speed_is_said_when_it_is_set() {
+    for mut world in [World::new(two_fans()), World::driving()] {
+        assert_eq!(world.guardian.set_stop_speed(CurveHeader::H2, StopSpeed::At(150.0)), Err(BadFloor));
+        assert_eq!(world.guardian.set_stop_speed(CurveHeader::H2, StopSpeed::At(30.0)), Ok(()));
+    }
+}
+
+#[test]
+fn nothing_is_restored_before_our_guard_holds_the_owner_mutex() {
+    let mut world = World::driving();
+    let ours = world.chip.regs;
+    world.restart();
+    world.guard.gets_ready = false;
+    world.clear_log();
+    let report = world.run(80);
+    untouched(&world);
+    assert_eq!(world.chip.regs, ours);
+    assert!(report.earlier_speeds, "the user must be told");
+    world.guard.gets_ready = true;
+    let report = world.run(40);
+    assert!(!report.earlier_speeds);
+    assert_eq!(report.state, State::Driving);
+}
+
+#[test]
+fn a_stop_before_the_first_step_restores_an_earlier_runs_speeds_first() {
+    let mut world = World::driving();
+    world.restart();
+    world.clear_log();
+    assert!(!world.stop());
+    assert_eq!(world.run(2).state, State::ReadOnly(Reason::Stopped));
+    assert_eq!(world.chip.regs, bios());
+    assert_eq!(world.count("stop"), 1);
+    assert_eq!(world.count("armed"), 0);
+    assert!(world.stop());
+}
+
+#[test]
+fn a_sleep_before_the_first_step_still_restores() {
+    for woken_first in [false, true] {
+        let mut world = World::driving();
+        world.restart();
+        world.clear_log();
+        world.suspend();
+        if woken_first {
+            world.guardian.resume();
+            assert_eq!(world.run(4).state, State::Driving);
+            assert_eq!(world.count("released"), 0);
+        } else {
+            assert_eq!(world.run(3).state, State::ReadOnly(Reason::Asleep));
+            assert_eq!(world.chip.regs, bios());
+            assert_eq!(world.count("armed"), 0);
+        }
+    }
+}
+
+#[test]
+fn a_chip_that_cant_be_identified_at_start_is_reported_until_it_is_restored() {
+    for gone in [true, false] {
+        let mut world = World::driving();
+        world.restart();
+        world.chip.gone = gone;
+        if !gone {
+            world.chip.id = ChipId(0xFFFF);
+        }
+        world.clear_log();
+        assert!(world.run(3).earlier_speeds);
+        assert!(!world.stop(), "not done: something of ours may be there");
+        world.run(40);
+        untouched(&world);
+        (world.chip.gone, world.chip.id) = (false, ChipId(0xD806));
+        let report = world.run(80);
+        assert_eq!(report.state, State::ReadOnly(Reason::Stopped));
+        assert!(!report.earlier_speeds);
+        assert_eq!(world.chip.regs, bios());
+    }
+}
+
+#[test]
+fn a_stop_does_not_wait_for_a_chip_that_never_had_our_speeds() {
+    let mut world = World::new(two_fans());
+    world.chip.gone = true;
+    assert!(!world.stop(), "not looked yet");
+    let report = world.step();
+    assert_eq!(report.state, State::ReadOnly(Reason::Stopped));
+    assert!(!report.earlier_speeds);
+
+    let mut other_board = World::new(two_fans());
+    other_board.board.push('2');
+    assert!(!other_board.step().earlier_speeds);
+    assert!(other_board.stop());
+}
+
+#[test]
+fn a_save_that_fails_during_a_restore_is_reported_and_the_restore_goes_on() {
+    let mut world = World::driving();
+    world.restart();
+    (world.store.mark, world.store.mark_fails) = (Stored::Missing, true);
+    assert_eq!(world.step().fault, Some(Fault::SaveFailed));
+    assert_eq!(world.step().fault, Some(Fault::SaveFailed));
+    assert_eq!(world.chip.regs, bios());
+}
+
+#[test]
+fn a_handback_that_is_not_done_is_reported_on_every_step() {
+    let mut world = World::driving();
+    world.chip.lose_mode = 0b10;
+    world.suspend();
+    assert_eq!(world.step().fault, Some(Fault::NotHandedBack));
+    assert_eq!(world.step().fault, Some(Fault::NotHandedBack));
+}
+
+#[test]
+fn a_bios_value_no_one_should_hand_back_is_named() {
+    let mut world = World::new(two_fans());
+    world.chip.regs[6] = HeaderRegs { mode: 4, duty: 0 };
+    assert_eq!(world.step().state, State::ReadOnly(Reason::Files(Distrust::Pump)));
+    untouched(&world);
+}
+
+/// The chip calls made by `what`.
+fn calls(world: &mut World, what: impl FnOnce(&mut World)) -> u32 {
+    let before = world.chip.calls;
+    what(world);
+    world.chip.calls - before
+}
+
+fn one_step(world: &mut World) {
+    world.step();
+}
+
+#[test]
+fn a_failing_handback_is_a_bounded_amount_of_work() {
+    let mut world = World::driving();
+    world.chip.unreadable = true;
+    // The read that finds it, then two rounds of 7 writes and a read, then 7 writes of 100%.
+    assert_eq!(calls(&mut world, one_step), 24);
+    assert_eq!(calls(&mut world, one_step), 23);
+
+    // A guard that dies in the same step doesn't double it.
+    let mut world = World::driving();
+    world.chip.unreadable = true;
+    world.guard.alive = false;
+    assert_eq!(calls(&mut world, one_step), 23);
+}
+
+#[test]
+fn a_taken_bus_lock_is_not_asked_for_again_and_again() {
+    let mut world = World::driving();
+    world.chip.busy = true;
+    assert_eq!(calls(&mut world, World::suspend), 2);
+    assert_eq!(calls(&mut world, one_step), 2);
+    world.chip.busy = false;
+    assert_eq!(world.step().state, State::ReadOnly(Reason::Asleep));
+    assert_eq!(world.chip.regs, bios());
 }
 
 #[test]

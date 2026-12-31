@@ -113,7 +113,8 @@ fn apply(world: &mut World, event: Event) {
         }
         Event::Fan(at, on) => {
             let setting = if on { FanSetting::Curve(FanSettings::default()) } else { FanSetting::Bios };
-            world.guardian.set_fan(header(at), setting);
+            // Every sensor is read here, or nothing is driven yet.
+            let _ = world.guardian.set_fan(header(at), setting);
         }
         Event::Test(at) => {
             // Refused unless that header is driven.
@@ -125,8 +126,14 @@ fn apply(world: &mut World, event: Event) {
 
 fn end(world: &mut World, end: End) {
     match end {
+        // Not done at once: it is stepped until it is.
         End::Stop => {
-            world.stop();
+            for _ in 0..100 {
+                if world.stop() {
+                    break;
+                }
+                world.step();
+            }
         }
         End::Sleep => world.suspend(),
         // A write that won't stick. One step sees it, then the chip is well again.
@@ -163,6 +170,13 @@ proptest! {
         world.chip.heal();
         // A handback that is still waiting gets its chance. Nothing else may follow an error or a lost guard.
         if world.guardian.state() == State::HandingBack {
+            world.step();
+        }
+        // An earlier run's speeds are restored once the new FanGuard is ready.
+        for _ in 0..100 {
+            if !world.earlier_speeds {
+                break;
+            }
             world.step();
         }
         world.chip.flush();

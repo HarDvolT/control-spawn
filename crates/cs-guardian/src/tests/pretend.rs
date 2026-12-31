@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use cs_fan_logic::{CurveHeader, FanSettings};
-use cs_hw_nct67xx::{BootIdentity, ChipId, Folder, HeaderRegs, Owner, UnixMillis};
+use cs_hw_nct67xx::{BootIdentity, ChipId, Folder, HeaderRegs, Owner, UnixMillis, VerifiedBoard};
 use cs_hw_sensors::{Header, Reading, Sensor, Unknown, Value};
 
 use crate::{
@@ -65,6 +65,8 @@ pub struct PretendChip {
     pub gone: bool,
     /// Header 1's mode is different at every read.
     pub flicker: bool,
+    /// How often it was asked for anything.
+    pub calls: u32,
     pending: Vec<Write>,
     log: Log,
 }
@@ -84,6 +86,7 @@ impl PretendChip {
             late: false,
             gone: false,
             flicker: false,
+            calls: 0,
             pending: Vec::new(),
             log,
         }
@@ -116,6 +119,7 @@ impl PretendChip {
     }
 
     fn put(&mut self, header: usize, mode: u8, duty: u8) -> Result<(), ChipError> {
+        self.calls += 1;
         if self.busy {
             return Err(ChipError::Busy);
         }
@@ -138,10 +142,12 @@ impl PretendChip {
 
 impl Chip for PretendChip {
     fn identify(&mut self) -> Result<(ChipId, u16), ChipError> {
+        self.calls += 1;
         if self.gone { Err(ChipError::Failed) } else { Ok((self.id, 0x290)) }
     }
 
     fn registers(&mut self) -> Result<[HeaderRegs; 7], ChipError> {
+        self.calls += 1;
         if self.busy {
             return Err(ChipError::Busy);
         }
@@ -153,11 +159,11 @@ impl Chip for PretendChip {
         if self.unreadable { Err(ChipError::Failed) } else { Ok(seen) }
     }
 
-    fn drive(&mut self, header: CurveHeader, duty: u8) -> Result<(), ChipError> {
+    fn drive(&mut self, _board: VerifiedBoard, header: CurveHeader, duty: u8) -> Result<(), ChipError> {
         self.put(header.index(), 0, duty)
     }
 
-    fn pump_full(&mut self) -> Result<(), ChipError> {
+    fn pump_full(&mut self, _board: VerifiedBoard) -> Result<(), ChipError> {
         self.put(6, 0, 255)
     }
 
@@ -273,6 +279,13 @@ pub struct World {
     pub gpu: Option<f64>,
     /// The readers gave nothing at all.
     pub silent: bool,
+    /// The readers hang: what they gave is old.
+    pub stale: bool,
+    /// The processor's sensors aren't in the list.
+    pub cpu_left_out: bool,
+    pub board_sensor: bool,
+    /// The last report's `earlier_speeds`.
+    pub earlier_speeds: bool,
     pub pump_rpm: f64,
     /// A fan in manual mode stands still below this duty byte.
     pub stands_below: u8,
@@ -318,6 +331,10 @@ impl World {
             cpu: Some(45.0),
             gpu: Some(40.0),
             silent: false,
+            stale: false,
+            cpu_left_out: false,
+            board_sensor: true,
+            earlier_speeds: false,
             pump_rpm: 2800.0,
             stands_below: 0,
         }
@@ -335,14 +352,16 @@ impl World {
         if self.silent {
             return Vec::new();
         }
-        let at = self.now;
+        let at = self.now - Duration::from_secs(if self.stale { 10 } else { 0 });
         let reading = |sensor, value| Reading { sensor, value, at };
         let cpu = self.cpu.map(Value::Celsius).ok_or(Unknown::ReadFailed);
-        let mut readings = vec![
-            reading(Sensor::CpuTctl, cpu),
-            reading(Sensor::CpuCcd1, cpu),
-            reading(Sensor::BoardTemperature { slot: 1, source: None }, Ok(Value::Celsius(35.0))),
-        ];
+        let mut readings = Vec::new();
+        if !self.cpu_left_out {
+            readings.extend([reading(Sensor::CpuTctl, cpu), reading(Sensor::CpuCcd1, cpu)]);
+        }
+        if self.board_sensor {
+            readings.push(reading(Sensor::BoardTemperature { slot: 1, source: None }, Ok(Value::Celsius(35.0))));
+        }
         for header in Header::ALL {
             let regs = self.chip.regs[usize::from(header.number() - 1)];
             let speed = match header.number() {
@@ -370,7 +389,13 @@ impl World {
             gpu: if self.silent { &[] } else { &gpu },
             guard: self.guard.news(),
         };
-        self.guardian.step(&input, &mut Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard })
+        let before = self.chip.calls;
+        let report =
+            self.guardian.step(&input, &mut Ports { chip: &mut self.chip, store: &mut self.store, guard: &mut self.guard });
+        // Whatever happens, one step is never more work than this.
+        assert!(self.chip.calls - before <= 40, "{} chip calls in a step", self.chip.calls - before);
+        self.earlier_speeds = report.earlier_speeds;
+        report
     }
 
     pub fn run(&mut self, steps: u32) -> Report {

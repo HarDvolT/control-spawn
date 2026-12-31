@@ -56,8 +56,9 @@ pub(crate) fn temps(input: &Input) -> Vec<TempReading> {
         .into_iter()
         .zip(0..)
         .map(|(sensor, id)| {
-            // Not in the list at all: the reader gave nothing, so FanGuard gets no beat.
-            let value = input.readings.iter().find(|r| r.sensor == sensor).map_or(Reading::Stale, celsius);
+            // Never left out: with no CPU in the list the beat stops and the BIOS takes the fans. A sensor the reader
+            // didn't give is a failed read, which is full speed.
+            let value = input.readings.iter().find(|r| r.sensor == sensor).map_or(Reading::Failed, celsius);
             TempReading { id: SensorId(id), kind: SensorKind::Cpu, value }
         })
         .collect();

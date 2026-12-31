@@ -1,20 +1,24 @@
 //! The states of docs/rust/fans.md section 3.
 //!
 //! One rule holds them together: this run's speeds are on the chip only in `Driving` and `HandingBack`. Every way out of
-//! `Driving` goes through [`give_back`], and `HandingBack` is left only once the chip was read back. An earlier run's
-//! speeds are restored by the first probe that knows the board.
+//! `Driving` goes through [`give_back`], and `HandingBack` is left only once the chip was read back.
+//!
+//! An earlier run's speeds are restored by the first probe that knows the board, and not before our FanGuard is `ready`.
+//! Restoring is a fan write, and only the holder of the fan owner mutex writes: FanGuard holds it from `ready`
+//! (fans.md: "An abandoned mutex counts as taken. Then rule 9 runs"). Without it another program may be driving.
 
 use std::time::Duration;
 
 use cs_fan_logic::{
-    CurveHeader, FanId, LogicState, NotArmed, SafetyStatus, SensorKind, StallWatch, TestRefused, TestStatus, TickInput,
+    BadFloor, CurveHeader, FanId, LogicState, NotArmed, SafetyStatus, SensorKind, StallWatch, TestRefused, TestStatus, TickInput,
     stall::UNMEASURED_FLOOR, tick,
 };
 use cs_hw_nct67xx::{Distrust, NotVerified, State as Files, judge, unconfirmed, verify};
 
 use crate::handback::{Handback, Held, NotWritten, give_back, holds, write};
 use crate::input::{Input, rpm, speeds, temps};
-use crate::{ChipError, FanSetting, Ports, Settings, StopSpeed};
+use crate::ports::one_call;
+use crate::{ChipError, FanSetting, GuardNews, Ports, Settings, StopSpeed, Stored};
 
 /// The clock moved further than this between two steps: the PC slept, or stood still. The same as in `cs-fan-logic`.
 const LONGEST_GAP: Duration = Duration::from_secs(5);
@@ -34,7 +38,7 @@ pub enum Reason {
     /// Told to only look. Nothing is written or saved.
     Observe,
     NotVerified(NotVerified),
-    /// What the shared files or their folder don't allow.
+    /// What the shared files, their folder or the chip's values don't allow.
     Files(Distrust),
     /// No header is confirmed.
     NoHeaders,
@@ -64,6 +68,8 @@ pub enum Fault {
     /// A header no longer read as we left it.
     ChipChanged,
     WriteNotHeld,
+    /// The chip didn't read back as handed back.
+    NotHandedBack,
     SaveFailed,
     GuardNotReady,
     GuardLost,
@@ -82,6 +88,9 @@ pub struct Report {
     pub stalled: Vec<FanId>,
     /// The BIOS values of this boot are lost, so handing back means 100% until a restart.
     pub restart_needed: bool,
+    /// An earlier run's speeds may still be on the chip. Normal for a moment after a start. If it stays, the user must be
+    /// told: "The fans may be stuck at an old speed. Restart the PC."
+    pub earlier_speeds: bool,
 }
 
 /// Where to go once the chip is handed back.
@@ -121,6 +130,10 @@ pub struct Guardian {
     phase: Phase,
     /// The chip may hold speeds from before: restore at the next probe.
     restore_due: bool,
+    /// Whether the files say something of ours may be on the chip. None: not looked yet.
+    found: Option<bool>,
+    /// A sleep or a stop that waits for that restore.
+    leaving: Option<Then>,
     restart_needed: bool,
     /// The number of the running FanGuard.
     guard: Option<u32>,
@@ -147,6 +160,8 @@ impl Guardian {
             settings,
             phase: Phase::Probing,
             restore_due: true,
+            found: None,
+            leaving: None,
             restart_needed: false,
             guard: None,
             generation: 0,
@@ -178,11 +193,16 @@ impl Guardian {
         &self.settings
     }
 
-    /// Call once a second.
+    /// Call once a second. It makes 40 chip calls at most.
     pub fn step(&mut self, input: &Input, ports: &mut Ports) -> Report {
+        one_call(ports, |ports| self.advance(input, ports))
+    }
+
+    fn advance(&mut self, input: &Input, ports: &mut Ports) -> Report {
         let jumped = self.stepped && input.now.checked_sub(self.now).is_none_or(|gap| gap > LONGEST_GAP);
         (self.now, self.stepped) = (input.now, true);
         (self.safety, self.fault) = (None, None);
+        let pending = matches!(self.phase, Phase::HandingBack { .. });
         if jumped {
             self.wake(ports);
         }
@@ -198,7 +218,9 @@ impl Guardian {
             }
             Phase::Waiting { to, mark, since } => self.wait(to, mark, since, input, ports),
             Phase::Driving(drive) => self.drive(drive, input, ports),
-            Phase::HandingBack { to, then } => self.hand_back(to, then, ports),
+            // One handback a step: what a wake or a lost guard has just tried waits for the next.
+            Phase::HandingBack { to, then } if pending => self.hand_back(to, then, ports),
+            just_tried @ Phase::HandingBack { .. } => self.phase = just_tried,
             Phase::Backoff { delay, until } => {
                 if input.now >= until {
                     self.probe(input, ports);
@@ -213,15 +235,18 @@ impl Guardian {
             fault: self.fault,
             stalled: self.watch_stalls(input),
             restart_needed: self.restart_needed,
+            earlier_speeds: !self.observe && self.restore_due && self.found == Some(true),
         }
     }
 
-    /// Before Windows sleeps.
+    /// Before Windows sleeps. An earlier run's speeds that aren't restored yet are restored by [`Guardian::step`], before
+    /// the sleep or after [`Guardian::resume`].
     pub fn suspend(&mut self, ports: &mut Ports) {
-        self.let_go(Then::Asleep, ports);
+        one_call(ports, |ports| self.let_go(Then::Asleep, ports));
     }
 
     pub fn resume(&mut self) {
+        self.forget_sleep();
         match &mut self.phase {
             Phase::ReadOnly { why: Reason::Asleep, .. } => self.phase = Phase::Probing,
             Phase::HandingBack { then, .. } if *then == Then::Asleep => *then = Then::Probe,
@@ -231,35 +256,36 @@ impl Guardian {
         self.restore_due = true;
     }
 
-    /// Before the service ends. False: the chip hasn't taken its values. Keep calling [`Guardian::step`], or end the
-    /// process without telling FanGuard to stop, so that it restores.
+    /// Before the service ends. False: not done, so keep calling [`Guardian::step`] until the state is
+    /// `ReadOnly(Stopped)`. A caller that gives up ends the process without telling FanGuard to stop, so that it restores.
     ///
-    /// It hands back what this run drives. What an earlier run left is restored by [`Guardian::step`], so call that once
-    /// before stopping.
+    /// Before the first step it is false: an earlier run's speeds may be on the chip.
     pub fn stop(&mut self, ports: &mut Ports) -> bool {
-        self.let_go(Then::Stopped, ports);
-        !matches!(self.phase, Phase::HandingBack { .. })
+        one_call(ports, |ports| self.let_go(Then::Stopped, ports));
+        self.leaving.is_none() && !matches!(self.phase, Phase::HandingBack { .. })
     }
 
-    /// The user confirmed a header, changed its curve, or gave it back to the BIOS.
-    pub fn set_fan(&mut self, header: CurveHeader, setting: FanSetting) {
+    /// The user confirmed a header, changed its curve, or gave it back to the BIOS. The setting is kept either way.
+    ///
+    /// An error names a sensor the curve follows that was never read: every fan runs at 100% until it is. When no fan is
+    /// driven, the next arming checks instead, and waits with [`Reason::NoReading`].
+    pub fn set_fan(&mut self, header: CurveHeader, setting: FanSetting) -> Result<(), NotArmed> {
         self.settings.fans[header.index()] = setting;
         match &mut self.phase {
-            // A curve on a sensor never read runs every fan at full speed until it is read, and the status says so.
-            Phase::Driving(drive) => {
-                let _ = drive.logic.set_fan(header, setting.logic());
-            }
+            Phase::Driving(drive) => return drive.logic.set_fan(header, setting.logic()),
             Phase::ReadOnly { why: Reason::NoHeaders | Reason::NoReading(_), .. } => self.phase = Phase::Probing,
             _ => {}
         }
+        Ok(())
     }
 
-    pub fn set_stop_speed(&mut self, header: CurveHeader, stop: StopSpeed) {
+    /// An error: the value is damaged, and the fan runs at full speed until a good one is set.
+    pub fn set_stop_speed(&mut self, header: CurveHeader, stop: StopSpeed) -> Result<(), BadFloor> {
         self.settings.stops[header.index()] = stop;
         if let Phase::Driving(drive) = &mut self.phase {
-            // A damaged value already means full speed for this fan.
-            let _ = drive.logic.set_stops_below(header, stop.percent());
+            return drive.logic.set_stops_below(header, stop.percent());
         }
+        if stop.percent().is_none_or(|p| (0.0..=100.0).contains(&p)) { Ok(()) } else { Err(BadFloor) }
     }
 
     pub fn start_test(&mut self, header: CurveHeader) -> Result<(), TestRefused> {
@@ -284,12 +310,30 @@ impl Guardian {
                 self.hand_back(to, then, ports);
             }
             stopped @ Phase::ReadOnly { why: Reason::Stopped, .. } => self.phase = stopped,
+            // Something of ours may be on the chip and nothing has restored it: that comes first.
+            other if !self.observe && self.restore_due && self.found != Some(false) => {
+                if self.leaving != Some(Then::Stopped) {
+                    self.leaving = Some(then);
+                }
+                // Go on waiting. From anywhere else, look on the next step.
+                if matches!(other, Phase::Waiting { .. } | Phase::Backoff { .. }) {
+                    self.phase = other;
+                }
+            }
             _ => self.settle(then, ports),
+        }
+    }
+
+    /// The PC is awake again, so a sleep that was still waiting is over.
+    fn forget_sleep(&mut self) {
+        if self.leaving == Some(Then::Asleep) {
+            self.leaving = None;
         }
     }
 
     /// On wake: check chip and board again, then arm again.
     fn wake(&mut self, ports: &mut Ports) {
+        self.forget_sleep();
         match std::mem::replace(&mut self.phase, Phase::Probing) {
             Phase::Driving(drive) => {
                 self.fault = Some(Fault::Woke);
@@ -334,6 +378,23 @@ impl Guardian {
         self.back_off();
     }
 
+    /// Our FanGuard is ready, so the fan owner mutex is ours.
+    fn guard_holds(&self, news: GuardNews) -> bool {
+        self.guard == Some(news.generation) && news.alive && news.ready
+    }
+
+    /// Starts FanGuard if none runs, and waits for it.
+    fn await_guard(&mut self, to: Handback, mark: Option<Vec<u8>>, ports: &mut Ports) {
+        if self.guard.is_none() {
+            self.generation = self.generation.wrapping_add(1);
+            if !ports.guard.start(self.generation) {
+                return self.fail(Fault::GuardNotReady);
+            }
+            self.guard = Some(self.generation);
+        }
+        self.phase = Phase::Waiting { to, mark, since: self.now };
+    }
+
     fn end_guard(&mut self, ports: &mut Ports) {
         ports.guard.end();
         (self.guard, self.armed) = (None, false);
@@ -341,18 +402,20 @@ impl Guardian {
 
     fn hand_back(&mut self, to: Handback, then: Then, ports: &mut Ports) {
         if give_back(ports.chip, &to) {
-            self.restore_due = false;
+            (self.restore_due, self.found) = (false, Some(false));
             if self.armed {
                 ports.guard.released();
                 self.armed = false;
             }
             self.settle(then, ports);
         } else {
+            // What led here says more, when there is something.
+            self.fault = self.fault.or(Some(Fault::NotHandedBack));
             self.phase = Phase::HandingBack { to, then };
         }
     }
 
-    /// The chip holds nothing of ours here.
+    /// The chip holds nothing of ours here, or there never was anything.
     fn settle(&mut self, then: Then, ports: &mut Ports) {
         match then {
             Then::Probe => self.phase = Phase::Probing,
@@ -372,12 +435,31 @@ impl Guardian {
         LogicState::arm(self.settings.fans.map(FanSetting::logic), &temps(input))
     }
 
+    /// The chip can't be trusted with a write. Only the files can say whether an earlier run may have left speeds on it.
+    fn no_chip(&mut self, why: Option<NotVerified>, ports: &mut Ports) {
+        // Once it is known that nothing of ours is there, the files don't change that: after a handback they stay.
+        if self.found != Some(false) {
+            let looked = ports.store.look();
+            self.found = Some(looked.baseline != Stored::Missing || looked.mark != Stored::Missing);
+        }
+        // Nothing of ours to restore: a sleep or a stop need not wait for the chip.
+        if self.found == Some(false)
+            && let Some(then) = self.leaving.take()
+        {
+            return self.settle(then, ports);
+        }
+        match why {
+            Some(why) => self.read_only(Reason::NotVerified(why), LOOK_AGAIN),
+            None => self.fail(Fault::ChipUnreachable),
+        }
+    }
+
     /// Board, files, restore, and everything that must be true before FanGuard is asked for.
     fn probe(&mut self, input: &Input, ports: &mut Ports) {
-        let Ok((id, base)) = ports.chip.identify() else { return self.fail(Fault::ChipUnreachable) };
+        let Ok((id, base)) = ports.chip.identify() else { return self.no_chip(None, ports) };
         let board = match verify(input.board, id, base) {
             Ok(board) => board,
-            Err(why) => return self.read_only(Reason::NotVerified(why), LOOK_AGAIN),
+            Err(why) => return self.no_chip(Some(why), ports),
         };
         let looked = ports.store.look();
         let verdict = judge(board, looked.files(), input.boot, input.wall);
@@ -386,20 +468,35 @@ impl Guardian {
             return self.read_only(Reason::Observe, LOOK_AGAIN);
         }
         // Rule 9: what an earlier run left on the chip goes first.
+        if self.restore_due {
+            self.found = Some(verdict.handback().is_some());
+        }
         if let Some(bios) = verdict.handback().filter(|_| self.restore_due) {
             // Save what rules 6 and 7 ask for. Should that fail, the BIOS values or 100% are written all the same.
-            if let Some(full) = verdict.save_first() {
-                let _ = ports.store.save_baseline(&full.to_bytes());
+            if let Some(full) = verdict.save_first()
+                && ports.store.save_baseline(&full.to_bytes()).is_err()
+            {
+                self.fault = Some(Fault::SaveFailed);
             }
-            if let Some(mark) = verdict.mark_first() {
-                let _ = ports.store.save_mark(&mark);
+            if let Some(mark) = verdict.mark_first()
+                && ports.store.save_mark(&mark).is_err()
+            {
+                self.fault = Some(Fault::SaveFailed);
             }
-            self.hand_back(Handback::from_bios(bios), Then::Probe, ports);
-            if self.restore_due {
+            let to = Handback::from_bios(board, bios);
+            if !self.guard_holds(input.guard) {
+                return self.await_guard(to, None, ports);
+            }
+            let leaving = self.leaving.take();
+            self.hand_back(to, leaving.unwrap_or(Then::Probe), ports);
+            if self.restore_due || leaving.is_some() {
                 return;
             }
         }
         self.restore_due = false;
+        if let Some(then) = self.leaving.take() {
+            return self.settle(then, ports);
+        }
         if self.settings.fans.iter().all(|fan| *fan == FanSetting::Bios) {
             return self.read_only(Reason::NoHeaders, LOOK_AGAIN);
         }
@@ -411,14 +508,14 @@ impl Guardian {
         }
         let mut mark = verdict.mark_first();
         let to = match verdict.state() {
-            Files::Saved(baseline) => Handback::from_bios(baseline.regs()),
+            Files::Saved(baseline) => Handback::from_bios(board, baseline.regs()),
             Files::Lost(_) => {
                 if let Some(full) = verdict.save_first()
                     && ports.store.save_baseline(&full.to_bytes()).is_err()
                 {
                     return self.fail(Fault::SaveFailed);
                 }
-                Handback::full()
+                Handback::full(board)
             }
             Files::Untouched(_) => {
                 // Read twice: a chip that answers two ways isn't saved as the BIOS.
@@ -428,33 +525,32 @@ impl Guardian {
                 if !unconfirmed(&regs, &again).is_empty() {
                     return self.fail(Fault::ChipUnreadable);
                 }
-                let Ok((baseline, bytes)) = verdict.capture(regs) else { return self.fail(Fault::ChipUnreadable) };
+                let (baseline, bytes) = match verdict.capture(regs) {
+                    Ok(captured) => captured,
+                    Err(why) => return self.read_only(Reason::Files(why), LOOK_AGAIN),
+                };
                 if ports.store.save_baseline(&baseline.to_bytes()).is_err() {
                     return self.fail(Fault::SaveFailed);
                 }
                 mark = Some(bytes);
-                Handback::from_bios(baseline.regs())
+                Handback::from_bios(board, baseline.regs())
             }
         };
-        if self.guard.is_none() {
-            self.generation = self.generation.wrapping_add(1);
-            if !ports.guard.start(self.generation) {
-                return self.fail(Fault::GuardNotReady);
-            }
-            self.guard = Some(self.generation);
-        }
-        self.phase = Phase::Waiting { to, mark, since: self.now };
+        self.await_guard(to, mark, ports);
     }
 
     fn wait(&mut self, to: Handback, mark: Option<Vec<u8>>, since: Duration, input: &Input, ports: &mut Ports) {
-        let news = input.guard;
-        if !(self.guard == Some(news.generation) && news.alive && news.ready) {
+        if !self.guard_holds(input.guard) {
             if input.now.saturating_sub(since) >= GUARD_START {
                 self.end_guard(ports);
                 return self.fail(Fault::GuardNotReady);
             }
             self.phase = Phase::Waiting { to, mark, since };
             return;
+        }
+        // It was waited for to restore: judge the files afresh, and do that.
+        if self.restore_due {
+            return self.probe(input, ports);
         }
         // Fresh: the readings of the probe may be half a minute old.
         let mut logic = match self.logic_state(input) {
@@ -487,9 +583,10 @@ impl Guardian {
             (self.answered, self.heard) = (answered.min(self.beat), input.now);
         }
         if self.beat > self.answered && input.now.saturating_sub(self.heard) >= GUARD_SILENT {
-            self.end_guard(ports);
             self.fault = Some(Fault::GuardSilent);
-            return self.hand_back(drive.to, Then::Backoff, ports);
+            // Handed back first, then ended: until then it holds the owner mutex.
+            self.hand_back(drive.to, Then::Backoff, ports);
+            return self.end_guard(ports);
         }
         if self.settings.fans.iter().all(|fan| *fan == FanSetting::Bios) {
             return self.hand_back(drive.to, Then::NoHeaders, ports);

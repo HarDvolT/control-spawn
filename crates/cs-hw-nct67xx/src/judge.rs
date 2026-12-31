@@ -5,7 +5,7 @@
 
 use crate::VerifiedBoard;
 use crate::boot::{BootIdentity, UnixMillis, When, place};
-use crate::file::{self, Baseline, Distrust, HEADERS, HeaderRegs, MANUAL, mark_bytes};
+use crate::file::{self, Baseline, Distrust, HEADERS, HeaderRegs, is_manual, mark_bytes};
 
 /// Who may write to the `fans` folder, as it was found. Locking an open folder before asking would hide that someone could
 /// have removed the mark. A folder that isn't there is created locked, then asked about.
@@ -173,11 +173,11 @@ fn trusted(files: &Files, boot: BootIdentity, now: UnixMillis) -> Result<Baselin
 }
 
 /// Rule 5: the headers (1 to 7) that don't read as handed back. The mode must match. In manual mode the duty must too, or a
-/// fan left slow would pass. In the other modes the chip moves the duty itself.
+/// fan left slow would pass. In the other modes the chip moves the duty itself. Manual is [`is_manual`], not only mode 0.
 pub fn unconfirmed(expected: &[HeaderRegs; HEADERS], read: &[HeaderRegs; HEADERS]) -> Vec<usize> {
     (1..)
         .zip(expected.iter().zip(read))
-        .filter(|(_, (want, got))| got.mode != want.mode || (want.mode == MANUAL && got.duty != want.duty))
+        .filter(|(_, (want, got))| got.mode != want.mode || (is_manual(want.mode) && got.duty != want.duty))
         .map(|(header, _)| header)
         .collect()
 }
@@ -430,7 +430,10 @@ mod tests {
 
     #[test]
     fn a_handback_is_checked_by_mode_and_in_manual_by_duty_too() {
-        let want = bios_regs();
+        let mut want = bios_regs();
+        for header in &mut want[..6] {
+            header.mode = 0x40;
+        }
         assert_eq!(unconfirmed(&want, &want), Vec::<usize>::new());
 
         let mut read = want;
@@ -442,6 +445,17 @@ mod tests {
 
         let slow = [HeaderRegs { mode: 0, duty: 0x33 }; HEADERS];
         assert_eq!(unconfirmed(&[file::FULL; HEADERS], &slow), [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn the_low_bits_of_a_mode_dont_make_it_automatic() {
+        let all = |mode, duty| [HeaderRegs { mode, duty }; HEADERS];
+        for mode in [0x01, 0x04, 0x0F, 0x80] {
+            assert_eq!(unconfirmed(&all(mode, 120), &all(mode, 30)), [1, 2, 3, 4, 5, 6, 7], "{mode}");
+        }
+        for mode in [0x10, 0x40, 0x44] {
+            assert_eq!(unconfirmed(&all(mode, 120), &all(mode, 30)), Vec::<usize>::new(), "{mode}");
+        }
     }
 
     fn folders() -> impl Strategy<Value = Folder> {

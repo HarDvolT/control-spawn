@@ -6,6 +6,9 @@
 //!
 //! - **The pump can't be slowed.** [`Chip`] takes no speed for header 7. It gets [`Chip::pump_full`], or a [`Handback`],
 //!   which only this crate can make.
+//! - **No write on an unverified board.** Every write takes a `VerifiedBoard`, itself or inside a [`Handback`].
+//! - **No write before FanGuard is ready,** as it then holds the fan owner mutex. A handback of what this run drives goes
+//!   on even if that FanGuard dies.
 //! - **Baseline, then mark, then the first write.** A failed save means no driving.
 //! - **What was written is read back.** What doesn't stick is written once more, and then the fans are handed back. A header
 //!   that won't take its BIOS value goes to 100%, and is tried again every step.

@@ -1,7 +1,7 @@
 //! What the guardian gives orders to. The real ones aren't written. The tests have pretend ones.
 
 use cs_fan_logic::CurveHeader;
-use cs_hw_nct67xx::{ChipId, Files, Folder, Found, HEADERS, HeaderRegs, Owner};
+use cs_hw_nct67xx::{ChipId, Files, Folder, Found, HEADERS, HeaderRegs, Owner, VerifiedBoard};
 use cs_hw_sensors::Header;
 
 use crate::Handback;
@@ -16,6 +16,29 @@ pub enum ChipError {
 /// The fan chip. An implementation takes the ISA bus lock for each call, and never writes without it.
 ///
 /// A write that returns `Ok` proves nothing: the guardian reads every write back.
+///
+/// Every write needs a [`VerifiedBoard`], itself or inside a [`Handback`]:
+///
+/// ```
+/// use cs_fan_logic::CurveHeader;
+/// use cs_guardian::Chip;
+/// use cs_hw_nct67xx::VerifiedBoard;
+///
+/// fn slow(chip: &mut dyn Chip, board: VerifiedBoard) {
+///     let _ = chip.drive(board, CurveHeader::H1, 40);
+/// }
+/// ```
+///
+/// So without one a write doesn't compile:
+///
+/// ```compile_fail
+/// use cs_fan_logic::CurveHeader;
+/// use cs_guardian::Chip;
+///
+/// fn slow(chip: &mut dyn Chip) {
+///     let _ = chip.drive(CurveHeader::H1, 40);
+/// }
+/// ```
 pub trait Chip {
     /// The chip's ID and the address it sits at.
     fn identify(&mut self) -> Result<(ChipId, u16), ChipError>;
@@ -24,13 +47,57 @@ pub trait Chip {
     fn registers(&mut self) -> Result<[HeaderRegs; HEADERS], ChipError>;
 
     /// Manual mode at this duty byte.
-    fn drive(&mut self, header: CurveHeader, duty: u8) -> Result<(), ChipError>;
+    fn drive(&mut self, board: VerifiedBoard, header: CurveHeader, duty: u8) -> Result<(), ChipError>;
 
     /// Header 7 in manual mode at 255.
-    fn pump_full(&mut self) -> Result<(), ChipError>;
+    fn pump_full(&mut self, board: VerifiedBoard) -> Result<(), ChipError>;
 
     /// Writes `to.regs(header)`: the mode and the duty.
     fn restore(&mut self, header: Header, to: &Handback) -> Result<(), ChipError>;
+}
+
+/// So many taken bus locks and the chip is left alone until the next call of the guardian.
+const BUSY_ENOUGH: u8 = 2;
+
+/// The chip for one call of the guardian. A stuck lock costs 100 ms a try, and a handback has many tries.
+struct Patience<'a> {
+    chip: &'a mut dyn Chip,
+    busy: u8,
+}
+
+impl Patience<'_> {
+    fn ask<T>(&mut self, call: impl FnOnce(&mut dyn Chip) -> Result<T, ChipError>) -> Result<T, ChipError> {
+        if self.busy >= BUSY_ENOUGH {
+            return Err(ChipError::Busy);
+        }
+        let done = call(&mut *self.chip);
+        if matches!(done, Err(ChipError::Busy)) {
+            self.busy += 1;
+        }
+        done
+    }
+}
+
+impl Chip for Patience<'_> {
+    fn identify(&mut self) -> Result<(ChipId, u16), ChipError> {
+        self.ask(|chip| chip.identify())
+    }
+
+    fn registers(&mut self) -> Result<[HeaderRegs; HEADERS], ChipError> {
+        self.ask(|chip| chip.registers())
+    }
+
+    fn drive(&mut self, board: VerifiedBoard, header: CurveHeader, duty: u8) -> Result<(), ChipError> {
+        self.ask(|chip| chip.drive(board, header, duty))
+    }
+
+    fn pump_full(&mut self, board: VerifiedBoard) -> Result<(), ChipError> {
+        self.ask(|chip| chip.pump_full(board))
+    }
+
+    fn restore(&mut self, header: Header, to: &Handback) -> Result<(), ChipError> {
+        self.ask(|chip| chip.restore(header, to))
+    }
 }
 
 /// One of the two files as it was found. See [`Found`].
@@ -114,4 +181,10 @@ pub struct Ports<'a> {
     pub chip: &'a mut dyn Chip,
     pub store: &'a mut dyn Store,
     pub guard: &'a mut dyn GuardLink,
+}
+
+/// Runs one call of the guardian, with a limit on how long it keeps at a taken bus lock.
+pub(crate) fn one_call<T>(ports: &mut Ports, run: impl FnOnce(&mut Ports) -> T) -> T {
+    let mut chip = Patience { chip: &mut *ports.chip, busy: 0 };
+    run(&mut Ports { chip: &mut chip, store: &mut *ports.store, guard: &mut *ports.guard })
 }
