@@ -732,8 +732,9 @@ export component MainWindow inherits Window {
 
     // Ten seconds, by the clock in undo.rs. Beside a panel at the right, never over it.
     if root.undo != "": Glass {
-        x: root.page == 0 ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
-        y: root.height - 124px - 16px - self.height;
+        x: root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
+        // Above the card that says what is wrong, where the scenes are below it.
+        y: root.page == 0 && !root.known ? 80px : root.height - 124px - 16px - self.height;
         width: 440px;
         height: taking.preferred-height;
         border-radius: 18px;
