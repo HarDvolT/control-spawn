@@ -5,8 +5,9 @@ import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
 import { LightingPage, EffectRow, FoundRow, LookRow } from "lighting.slint";
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
+import { CoolingPage, TempRow, FanRow } from "cooling.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow }
+export { Stage, EffectRow, FoundRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool }
 export enum Link { connecting, live, pretend, core, gone } // core: only the new one answers
@@ -90,6 +91,9 @@ export component MainWindow inherits Window {
     callback set-up-plugin(int);
     callback save-form();
     callback turned(); // to another page
+    in property <[TempRow]> temps;
+    in property <[FanRow]> fans;
+    in property <string> cooling-mode;
     changed page => { root.turned(); }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
     private property <string> about-words: "A first look at the new Control Spawn, written in Rust. It only shows what today's app does. It changes only the devices of its own plugins, and the lights of the PC when you let it. The letters are Geist, under the SIL Open Font License.";
@@ -101,7 +105,11 @@ export component MainWindow inherits Window {
     changed closer => { Stage.closer = root.closer; }
     private property <bool> low: root.height < 860px;
     private property <bool> narrow: root.width < 1240px;
-    private property <bool> known: root.link == Link.live || root.link == Link.pretend || (root.link == Link.core && root.page != 0);
+    // Fans and temperatures come from today's service only.
+    private property <bool> known: root.link == Link.live || root.link == Link.pretend || (root.link == Link.core && root.page != 0 && root.page != 2);
+    private property <bool> built: root.page == 0 || root.page == 1 || root.page == 2 || root.page == 3 || root.page == 5;
+    // A page that is there, with nothing to show: it says why, like Overview.
+    private property <bool> lost: root.page == 0 || (root.built && !root.known);
 
     Image {
         x: Stage.x;
@@ -158,6 +166,18 @@ export component MainWindow inherits Window {
         hue(h) => { root.turn-lamp(h); }
         match(on) => { root.match-lamp(on); }
         open-page(i) => { root.page = i; }
+    }
+
+    if root.page == 2 && root.known: CoolingPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        temps: root.temps;
+        fans: root.fans;
+        mode: root.cooling-mode;
+        safety-title: root.safety-title;
+        safety-words: root.safety-words;
+        safety-mood: root.safety-mood;
     }
 
     if root.page == 5 && root.known: PluginsPage {
@@ -408,7 +428,7 @@ export component MainWindow inherits Window {
     }
 
     // What isn't there yet, and what to do when there is nothing to show
-    if (root.page != 0 && root.page != 1 && root.page != 5 && !root.beside) || !root.known: Glass {
+    if (root.page != 0 && root.page != 1 && root.page != 2 && root.page != 5 && !root.beside) || !root.known: Glass {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 480px;
@@ -417,14 +437,14 @@ export component MainWindow inherits Window {
             padding: 32px;
             spacing: 12px;
             Label {
-                text: root.page < 0 ? "Control Spawn preview" : root.page > 0 ? root.pages[root.page] + " comes next" : root.link == Link.connecting ? "Looking for your PC" : "Control Spawn's service isn't running";
+                text: root.page < 0 ? "Control Spawn preview" : !root.lost ? root.pages[root.page] + " comes next" : root.link == Link.connecting ? "Looking for your PC" : "Control Spawn's service isn't running";
                 font-size: 24px;
                 font-weight: 500;
                 wrap: word-wrap;
                 overflow: clip;
             }
             Label {
-                text: root.page < 0 ? root.about-words : root.page > 0 ? "This page isn't built yet. Today's app still has everything." : root.link == Link.connecting ? "This takes a second." : "We can't check your fans from here. Start today's app, or look around with pretend numbers.";
+                text: root.page < 0 ? root.about-words : !root.lost ? "This page isn't built yet. Today's app still has everything." : root.link == Link.connecting ? "This takes a second." : "We can't check your fans from here. Start today's app, or look around with pretend numbers.";
                 font-size: 16px;
                 color: Look.soft;
                 wrap: word-wrap;

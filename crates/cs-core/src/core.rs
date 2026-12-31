@@ -39,6 +39,8 @@ const PLUGINS_END_WITHIN: Duration = Duration::from_secs(3);
 
 /// How often we look whether another program sets the lights of the PC.
 const LOOKS_AROUND_EVERY: Duration = Duration::from_secs(2);
+/// While our colours go out. Until we notice the other one, both set them.
+const LOOKS_CLOSELY_EVERY: Duration = Duration::from_millis(250);
 
 /// Says why somebody else has the lights now, for the user, or None.
 pub type OthersLight = Box<dyn Fn() -> Option<String> + Send>;
@@ -248,9 +250,9 @@ impl Core {
         if !self.lights_on || self.now() < self.looks_around_at {
             return;
         }
-        self.looks_around_at = self.now() + LOOKS_AROUND_EVERY;
         let waits = self.others_light.as_ref().and_then(|others| others());
         let shows = waits.is_none();
+        self.looks_around_at = self.now() + if shows { LOOKS_CLOSELY_EVERY } else { LOOKS_AROUND_EVERY };
         if waits != self.waits || self.may_colour.load(Ordering::Relaxed) != shows {
             self.waits = waits;
             self.tell_lights();
