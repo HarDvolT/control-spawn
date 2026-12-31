@@ -207,10 +207,12 @@ def other_parts(packages, target, sysroot):
         parts.append(("Geist", "", "OFL-1.1", [font] if font.is_file() else []))
     if "skia-bindings" in names:
         # The build of skia-bindings downloads Skia ready-made, with its licence.
-        skia = sorted(target.glob("release/build/skia-bindings-*/out/**/LICENSE_SKIA"))[:1]
+        skia = sorted(target.glob("release/build/skia-bindings*/**/LICENSE_SKIA"))[:1]
         parts.append(("Skia", names["skia-bindings"], "BSD-3-Clause", skia))
         inside = ROOT / BY_HAND / "skia-third-party.txt"
-        parts.append(("Libraries built into Skia", "", "", [inside] if inside.is_file() else []))
+        # Written for one version. Another may hold other libraries, so its text has to be looked at again.
+        fits = inside.is_file() and f"skia-bindings {names['skia-bindings']} " in inside.read_text(encoding="utf-8").split("\n", 1)[0]
+        parts.append(("Libraries built into Skia", "", "", [inside] if fits else []))
     return parts
 
 
