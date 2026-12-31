@@ -48,7 +48,8 @@ pub trait Chip {
     fn restore(&mut self, header: Header, to: &Handback) -> Result<(), ChipError>;
 }
 
-/// One of the two files as it was found. See [`Found`].
+/// One of the two files as it was found. See [`Found`]: only a file that surely isn't there is `Missing`. A store that
+/// can't open or read one says `Unreadable`, and a baseline like that is asked for again for a moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stored {
     Missing,
@@ -123,6 +124,14 @@ pub trait Pipe {
     fn say(&mut self, line: &str);
 }
 
+/// Today's C# service, which drives fans without the fan owner mutex.
+pub trait OldService {
+    /// True while it may be driving, also when that can't be told. It must not block.
+    ///
+    /// The Rust guardian takes over its service key, `ControlSpawn`, so the key alone says nothing.
+    fn running(&mut self) -> bool;
+}
+
 /// The process that started us.
 pub trait GuardianProcess {
     /// Kills it, without waiting.
@@ -144,6 +153,7 @@ pub struct Ports<'a> {
     pub chip: &'a mut dyn Chip,
     pub store: &'a mut dyn Store,
     pub owner: &'a mut dyn FanOwner,
+    pub old_service: &'a mut dyn OldService,
     pub pipe: &'a mut dyn Pipe,
     pub guardian: &'a mut dyn GuardianProcess,
     pub clock: &'a mut dyn Clock,
