@@ -15,6 +15,8 @@ pub const HOST: &str = "speed.cloudflare.com";
 /// Timed requests. One more goes first, uncounted, because it also opens the connection.
 pub const PINGS: usize = 10;
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// All the pings together. A line that needs longer is too poor to measure.
+pub const PING_TIME: Duration = Duration::from_secs(20);
 /// Left out of the speed: a connection starts slowly.
 const WARMUP: Duration = Duration::from_secs(1);
 /// How often progress is told, and the longest the network is waited on, so that a stop is quick.
@@ -24,8 +26,9 @@ const LIVE: Duration = Duration::from_secs(1);
 /// Less after the warm-up than this is too little to go by, so the whole phase is counted.
 const SHORTEST_WINDOW: Duration = Duration::from_millis(500);
 const SHORTEST_PHASE: Duration = Duration::from_millis(100);
-/// A phase that ran over by more was held up, by sleep for one, and its speed would be far too low.
-const LATE: Duration = Duration::from_secs(2);
+/// The clock is read at least every [`TICK`]. A step this long means the test was held up, by sleep for one, and what
+/// it measured across that would be wrong.
+const HELD_UP: Duration = Duration::from_secs(2);
 /// What the window can show before the start.
 pub const DATA_WARNING: &str = "A speed test uses up to about 200 MB of data. On a mobile plan, that counts against it.";
 
@@ -154,7 +157,7 @@ pub enum Failure {
     TooLong,
     #[error("The {0} gave nothing that can be measured")]
     NothingMeasured(Phase),
-    #[error("The {0} was held up, so its speed would be wrong")]
+    #[error("The {0} was held up, so its result would be wrong")]
     HeldUp(Phase),
 }
 
@@ -270,11 +273,22 @@ impl<N: Network, C: Clock, P: FnMut(Progress)> Test<'_, N, C, P> {
         news
     }
 
+    /// Reads the clock, and ends the test if too long went by since `seen`.
+    fn look(&self, seen: &mut Duration, phase: Phase) -> Result<Duration, Failure> {
+        let now = self.clock.now();
+        if now.saturating_sub(*seen) > HELD_UP {
+            return Err(Failure::HeldUp(phase));
+        }
+        *seen = now;
+        Ok(now)
+    }
+
     /// The median round trip and the jitter.
     fn pings(&mut self) -> Result<(f64, f64), Failure> {
+        let until = self.clock.now().saturating_add(PING_TIME);
         let mut times = Vec::with_capacity(PINGS);
         for i in 0..=PINGS {
-            let time = self.ping()?;
+            let time = self.ping(until)?;
             if i == 0 {
                 continue;
             }
@@ -293,20 +307,30 @@ impl<N: Network, C: Clock, P: FnMut(Progress)> Test<'_, N, C, P> {
         Ok(((times[middle - 1] + times[middle]) / 2.0, jitter))
     }
 
-    fn ping(&mut self) -> Result<Duration, Failure> {
+    /// One round trip, given up after [`ANSWER_TIMEOUT`], or at `until` when all the pings took too long.
+    fn ping(&mut self, until: Duration) -> Result<Duration, Failure> {
+        const TOO_SLOW: Failure = Failure::Failed(Phase::Ping, NetError::Silent);
         self.check_stop()?;
         let started = self.clock.now();
+        if started >= until {
+            return Err(TOO_SLOW);
+        }
+        let mut seen = started;
         let flight = self.start(0, Ask::Download(0)).map_err(Failure::Unreachable)?;
         loop {
             self.check_stop()?;
-            let left = ANSWER_TIMEOUT.saturating_sub(self.clock.now().saturating_sub(started));
+            let now = self.look(&mut seen, Phase::Ping)?;
+            let left = ANSWER_TIMEOUT.saturating_sub(now.saturating_sub(started)).min(until.saturating_sub(now));
             let news = self.wait(left.min(TICK));
-            let time = self.clock.now().saturating_sub(started);
+            let now = self.look(&mut seen, Phase::Ping)?;
+            let time = now.saturating_sub(started);
+            let in_time = time <= ANSWER_TIMEOUT && now <= until;
             match news {
                 Some((id, Event::Moved(bytes))) if id == flight.id && bytes > 0 => return Err(Failure::TooLong),
                 Some((id, Event::Failed(error))) if id == flight.id => return Err(Failure::Unreachable(error)),
-                Some((id, Event::Done)) if id == flight.id && time <= ANSWER_TIMEOUT => return Ok(time),
+                Some((id, Event::Done)) if id == flight.id && in_time => return Ok(time),
                 _ if time >= ANSWER_TIMEOUT => return Err(Failure::Unreachable(NetError::Silent)),
+                _ if now >= until => return Err(TOO_SLOW),
                 _ => {}
             }
         }
@@ -317,6 +341,7 @@ impl<N: Network, C: Clock, P: FnMut(Progress)> Test<'_, N, C, P> {
         self.check_stop()?;
         let start = self.clock.now();
         let end = start.saturating_add(plan.time);
+        let mut seen = start;
         // What a lane said when it last gave up.
         let mut trouble = NetError::Broken;
         let mut lanes: Vec<Option<Flight>> =
@@ -327,10 +352,7 @@ impl<N: Network, C: Clock, P: FnMut(Progress)> Test<'_, N, C, P> {
         let mut report = start.saturating_add(TICK);
         loop {
             self.check_stop()?;
-            let now = self.clock.now();
-            if now > end.saturating_add(LATE) {
-                return Err(Failure::HeldUp(plan.phase));
-            }
+            let now = self.look(&mut seen, plan.phase)?;
             if now >= end || total >= plan.cap {
                 return rate(total, start, warm, now).ok_or(Failure::NothingMeasured(plan.phase));
             }
@@ -338,7 +360,7 @@ impl<N: Network, C: Clock, P: FnMut(Progress)> Test<'_, N, C, P> {
                 return Err(Failure::Failed(plan.phase, trouble));
             }
             let news = self.wait(end.min(report).saturating_sub(now));
-            let now = self.clock.now();
+            let now = self.look(&mut seen, plan.phase)?;
             if let Some((id, event)) = news
                 && let Some((lane, slot)) = lanes.iter_mut().enumerate().find(|(_, slot)| slot.is_some_and(|f| f.id == id))
                 && let Some(flight) = slot

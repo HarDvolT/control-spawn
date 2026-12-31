@@ -14,8 +14,17 @@ const SHORTEST_GAP: Duration = Duration::from_millis(50);
 pub const TIMEOUT: Duration = Duration::from_secs(1);
 /// How many answers are kept: five minutes of them.
 pub const KEEP: usize = 300;
-/// An answer slower than this is a spike.
-pub const SPIKE_MS: f64 = 40.0;
+// The spike rule of the C# `SpikeEvidence.cs`. Slow is measured against this line's own normal: a fixed limit would
+// call nearly every answer of a 5G or satellite line a spike.
+/// What is normal is the middle one of the answers of this long that weren't slow.
+const NORMAL_FOR: Duration = Duration::from_secs(60);
+/// With fewer, nobody knows what is normal yet.
+const NORMAL_ANSWERS: usize = 10;
+/// A slow answer is above this many times normal, and above normal plus [`SPIKE_EXTRA_MS`].
+const SPIKE_FACTOR: f64 = 2.5;
+const SPIKE_EXTRA_MS: f64 = 40.0;
+/// This many normal answers in a row end a spike.
+const CALM_ENDS: u32 = 2;
 /// An average above this is what makes the lights flash.
 pub const HIGH_MS: f64 = 100.0;
 pub const NO_REPLIES: &str = "No replies";
@@ -48,6 +57,57 @@ pub trait Ping {
 pub struct Sample {
     pub at: Duration,
     pub ms: Option<f64>,
+    /// For a slow answer, when the spike it is part of began.
+    pub spike: Option<Duration>,
+}
+
+/// Finds the spikes, one ping at a time.
+#[derive(Debug, Default)]
+struct Spikes {
+    /// When, and how long: the answers that weren't slow.
+    normal: VecDeque<(Duration, f64)>,
+    /// When the spike that is still going on began.
+    open: Option<Duration>,
+    /// Normal answers in a row since its last slow one.
+    calm: u32,
+}
+
+impl Spikes {
+    /// An answer above this is slow. `None` while nobody knows what is normal.
+    fn limit(&self) -> Option<f64> {
+        if self.normal.len() < NORMAL_ANSWERS {
+            return None;
+        }
+        let mut times: Vec<f64> = self.normal.iter().map(|&(_, ms)| ms).collect();
+        times.sort_by(f64::total_cmp);
+        let middle = times.len() / 2;
+        let normal = if times.len() % 2 == 1 { times[middle] } else { (times[middle - 1] + times[middle]) / 2.0 };
+        Some((SPIKE_FACTOR * normal).max(normal + SPIKE_EXTRA_MS))
+    }
+
+    /// Takes the next ping, and says which spike it is a slow answer of.
+    fn take(&mut self, at: Duration, ms: Option<f64>) -> Option<Duration> {
+        while self.normal.front().is_some_and(|&(then, _)| at.saturating_sub(then) > NORMAL_FOR) {
+            self.normal.pop_front();
+        }
+        // A lost ping is no spike, and no normal answer either: it breaks the row, as in C#.
+        let Some(ms) = ms else {
+            self.calm = 0;
+            return None;
+        };
+        if self.limit().is_some_and(|limit| ms > limit) {
+            self.calm = 0;
+            return Some(*self.open.get_or_insert(at));
+        }
+        self.normal.push_back((at, ms));
+        if self.open.is_some() {
+            self.calm += 1;
+            if self.calm >= CALM_ENDS {
+                self.open = None;
+            }
+        }
+        None
+    }
 }
 
 /// What the pings of a stretch of time add up to. A value is `None` when there is nothing to make it from.
@@ -58,10 +118,11 @@ pub struct Stats {
     pub loss_percent: Option<f64>,
     pub average: Option<f64>,
     pub min: Option<f64>,
-    /// With any spike at all, this is the worst one.
     pub max: Option<f64>,
     /// Mean change from one answer to the next. Lost pings are skipped over.
     pub jitter: Option<f64>,
+    /// Spikes with at least one slow answer in this stretch. One that began before it counts too: the line was slow in
+    /// the stretch that was asked about.
     pub spikes: usize,
 }
 
@@ -71,8 +132,11 @@ impl Stats {
     }
 
     fn of<'a>(samples: impl Iterator<Item = &'a Sample>) -> Self {
-        let all: Vec<Option<f64>> = samples.map(|sample| sample.ms).collect();
-        let replies: Vec<f64> = all.iter().copied().flatten().collect();
+        let all: Vec<&Sample> = samples.collect();
+        let replies: Vec<f64> = all.iter().filter_map(|sample| sample.ms).collect();
+        // The answers of one spike follow each other, so each is left once.
+        let mut spikes: Vec<Duration> = all.iter().filter_map(|sample| sample.spike).collect();
+        spikes.dedup();
         let lost = all.len() - replies.len();
         Self {
             count: all.len(),
@@ -82,7 +146,7 @@ impl Stats {
             min: replies.iter().copied().reduce(f64::min),
             max: replies.iter().copied().reduce(f64::max),
             jitter: crate::jitter(&replies),
-            spikes: replies.iter().filter(|&&ms| ms > SPIKE_MS).count(),
+            spikes: spikes.len(),
         }
     }
 }
@@ -132,6 +196,7 @@ pub fn plain(rating: Option<Rating>) -> &'static str {
 pub struct Monitor {
     target: Target,
     samples: VecDeque<Sample>,
+    spikes: Spikes,
     next: Duration,
     paused: bool,
 }
@@ -149,6 +214,7 @@ impl Monitor {
     pub fn set_target(&mut self, target: Target) {
         self.target = target;
         self.samples.clear();
+        self.spikes = Spikes::default();
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -172,7 +238,8 @@ impl Monitor {
         }
         // A time past the timeout can't be true, so it counts as no answer.
         let time = pinger.ping(self.target.address(), TIMEOUT).filter(|&time| time <= TIMEOUT);
-        let sample = Sample { at, ms: time.map(|time| time.as_secs_f64() * 1000.0) };
+        let ms = time.map(|time| time.as_secs_f64() * 1000.0);
+        let sample = Sample { at, ms, spike: self.spikes.take(at, ms) };
         self.next = at.saturating_add(INTERVAL).max(clock.now().saturating_add(SHORTEST_GAP));
         if self.samples.len() == KEEP {
             self.samples.pop_front();
@@ -253,14 +320,96 @@ mod tests {
         assert_eq!(stats.spikes, 0);
     }
 
+    /// Answers in stretches: so many of so many milliseconds each. `None` = lost.
+    fn line(stretches: &[(usize, Option<u64>)]) -> Vec<Option<Duration>> {
+        stretches.iter().flat_map(|&(count, time)| std::iter::repeat_n(time.map(ms), count)).collect()
+    }
+
+    fn spikes(stretches: &[(usize, Option<u64>)]) -> usize {
+        let (monitor, clock) = run(&line(stretches));
+        monitor.stats(clock.now(), Duration::MAX).spikes
+    }
+
     #[test]
-    fn a_spike_is_slower_than_forty() {
-        let (monitor, clock) = run(&[Some(ms(40)), Some(ms(41)), Some(ms(300)), None]);
-        let stats = monitor.stats(clock.now(), MINUTE);
-        assert_eq!(stats.spikes, 2);
-        assert!((stats.max.unwrap() - 300.0).abs() < 1e-9);
+    fn a_steady_slow_line_has_no_spikes() {
+        assert_eq!(spikes(&[(100, Some(60))]), 0);
+    }
+
+    #[test]
+    fn one_slow_stretch_is_one_spike() {
+        assert_eq!(spikes(&[(20, Some(60)), (5, Some(300)), (20, Some(60))]), 1);
+    }
+
+    #[test]
+    fn two_normal_answers_end_a_spike() {
+        let between = |normal| spikes(&[(20, Some(60)), (3, Some(300)), (normal, Some(60)), (3, Some(300))]);
+        assert_eq!(between(1), 1);
+        assert_eq!(between(2), 2);
+    }
+
+    #[test]
+    fn nothing_is_slow_before_ten_answers() {
+        assert_eq!(spikes(&[(9, Some(20)), (1, Some(500))]), 0);
+        assert_eq!(spikes(&[(10, Some(20)), (1, Some(500))]), 1);
+        // Lost pings are no answers.
+        assert_eq!(spikes(&[(9, Some(20)), (5, None), (1, Some(500))]), 0);
+    }
+
+    #[test]
+    fn slow_is_far_above_normal_both_ways() {
+        // At 20 ms normal, 40 more counts. At 60 ms, two and a half times.
+        for (normal, limit) in [(20, 60), (60, 150)] {
+            assert_eq!(spikes(&[(10, Some(normal)), (1, Some(limit))]), 0);
+            assert_eq!(spikes(&[(10, Some(normal)), (1, Some(limit + 1))]), 1);
+        }
+    }
+
+    #[test]
+    fn a_lost_ping_is_no_spike_and_no_normal_answer() {
+        assert_eq!(spikes(&[(20, Some(20)), (5, None), (5, Some(20))]), 0);
+        // It does not end a spike, and it breaks the row of normal answers.
+        assert_eq!(spikes(&[(20, Some(20)), (1, Some(300)), (5, None), (1, Some(300))]), 1);
+        assert_eq!(spikes(&[(20, Some(20)), (1, Some(300)), (1, Some(20)), (1, None), (1, Some(20)), (1, Some(300))]), 1);
+    }
+
+    #[test]
+    fn a_spike_from_before_the_window_counts_while_it_is_slow_inside_it() {
+        // Sent one a second: slow from 20 s to 29 s.
+        let (monitor, _) = run(&line(&[(20, Some(20)), (10, Some(300)), (10, Some(20))]));
+        let since = |second: u64| monitor.stats(Duration::from_secs(40), Duration::from_secs(40 - second)).spikes;
+        assert_eq!(since(0), 1);
+        assert_eq!(since(29), 1);
+        assert_eq!(since(30), 0);
+    }
+
+    #[test]
+    fn a_line_that_stays_slower_becomes_the_normal_one() {
+        let (monitor, clock) = run(&line(&[(20, Some(20)), (200, Some(200))]));
+        assert_eq!(monitor.stats(clock.now(), Duration::MAX).spikes, 1);
+        assert_eq!(monitor.stats(clock.now(), MINUTE).spikes, 0);
+    }
+
+    #[test]
+    fn another_target_has_its_own_normal() {
+        let clock = Pretend::default();
+        let mut echo = Echo::new(&clock, line(&[(10, Some(20)), (1, Some(500))]));
+        let mut monitor = Monitor::default();
+        for i in 0..11 {
+            if i == 10 {
+                monitor.set_target(Target::Google);
+            }
+            clock.pass(INTERVAL);
+            monitor.tick(&mut echo, &clock);
+        }
+        assert_eq!(monitor.stats(clock.now(), MINUTE).spikes, 0);
+    }
+
+    #[test]
+    fn high_is_an_average_above_a_hundred() {
+        let stats = Stats { average: Some(101.0), ..Stats::default() };
         assert!(stats.is_high());
         assert!(!Stats { average: Some(100.0), ..stats }.is_high());
+        assert!(!Stats::default().is_high());
     }
 
     #[test]
@@ -362,7 +511,11 @@ mod tests {
             let good: Vec<u64> = kept.iter().copied().flatten().filter(|&time| time <= 1000).collect();
             prop_assert_eq!(stats.count, kept.len());
             prop_assert_eq!(stats.lost, kept.len() - good.len());
-            prop_assert_eq!(stats.spikes, good.iter().filter(|&&time| time > 40).count());
+            // A slow answer is more than 40 ms, and ten answers have to come before the first.
+            prop_assert!(stats.spikes <= good.iter().filter(|&&time| time > 40).count());
+            if times.iter().flatten().filter(|&&time| time <= 1000).count() <= 10 {
+                prop_assert_eq!(stats.spikes, 0);
+            }
             prop_assert_eq!(stats.average.is_some(), !good.is_empty());
             prop_assert_eq!(stats.jitter.is_some(), good.len() > 1);
             if let Some(loss) = stats.loss_percent {

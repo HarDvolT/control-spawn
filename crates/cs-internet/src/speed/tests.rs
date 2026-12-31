@@ -14,6 +14,8 @@ struct Flying {
     at: Duration,
 }
 
+const NAP: Duration = Duration::from_secs(4);
+
 /// A pretend server and line. Time only passes while it is waited on.
 struct Server {
     clock: Pretend,
@@ -23,6 +25,8 @@ struct Server {
     gap: Duration,
     lie: Lie,
     refuse: Option<(Phase, NetError)>,
+    /// The PC sleeps for [`NAP`] during one wait of this phase: after so many of them.
+    nap: Option<(Phase, u32)>,
     flying: Vec<Flying>,
     asked: Vec<(usize, Ask)>,
     moved: u64,
@@ -47,6 +51,7 @@ impl Server {
             gap: ms(10),
             lie: Box::new(|_, _, event| Some(event)),
             refuse: None,
+            nap: None,
             flying: Vec::new(),
             asked: Vec::new(),
             moved: 0,
@@ -81,6 +86,15 @@ impl Network for Server {
     }
 
     fn wait(&mut self, limit: Duration) -> Option<(u64, Event)> {
+        if let Some((phase, waits)) = &mut self.nap
+            && self.flying.first().is_some_and(|f| phase_of(f.ask) == *phase)
+        {
+            *waits -= 1;
+            if *waits == 0 {
+                self.clock.pass(NAP);
+                self.nap = None;
+            }
+        }
         let now = self.clock.now();
         let next = self.flying.iter().enumerate().min_by_key(|(_, f)| f.at).map(|(i, f)| (i, f.at));
         let Some((i, at)) = next.filter(|&(_, at)| at <= now + limit) else {
@@ -330,6 +344,28 @@ fn all_lanes_breaking_later_gives_no_speed() {
 }
 
 #[test]
+fn a_short_sleep_in_the_middle_of_a_wait_gives_no_result() {
+    for (phase, waits) in [(Phase::Ping, 5), (Phase::Download, 1000), (Phase::Upload, 1000)] {
+        let clock = Pretend::default();
+        let mut server = Server { nap: Some((phase, waits)), ..Server::new(&clock) };
+        let report = test(&mut server);
+        assert_eq!(report.result, Err(Failure::HeldUp(phase)));
+        assert_eq!(report.used_bytes, server.moved);
+        assert!(server.nap.is_none() && server.flying.is_empty());
+    }
+}
+
+#[test]
+fn slow_pings_are_given_up_after_twenty_seconds() {
+    let clock = Pretend::default();
+    let mut server = Server { ping: Duration::from_secs(9), ..Server::new(&clock) };
+    assert_eq!(test(&mut server).result, Err(Failure::Failed(Phase::Ping, NetError::Silent)));
+    assert_eq!(clock.now(), PING_TIME);
+    // The one that opens the connection, one that was timed and one that was cut off.
+    assert_eq!(server.asked_for(Phase::Ping), 3);
+}
+
+#[test]
 fn a_pc_that_slept_gets_no_speed() {
     let clock = Pretend::default();
     let mut server = Server::new(&clock);
@@ -403,7 +439,7 @@ proptest! {
         let report = test(&mut server);
         prop_assert_eq!(report.used_bytes, server.moved);
         prop_assert!(server.flying.is_empty());
-        let longest = ANSWER_TIMEOUT * (PINGS as u32 + 1) + DOWNLOAD.time + UPLOAD.time;
+        let longest = PING_TIME + DOWNLOAD.time + UPLOAD.time;
         prop_assert!(clock.now() <= longest);
         if let Ok(speeds) = report.result {
             for value in [speeds.ping_ms, speeds.down_mbps, speeds.up_mbps] {
