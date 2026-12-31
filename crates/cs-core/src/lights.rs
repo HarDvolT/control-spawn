@@ -2,16 +2,20 @@
 //!
 //! The plugins only pass colours on, so switching plugins keeps every look. A device has one frame on its way at most,
 //! and the next one is drawn when it is needed: a slow device gets fewer frames, never old ones.
+//!
+//! The whole PC has a look, and a part of it may have one of its own. A device that holds two parts, as the board does,
+//! still gets all its lights in one frame.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::time::Duration;
 
-use cs_ipc::core::{Device, Health, LightsLook};
+use cs_ipc::core::{Device, Health, LightPart, LightsLook};
 use cs_lighting::{BadSetting, Effect, Inputs, Look, Part, PhaseClock, Point, Tuning, pace, render_at};
 use cs_model::control::Moment;
 use cs_model::{DeviceId, PartKind, Rgb, Zones};
 
-use crate::places::places;
+use crate::places::{pieces, places};
 
 /// As often as the fastest device takes colours.
 pub const FRAME: Duration = Duration::from_micros(16_667);
@@ -23,6 +27,10 @@ const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
 #[derive(Debug, Default)]
 pub struct Lights {
     look: Option<Drawn>,
+    /// The parts of the PC with a look of their own.
+    own: BTreeMap<LightPart, Drawn>,
+    /// See [`pieces`].
+    pump: Option<u16>,
     clock: PhaseClock,
     parts: BTreeMap<DeviceId, Lit>,
 }
@@ -38,6 +46,8 @@ struct Drawn {
 struct Lit {
     zones: Zones,
     points: Vec<Point>,
+    /// Which of its lights belong to which part of the PC.
+    pieces: Vec<(Range<usize>, LightPart)>,
     here: bool,
     busy: bool,
     not_before: Moment,
@@ -102,6 +112,11 @@ fn drawn(look: &LightsLook) -> Result<Drawn, BadLook> {
     Ok(drawn)
 }
 
+/// Something in it changes by itself.
+fn moving(drawn: &Drawn) -> bool {
+    !matches!(drawn.look.effect, Effect::Off | Effect::Static) && drawn.look.speed != 0.0
+}
+
 impl Lights {
     pub fn check(look: &LightsLook) -> Result<(), BadLook> {
         drawn(look).map(drop)
@@ -115,6 +130,27 @@ impl Lights {
             self.forget();
         }
         Ok(())
+    }
+
+    /// These parts show their own look and not the whole PC's. It counts only while that one is shown.
+    pub fn own(&mut self, looks: &BTreeMap<LightPart, LightsLook>) -> Result<(), BadLook> {
+        let looks = looks.iter().map(|(part, look)| drawn(look).map(|drawn| (*part, drawn)));
+        self.own = looks.collect::<Result<_, _>>()?;
+        Ok(())
+    }
+
+    /// How many lights the pump has, when somebody said so. See [`pieces`].
+    pub fn pump(&mut self, lights: Option<u16>) {
+        self.pump = lights;
+        for lit in self.parts.values_mut() {
+            lit.pieces = pieces(&lit.zones, lights);
+        }
+    }
+
+    /// The parts of the PC that have lights, also on a device that isn't answering.
+    pub fn found(&self) -> Vec<LightPart> {
+        let all = self.parts.values().flat_map(|lit| &lit.pieces).map(|(_, part)| *part);
+        all.collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     fn forget(&mut self) {
@@ -133,6 +169,7 @@ impl Lights {
             let lit = self.parts.entry(device.id.clone()).or_insert_with(|| Lit {
                 zones: (*zones).clone(),
                 points: Vec::new(),
+                pieces: Vec::new(),
                 here: false,
                 busy: false,
                 not_before: Moment::ZERO,
@@ -144,13 +181,13 @@ impl Lights {
                 (lit.sent, lit.settling) = (None, None);
                 lit.zones = (*zones).clone();
             }
-            (lit.points, lit.here) = (points, here);
+            (lit.points, lit.pieces, lit.here) = (points, pieces(zones, self.pump), here);
         }
     }
 
     /// The colours that have to go out now. Call it until it returns None, and tell [`Lights::done`] about each.
     pub fn next(&mut self, now: Moment) -> Option<(DeviceId, Vec<Rgb>)> {
-        let Drawn { look, tuning } = self.look.as_ref()?;
+        let whole = self.look.as_ref()?;
         let inputs = Inputs::default();
         for (id, lit) in &mut self.parts {
             if !lit.here || lit.busy || lit.points.is_empty() || now < lit.not_before {
@@ -160,11 +197,20 @@ impl Lights {
             if lit.sent.as_ref().is_some_and(|(at, _)| now.saturating_sub(*at) + SLACK < manners.every) {
                 continue;
             }
-            let time = manners.steps.as_ref().map_or(now, |steps| steps.time(now)).as_secs_f64();
-            let time = self.clock.time(&id.to_string(), time, pace(look, tuning, &inputs));
-            let part = Part { device: Some(id), kind: lit.zones.part, leds: &lit.points };
+            let seconds = manners.steps.as_ref().map_or(now, |steps| steps.time(now)).as_secs_f64();
+            // Each look keeps a clock of its own, so that the speed of one doesn't move another.
+            let mut draw = |Drawn { look, tuning }: &Drawn, key: &str, leds: &[Point]| {
+                let time = self.clock.time(key, seconds, pace(look, tuning, &inputs));
+                render_at(look, tuning, time, &Part { device: Some(id), kind: lit.zones.part, leds }, &inputs)
+            };
             // The settings were checked, and the time is a number.
-            let Ok(colors) = render_at(look, tuning, time, &part, &inputs) else { continue };
+            let Ok(mut colors) = draw(whole, &id.to_string(), &lit.points) else { continue };
+            for (range, part) in &lit.pieces {
+                let Some(own) = self.own.get(part) else { continue };
+                if let Ok(theirs) = draw(own, &format!("{id} {part:?}"), &lit.points[range.clone()]) {
+                    colors[range.clone()].copy_from_slice(&theirs);
+                }
+            }
             if let Some((at, shown)) = &lit.sent {
                 let new = if manners.shares { !look_alike(shown, &colors) } else { *shown != colors };
                 if !new {
@@ -204,8 +250,13 @@ impl Lights {
 
     /// Something changes by itself, so [`Lights::next`] has to be asked once every [`FRAME`].
     pub fn moves(&self) -> bool {
-        let still = |look: &Look| matches!(look.effect, Effect::Off | Effect::Static) || look.speed == 0.0;
-        self.look.as_ref().is_some_and(|l| !still(&l.look)) && self.parts.values().any(|lit| lit.here)
+        let Some(whole) = &self.look else { return false };
+        self.parts.values().filter(|lit| lit.here).any(|lit| {
+            let own = || lit.pieces.iter().filter_map(|(range, part)| Some((range.len(), self.own.get(part)?)));
+            // The whole PC's look only counts where some light still follows it.
+            let follows = own().map(|(lights, _)| lights).sum::<usize>() < lit.points.len();
+            follows && moving(whole) || own().any(|(_, look)| moving(look))
+        })
     }
 
     /// When [`Lights::next`] may have something although nothing changes.
@@ -363,6 +414,84 @@ mod tests {
         lights.are(&[]);
         lights.done(&id, true, later);
         assert_eq!(lights.next(later + Duration::from_secs(5)), None);
+    }
+
+    /// A board with a sign, a connector with a pump and three fans, and one with three case fans.
+    fn cooled_board() -> Device {
+        let zone = |lights, most| Zone { name: "Z".into(), lights, most };
+        let zones = vec![zone(2, None), zone(48, Some(120)), zone(36, Some(120))];
+        Device { zones: Some(Zones::new(PartKind::Board, zones).unwrap()), ..device("board", PartKind::Board, 1) }
+    }
+
+    fn solid(r: u8, g: u8, b: u8) -> LightsLook {
+        LightsLook { color: Rgb { r, g, b }, ..look("Static") }
+    }
+
+    fn own(parts: &[(LightPart, LightsLook)]) -> BTreeMap<LightPart, LightsLook> {
+        parts.iter().cloned().collect()
+    }
+
+    #[test]
+    fn each_part_shows_its_own_look_in_one_frame() {
+        let (white, red, blue) = (Rgb { r: 9, g: 9, b: 9 }, Rgb { r: 200, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 200 });
+        let mut lights = Lights::default();
+        lights.are(&[cooled_board(), device("memory", PartKind::Memory, 10)]);
+        lights.show(Some(&solid(9, 9, 9))).unwrap();
+        lights.own(&own(&[(LightPart::Pump, solid(200, 0, 0)), (LightPart::Memory, solid(0, 0, 200))])).unwrap();
+        let (id, board) = lights.next(START).unwrap();
+        assert_eq!((id.local(), board.len()), ("board", 86));
+        assert!(board[..2].iter().chain(&board[14..]).all(|c| *c == white), "{board:?}");
+        assert!(board[2..14].iter().all(|c| *c == red), "{board:?}");
+        assert_eq!(lights.next(START).unwrap().1, [blue; 10]);
+        lights.done(&id, true, START);
+
+        // It follows the whole PC again, and that is new for the board.
+        lights.own(&BTreeMap::new()).unwrap();
+        assert_eq!(lights.next(START + FRAME).unwrap().1, [white; 86]);
+        assert_eq!(
+            lights.found(),
+            [LightPart::CaseFans, LightPart::Radiator, LightPart::Pump, LightPart::Memory, LightPart::Board]
+        );
+    }
+
+    #[test]
+    fn a_look_for_a_missing_part_waits_for_it() {
+        let mut lights = Lights::default();
+        lights.are(&[device("card", PartKind::GraphicsCard, 20)]);
+        lights.show(Some(&solid(9, 9, 9))).unwrap();
+        lights.own(&own(&[(LightPart::Pump, solid(200, 0, 0))])).unwrap();
+        assert_eq!(lights.next(START).unwrap().1, [Rgb { r: 9, g: 9, b: 9 }; 20]);
+        lights.are(&[cooled_board()]);
+        assert_eq!(lights.next(START).unwrap().1[2], Rgb { r: 200, g: 0, b: 0 });
+    }
+
+    #[test]
+    fn saying_that_there_is_no_pump_gives_its_lights_to_the_radiator() {
+        let mut lights = Lights::default();
+        lights.are(&[cooled_board()]);
+        lights.pump(Some(0));
+        assert!(!lights.found().contains(&LightPart::Pump));
+    }
+
+    #[test]
+    fn only_a_look_that_is_seen_makes_it_move() {
+        let mut lights = Lights::default();
+        lights.are(&[device("card", PartKind::GraphicsCard, 20)]);
+        lights.show(Some(&look("Static"))).unwrap();
+        lights.own(&own(&[(LightPart::Pump, look("RainbowWave"))])).unwrap();
+        assert!(!lights.moves(), "this PC has no pump");
+        lights.own(&own(&[(LightPart::GraphicsCard, look("RainbowWave"))])).unwrap();
+        assert!(lights.moves());
+        // The card keeps its own pace, whoever it follows.
+        let counts = run(&mut lights, START, Duration::from_secs(10));
+        assert!((20..=26).contains(&counts["card"]), "one for each step: {counts:?}");
+        lights.show(Some(&look("RainbowWave"))).unwrap();
+        lights.own(&own(&[(LightPart::GraphicsCard, look("Static"))])).unwrap();
+        assert!(!lights.moves(), "no light follows the one that moves");
+        // Nothing is sent for a part while the core leaves the lights alone.
+        lights.show(None).unwrap();
+        assert!(!lights.moves());
+        assert_eq!(lights.next(START + Duration::from_secs(20)), None);
     }
 
     #[test]

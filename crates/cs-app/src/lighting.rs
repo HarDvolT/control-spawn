@@ -1,7 +1,7 @@
 //! The PC's lights: which part shows what, and what a change does. The effects themselves run in the service. The
 //! picture stands still for now and shows an effect with several colours by spreading them over the parts.
 
-use cs_ipc::core::{Health, Lights, LightsLook};
+use cs_ipc::core::{Ask, EveryPart, Health, LightPart, Lights, LightsLook, PartLook};
 use cs_model::Place;
 
 use crate::scene::{Colours, LIGHTS, Light, Rgb};
@@ -69,26 +69,61 @@ pub fn whole(lighting: &Lighting) -> Look {
     }
 }
 
-/// The look the core has for all lights, when this is what the PC shows. With only the core there is no other.
+/// The name the core has for a part of the picture.
+pub fn named(part: Light) -> LightPart {
+    match part {
+        Light::CaseFans => LightPart::CaseFans,
+        Light::Radiator => LightPart::Radiator,
+        Light::Pump => LightPart::Pump,
+        Light::Memory => LightPart::Memory,
+        Light::Card => LightPart::GraphicsCard,
+        Light::Board => LightPart::Board,
+    }
+}
+
+/// The looks the core has, when this is what the PC shows. With only the core there is no other.
 pub fn of_core(state: &State) -> Option<&Lights> {
     let lights = state.core.as_ref()?.lights.as_ref()?;
     (state.alone || (lights.on && lights.waits.is_none())).then_some(lights)
 }
 
-/// Puts the core's look in the place of today's.
+/// Whether the core has found no lights for this part.
+pub fn missing(state: &State, part: Light) -> bool {
+    of_core(state).is_some_and(|lights| !lights.parts.contains(&named(part)))
+}
+
+/// Puts the core's looks in the place of today's.
 pub fn use_core(state: &mut State) {
-    let Some(LightsLook { effect, color, speed, brightness }) = of_core(state).map(|lights| lights.look.clone()) else {
-        return;
-    };
+    let Some(lights) = of_core(state) else { return };
+    let look = from_core(&lights.look);
+    let own = PARTS.map(|part| lights.own.get(&named(part)).map(from_core));
     let lighting = &mut state.lighting;
-    (lighting.effect, lighting.color, lighting.part_looks) = (effect, color.to_string(), None);
-    (lighting.speed, lighting.brightness) = (speed, brightness);
+    (lighting.effect, lighting.color) = (look.effect, look.color);
+    (lighting.speed, lighting.brightness) = (look.speed, look.brightness);
+    (lighting.part_looks, lighting.core_looks) = (None, Some(own));
+}
+
+fn from_core(LightsLook { effect, color, speed, brightness }: &LightsLook) -> Look {
+    Look { effect: effect.clone(), color: color.to_string(), brightness: *brightness, speed: *speed }
 }
 
 /// None when the colour isn't one. The core checks the rest.
-pub fn to_core(lighting: &Lighting) -> Option<LightsLook> {
-    let Look { effect, color, brightness, speed } = whole(lighting);
+fn to_core(Look { effect, color, brightness, speed }: Look) -> Option<LightsLook> {
     Some(LightsLook { effect, color: color.parse().ok()?, speed, brightness })
+}
+
+/// What the core is asked for a change on the page: of one part, or with `None` of all of them. Without a change the
+/// part follows the whole PC again.
+pub fn ask(lighting: &Lighting, part: Option<Light>, change: Option<&Change>) -> Option<Ask> {
+    let Some(part) = part else {
+        let look = to_core(change?.on(whole(lighting)))?;
+        return Some(Ask::SetEveryPart(EveryPart { look }));
+    };
+    let look = match change {
+        Some(change) => Some(to_core(change.on(own(lighting, part).cloned().unwrap_or_else(|| whole(lighting))))?),
+        None => None,
+    };
+    Some(Ask::SetPart(PartLook { part: named(part), look }))
 }
 
 /// Who sets the colours of the lights that a plugin found: the core, and what the user should know about it.
@@ -103,7 +138,7 @@ pub fn setter(state: &State) -> Option<Setter> {
     let lights = state.core.as_ref()?.lights.as_ref()?;
     let (words, trouble) = match &lights.waits {
         Some(why) if lights.on => (why.clone(), true),
-        _ if lights.on => ("One look for all of them. The lights stay as they are when you close this window.".into(), false),
+        _ if lights.on => ("The lights stay as they are when you close this window.".into(), false),
         _ => ("Off: this window leaves the lights alone.".into(), false),
     };
     Some(Setter { core: lights.on, words, trouble })
@@ -111,6 +146,9 @@ pub fn setter(state: &State) -> Option<Setter> {
 
 /// The look a part has of its own, if it has one.
 pub fn own(lighting: &Lighting, part: Light) -> Option<&Look> {
+    if let Some(looks) = &lighting.core_looks {
+        return PARTS.iter().zip(looks).find(|(at, _)| **at == part)?.1.as_ref();
+    }
     let looks = lighting.part_looks.as_ref()?;
     // The narrowest name wins, as in the service.
     names(lighting, part).iter().rev().find_map(|name| looks.get(name))
@@ -267,7 +305,7 @@ mod tests {
     use super::*;
     use crate::demo;
 
-    fn blue(state: &State) -> [u8; LIGHTS] {
+    fn blue_of(state: &State) -> [u8; LIGHTS] {
         colours(state).map(|c| c.2)
     }
 
@@ -280,11 +318,11 @@ mod tests {
         for (i, part) in PARTS.into_iter().enumerate() {
             change(&mut state.lighting, Some(part), &paint(&format!("#00000{}", i + 1)));
         }
-        assert_eq!(blue(&state), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(blue_of(&state), [1, 2, 3, 4, 5, 6]);
         follow(&mut state.lighting, Light::Pump);
-        assert_eq!(blue(&state), [1, 2, 255, 4, 5, 6]);
+        assert_eq!(blue_of(&state), [1, 2, 255, 4, 5, 6]);
         change(&mut state.lighting, None, &paint("#000009"));
-        assert_eq!(blue(&state), [9; LIGHTS], "the whole PC means every part");
+        assert_eq!(blue_of(&state), [9; LIGHTS], "the whole PC means every part");
     }
 
     /// Names as the service writes them, for a board with its sign, a header with the pump and three radiator fans,
@@ -304,6 +342,33 @@ mod tests {
         let card = own(&lighting, Light::Card).unwrap();
         assert_eq!((card.effect.as_str(), card.color.as_str(), card.brightness), ("Static", "#FF5A1F", 0.5));
         assert_eq!(own(&lighting, Light::Memory), None);
+    }
+
+    #[test]
+    fn the_core_s_looks_show_and_changes_go_back_to_it() {
+        let mut state = demo::state("Gaming");
+        let lights = state.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap();
+        let blue = LightsLook { color: "#0000FF".parse().unwrap(), ..LightsLook::default() };
+        lights.own.insert(LightPart::Pump, blue.clone());
+        lights.parts.retain(|part| *part != LightPart::Radiator);
+        use_core(&mut state);
+        assert_eq!(blue_of(&state), [31, 31, 255, 31, 31, 31]);
+        assert!(missing(&state, Light::Radiator) && !missing(&state, Light::Pump));
+
+        let dimmer = Change { brightness: Some(0.5), ..Change::default() };
+        let half = |look: &LightsLook| LightsLook { brightness: 0.5, ..look.clone() };
+        // A part without its own starts from the whole PC's, one with its own from that.
+        for (part, part_named, from) in
+            [(Light::Pump, LightPart::Pump, blue), (Light::Card, LightPart::GraphicsCard, LightsLook::default())]
+        {
+            let wanted = PartLook { part: part_named, look: Some(half(&from)) };
+            assert_eq!(ask(&state.lighting, Some(part), Some(&dimmer)), Some(Ask::SetPart(wanted)));
+        }
+        let follow = PartLook { part: LightPart::Pump, look: None };
+        assert_eq!(ask(&state.lighting, Some(Light::Pump), None), Some(Ask::SetPart(follow)));
+        let every = EveryPart { look: half(&LightsLook::default()) };
+        assert_eq!(ask(&state.lighting, None, Some(&dimmer)), Some(Ask::SetEveryPart(every)));
+        assert_eq!(ask(&state.lighting, None, None), None);
     }
 
     #[test]

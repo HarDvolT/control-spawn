@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
-use cs_ipc::core::{Ask, Health, LightsLook, Snapshot};
+use cs_core::store::{Store, Vault};
+use cs_ipc::core::{Ask, EveryPart, Health, LightPart, LightsLook, PartLook, Snapshot};
 use cs_model::{PartKind, Rgb};
 use cs_plugin_host::runner::Launcher;
 use cs_plugin_protocol::manifest::{Manifest, Trust};
@@ -237,6 +238,75 @@ async fn colours_reach_every_device_and_stop_for_today_s_app() {
     let state = openrgb.0.lock().unwrap();
     let heard: std::collections::BTreeSet<u32> = state.heard.iter().copied().collect();
     assert_eq!(heard, [0, 1, 40, 50, 1050, 1051, 1100].into(), "1051 is the card, one zone at a time");
+}
+
+/// No secret is kept here.
+struct NoVault;
+
+impl Vault for NoVault {
+    fn seal(&self, _: &[u8], _: &[u8]) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn open(&self, _: &[u8], _: &[u8]) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// A core with a store, and a pretend OpenRGB of its own.
+fn kept_core(folder: &std::path::Path) -> (Pretend, Door, tokio::sync::oneshot::Sender<()>, JoinHandle<()>) {
+    let openrgb = whole_pc();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    core.find_openrgb_at(listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.use_store(Store::new(folder.to_owned(), NoVault));
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    (openrgb, door, stop, tokio::spawn(core.run(async { drop(stopped.await) })))
+}
+
+/// Waits until the first light of each device has its colour: board, two sticks of memory, card.
+async fn first_lights(openrgb: &Pretend, wanted: [[u8; 3]; 4]) {
+    let last = |device: u32| openrgb.0.lock().unwrap().colours.iter().rfind(|c| c.1 == device).map(|c| c.2);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !(0..4).all(|device| last(device) == Some(wanted[device as usize])) {
+        assert!(Instant::now() < until, "{:?}", (0..4).map(last).collect::<Vec<_>>());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn parts_keep_their_own_look_over_a_restart() {
+    const RED: [u8; 3] = [200, 0, 0];
+    const GREEN: [u8; 3] = [0, 200, 0];
+    const BLUE: [u8; 3] = [0, 0, 200];
+    let folder = std::env::temp_dir().join(format!("cs looks {}", std::process::id()));
+    let solid = |[r, g, b]: [u8; 3]| LightsLook { color: Rgb { r, g, b }, ..LightsLook::default() };
+    let part = |part, color| Ask::SetPart(PartLook { part, look: Some(solid(color)) });
+
+    let (openrgb, door, stop, core) = kept_core(&folder);
+    until(&door, |s| s.lights.as_ref().is_some_and(|l| l.parts.len() == 6)).await;
+    door.ask(Ask::SetLights { on: true, look: solid(RED) }).await.unwrap();
+    // The board's first light is its own sign.
+    door.ask(part(LightPart::Board, GREEN)).await.unwrap();
+    door.ask(part(LightPart::Memory, BLUE)).await.unwrap();
+    first_lights(&openrgb, [GREEN, BLUE, BLUE, RED]).await;
+    let music = LightsLook { effect: "Music".into(), ..LightsLook::default() };
+    door.ask(Ask::SetPart(PartLook { part: LightPart::Memory, look: Some(music) })).await.unwrap_err();
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
+
+    let (openrgb, door, stop, core) = kept_core(&folder);
+    first_lights(&openrgb, [GREEN, BLUE, BLUE, RED]).await;
+    door.ask(Ask::SetPart(PartLook { part: LightPart::Memory, look: None })).await.unwrap();
+    first_lights(&openrgb, [GREEN, RED, RED, RED]).await;
+    door.ask(Ask::SetEveryPart(EveryPart { look: solid(BLUE) })).await.unwrap();
+    first_lights(&openrgb, [BLUE; 4]).await;
+    let all = until(&door, |s| s.lights.as_ref().is_some_and(|l| l.own.is_empty())).await;
+    assert!(all.lights.as_ref().unwrap().on);
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 /// How steady an effect arrives. The limits are wide, because a shared machine is no gaming PC: they only catch something

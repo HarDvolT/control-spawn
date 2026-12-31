@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, Answers, Ask, Field, Filled, LightsLook, Plug, Snapshot};
+use cs_ipc::core::{self as wire, Answers, Ask, Field, Filled, LightsLook, PartLook, Plug, Snapshot};
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::control::Moment;
 use cs_model::{DeviceId, PluginId, Rgb};
@@ -26,7 +26,7 @@ use crate::desk::Question;
 use crate::hub::{Change, Hub, Went};
 use crate::lights::Lights;
 use crate::service;
-use crate::store::{LONGEST_SECRET, Store};
+use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
 
@@ -82,8 +82,8 @@ pub struct Core {
     /// One thread for each plugin that may use a USB device or talk to OpenRGB. It ends when this end is dropped.
     desks: BTreeMap<(PluginId, Desk), std::sync::mpsc::Sender<Question>>,
     lights: Lights,
-    lights_on: bool,
-    look: LightsLook,
+    /// What the user chose for them, as it is kept.
+    chosen: SavedLights,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
     /// Somebody else sets them, so we don't.
@@ -115,8 +115,7 @@ impl Core {
             openrgb: service::OPENRGB,
             desks: BTreeMap::new(),
             lights: Lights::default(),
-            lights_on: false,
-            look: LightsLook::default(),
+            chosen: SavedLights::default(),
             others_light: None,
             looks_around_at: Moment::ZERO,
             waits: None,
@@ -148,10 +147,8 @@ impl Core {
 
     /// Before the plugins. Without it, nothing can be typed in for them.
     pub fn use_store(&mut self, store: Store) {
-        // A look from a newer version, or a broken file: the lights stay off, and the user picks again.
-        if let Some((on, look)) = store.lights().filter(|(_, look)| Lights::check(look).is_ok()) {
-            (self.lights_on, self.look) = (on, look);
-        }
+        self.chosen = store.lights();
+        self.lights.pump(self.chosen.pump_lights);
         self.store = Some(store);
     }
 
@@ -210,14 +207,18 @@ impl Core {
         loop {
             self.send_changes();
             self.look_around();
-            if let Some(snapshot) = self.hub.news() {
+            if let Some(mut snapshot) = self.hub.news() {
                 self.lights.are(&snapshot.devices);
+                // The hub only passes the lights on, and these follow from its devices.
+                if let Some(lights) = &mut snapshot.lights {
+                    lights.parts = self.lights.found();
+                }
                 self.snapshots.send_replace(Arc::new(snapshot));
             }
             self.send_colours();
             self.ticker.run(self.lights.moves());
             let now = self.now();
-            let looks_around = self.lights_on.then_some(self.looks_around_at);
+            let looks_around = self.chosen.on.then_some(self.looks_around_at);
             let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around];
             let wake = wake.into_iter().flatten().min().map(|at| self.since + at);
             tokio::select! {
@@ -243,7 +244,7 @@ impl Core {
     }
 
     fn look_around(&mut self) {
-        if !self.lights_on || self.now() < self.looks_around_at {
+        if !self.chosen.on || self.now() < self.looks_around_at {
             return;
         }
         self.looks_around_at = self.now() + LOOKS_AROUND_EVERY;
@@ -255,26 +256,51 @@ impl Core {
         }
     }
 
-    /// After every change of the look, or of who sets the lights.
+    /// After every change of a look, or of who sets the lights.
     fn tell_lights(&mut self) {
-        let shows = self.lights_on && self.waits.is_none() && self.looks_around_at > Moment::ZERO;
+        let SavedLights { on, look, own, .. } = &self.chosen;
+        let shows = *on && self.waits.is_none() && self.looks_around_at > Moment::ZERO;
         self.may_colour.store(shows, Ordering::Relaxed);
         // Every look is checked before it gets here.
-        let _ = self.lights.show(shows.then_some(&self.look));
-        let waits = self.waits.clone().filter(|_| self.lights_on);
-        self.hub.lights(wire::Lights { on: self.lights_on, look: self.look.clone(), waits });
+        let _ = self.lights.own(own);
+        let _ = self.lights.show(shows.then_some(look));
+        let waits = self.waits.clone().filter(|_| *on);
+        // The parts are filled in when the news goes out.
+        self.hub.lights(wire::Lights { on: *on, look: look.clone(), own: own.clone(), parts: Vec::new(), waits });
     }
 
     fn set_lights(&mut self, on: bool, look: LightsLook) -> Result<(), RpcError> {
-        Lights::check(&look).map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why.to_string()))?;
-        if on && !self.lights_on {
+        checked(&look)?;
+        if on && !self.chosen.on {
             // Look before the first colour, not two seconds later.
             self.looks_around_at = Moment::ZERO;
         }
-        (self.lights_on, self.look) = (on, look);
+        (self.chosen.on, self.chosen.look) = (on, look);
+        self.keep_lights()
+    }
+
+    fn set_every_part(&mut self, look: LightsLook) -> Result<(), RpcError> {
+        checked(&look)?;
+        self.chosen.look = look;
+        self.chosen.follow(None);
+        self.keep_lights()
+    }
+
+    /// Also for a part that isn't there: it may be back later.
+    fn set_part(&mut self, PartLook { part, look }: PartLook) -> Result<(), RpcError> {
+        look.as_ref().map(checked).transpose()?;
+        self.chosen.follow(Some(part));
+        if let Some(look) = look {
+            self.chosen.own.insert(part, look);
+        }
+        self.keep_lights()
+    }
+
+    /// Shows what was chosen, and saves it.
+    fn keep_lights(&mut self) -> Result<(), RpcError> {
         self.tell_lights();
         match &self.store {
-            Some(store) => store.save_lights(on, &self.look).map_err(|why| not_kept("saved", &why)),
+            Some(store) => store.save_lights(&self.chosen).map_err(|why| not_kept("saved", &why)),
             None => Ok(()),
         }
     }
@@ -355,6 +381,8 @@ impl Core {
             Ask::Hello { .. } => Ok(()),
             Ask::SetLight { device, set } => self.hub.set(&device, &set),
             Ask::SetLights { on, look } => self.set_lights(on, look),
+            Ask::SetEveryPart(every) => self.set_every_part(every.look),
+            Ask::SetPart(part) => self.set_part(part),
             Ask::GiveBack { device } => self.hub.give_back(&device),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
@@ -493,6 +521,10 @@ fn would_follow<'a>(
     // An empty answer takes the secret away, so that is fine too.
     form.iter()
         .find(|field| moves && field.kind == FieldKind::Secret && !answers.0.contains_key(&field.name) && kept(&field.name))
+}
+
+fn checked(look: &LightsLook) -> Result<(), RpcError> {
+    Lights::check(look).map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why.to_string()))
 }
 
 fn cannot() -> RpcError {

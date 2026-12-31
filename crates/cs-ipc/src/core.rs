@@ -31,15 +31,53 @@ pub struct Snapshot {
     pub lights: Option<Lights>,
 }
 
-/// The lights of the PC, all of them together.
+/// The lights of the PC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lights {
     /// The core sets their colours. When it doesn't, somebody else may.
     pub on: bool,
+    /// What every part shows that has no look of its own.
     pub look: LightsLook,
+    /// Also for parts that aren't there right now.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub own: BTreeMap<LightPart, LightsLook>,
+    /// The parts that have lights on this PC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<LightPart>,
     /// It is on, but nothing is sent, and this is why. For the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits: Option<String>,
+}
+
+/// A part of the PC that can have a look of its own. Which lights belong to it is the core's business.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LightPart {
+    CaseFans,
+    Radiator,
+    Pump,
+    Memory,
+    GraphicsCard,
+    /// The board's own lights, not what hangs on its connectors.
+    Board,
+}
+
+/// One part's look. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartLook {
+    pub part: LightPart,
+    /// `null` lets it follow the whole PC again. It has to be written: a look that is left out by mistake would
+    /// otherwise throw the part's own away.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub look: Option<LightsLook>,
+}
+
+/// One look for every part. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EveryPart {
+    pub look: LightsLook,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,9 +243,15 @@ pub enum Ask {
     Hello { protocol: u32 },
     #[serde(rename = "light.set")]
     SetLight { device: DeviceId, set: LightSet },
-    /// All of it each time. Off leaves the lights as they are, for another program.
+    /// All of it each time. Off leaves the lights as they are, for another program. Parts with a look of their own
+    /// keep it.
     #[serde(rename = "lights.set")]
     SetLights { on: bool, look: LightsLook },
+    /// Every part shows this, and none has a look of its own any more. It doesn't switch anything on or off.
+    #[serde(rename = "lights.all")]
+    SetEveryPart(EveryPart),
+    #[serde(rename = "lights.part")]
+    SetPart(PartLook),
     #[serde(rename = "device.giveBack")]
     GiveBack { device: DeviceId },
     /// Turn a plug off, once. Nothing turns one on. Unlike the others it is answered when the plugin has answered.
@@ -249,8 +293,18 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 8] =
-            ["hello", "light.set", "lights.set", "device.giveBack", "switch.off", "devices.find", "plugin.turn", "plugin.setUp"];
+        const METHODS: [&str; 10] = [
+            "hello",
+            "light.set",
+            "lights.set",
+            "lights.all",
+            "lights.part",
+            "device.giveBack",
+            "switch.off",
+            "devices.find",
+            "plugin.turn",
+            "plugin.setUp",
+        ];
         if !METHODS.contains(&method) {
             return Err(RpcError::new(code::METHOD_NOT_FOUND, "The core doesn't know that request."));
         }
@@ -276,6 +330,18 @@ mod tests {
             (
                 Ask::SetLights { on: true, look: LightsLook::default() },
                 r##"{"jsonrpc":"2.0","id":3,"method":"lights.set","params":{"look":{"brightness":1.0,"color":"#FF5A1F","effect":"Static","speed":1.0},"on":true}}"##,
+            ),
+            (
+                Ask::SetEveryPart(EveryPart { look: LightsLook::default() }),
+                r##"{"jsonrpc":"2.0","id":3,"method":"lights.all","params":{"look":{"brightness":1.0,"color":"#FF5A1F","effect":"Static","speed":1.0}}}"##,
+            ),
+            (
+                Ask::SetPart(PartLook { part: LightPart::GraphicsCard, look: Some(LightsLook::default()) }),
+                r##"{"jsonrpc":"2.0","id":3,"method":"lights.part","params":{"look":{"brightness":1.0,"color":"#FF5A1F","effect":"Static","speed":1.0},"part":"graphicsCard"}}"##,
+            ),
+            (
+                Ask::SetPart(PartLook { part: LightPart::CaseFans, look: None }),
+                r#"{"jsonrpc":"2.0","id":3,"method":"lights.part","params":{"look":null,"part":"caseFans"}}"#,
             ),
             (
                 Ask::GiveBack { device: lamp.clone() },
@@ -319,10 +385,36 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_look_for_a_part_is_refused() {
+        let look = json!({ "effect": "Static", "color": "#FF5A1F", "speed": 1.0, "brightness": 1.0 });
+        let bad_colour = json!({ "effect": "Static", "color": "red", "speed": 1.0, "brightness": 1.0 });
+        for (method, params) in [
+            ("lights.part", json!({ "part": "fans", "look": look })),
+            ("lights.part", json!({ "look": look })),
+            ("lights.part", json!({ "part": "pump" })),
+            ("lights.part", json!({ "part": "pump", "lok": look })),
+            ("lights.part", json!({ "part": "pump", "look": look, "on": true })),
+            ("lights.part", json!({ "part": "pump", "look": bad_colour })),
+            ("lights.part", json!({ "part": "pump", "look": { "effect": "Static" } })),
+            ("lights.all", json!({})),
+            ("lights.all", json!({ "look": null })),
+            ("lights.all", json!({ "look": bad_colour })),
+            ("lights.all", json!({ "look": look, "on": true })),
+        ] {
+            let refused = Ask::from_request(method, params.clone()).map_err(|error| error.code);
+            assert_eq!(refused, Err(code::INVALID_PARAMS), "{method} {params}");
+        }
+        assert_eq!(Ask::from_request("lights.parts", json!({})).unwrap_err().code, code::METHOD_NOT_FOUND);
+    }
+
+    #[test]
     fn a_snapshot_reads_back() {
-        let line = r##"{"devices":[{"id":"com.example.lamp:1","name":"Desk lamp","capabilities":["light@1"],"health":"online","light":{"on":true,"color":"#112233"},"wanted":{"on":true},"by":{"who":"scene","name":"Night"},"byHand":false}],"plugins":[{"id":"com.example.lamp","name":"Lamps","state":"gaveUp","why":"It failed.","setup":[{"name":"address","label":"Address","filled":{"text":"192.0.2.1"}},{"name":"key","label":"Key","hint":"On its box","filled":{"secret":false}}]}],"lights":{"on":true,"look":{"effect":"Fire","color":"#FF5A1F","speed":1.0,"brightness":0.5},"waits":"Not yet."}}"##;
+        let line = r##"{"devices":[{"id":"com.example.lamp:1","name":"Desk lamp","capabilities":["light@1"],"health":"online","light":{"on":true,"color":"#112233"},"wanted":{"on":true},"by":{"who":"scene","name":"Night"},"byHand":false}],"plugins":[{"id":"com.example.lamp","name":"Lamps","state":"gaveUp","why":"It failed.","setup":[{"name":"address","label":"Address","filled":{"text":"192.0.2.1"}},{"name":"key","label":"Key","hint":"On its box","filled":{"secret":false}}]}],"lights":{"on":true,"look":{"effect":"Fire","color":"#FF5A1F","speed":1.0,"brightness":0.5},"own":{"pump":{"effect":"Static","color":"#112233","speed":1.0,"brightness":1.0}},"parts":["radiator","pump"],"waits":"Not yet."}}"##;
         let snapshot: Snapshot = serde_json::from_str(line).unwrap();
         assert_eq!(serde_json::to_string(&snapshot).unwrap(), line);
         assert_eq!(snapshot.devices[0].by, Some(By::Scene("Night".into())));
+        for (right, wrong) in [(r#""own":{"pump""#, r#""own":{"fan""#), (r#"["radiator","#, r#"["fan","#)] {
+            assert!(serde_json::from_str::<Snapshot>(&line.replace(right, wrong)).is_err(), "{wrong}");
+        }
     }
 }

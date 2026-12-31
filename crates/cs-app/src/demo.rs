@@ -141,7 +141,13 @@ fn plugins() -> Snapshot {
     Snapshot {
         devices: mouse.into_iter().chain(router).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
-        lights: Some(core::Lights { on: true, look: core::LightsLook::default(), waits: None }),
+        lights: Some(core::Lights {
+            on: true,
+            look: core::LightsLook::default(),
+            own: Default::default(),
+            parts: crate::lighting::PARTS.map(crate::lighting::named).to_vec(),
+            waits: None,
+        }),
     }
 }
 
@@ -185,5 +191,6 @@ fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
             device("gpu", "GPU", vec![zone(0, 4, false)]),
         ],
         part_looks: (scene == "Movie").then(|| looks.into_iter().collect()),
+        core_looks: None,
     }
 }

@@ -3,7 +3,7 @@ import { Label, Glass, Option, Button, Slider, Switch } from "parts.slint";
 
 export struct EffectRow { name: string, c0: color, c1: color, c2: color, c3: color, c4: color }
 export struct FoundRow { name: string, words: string, trouble: bool }
-export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool }
+export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool, missing: bool }
 
 component Swatch inherits Rectangle {
     in property <color> colour;
@@ -255,7 +255,7 @@ export component LightingPage inherits Rectangle {
                     horizontal-stretch: 1;
                     Label { text: root.part < 0 ? "Whole PC" : root.names[root.part]; font-size: 24px; font-weight: 500; }
                     Label {
-                        text: root.part < 0 ? "Click a dot to pick one part" : root.look.own ? "Has its own look" : "Follows the whole PC";
+                        text: root.part < 0 ? "Click a dot to pick one part" : root.look.missing ? "No lights found here" : root.look.own ? "Has its own look" : "Follows the whole PC";
                         font-size: 14px;
                         color: Look.muted;
                     }
