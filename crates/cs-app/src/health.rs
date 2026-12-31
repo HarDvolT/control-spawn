@@ -317,7 +317,10 @@ pub fn empty(state: &State, page: i32, desk: bool) -> Option<Empty> {
             let mut all = state.core.iter().flat_map(|core| &core.plugins);
             let runs = all.any(|p| p.id.as_str() == "com.controlspawn.openrgb" && p.state == PluginState::Running);
             if runs {
-                plugins("No lights found", "OpenRGB isn't running, or it found no lights inside your PC. The Plugins page says which.")
+                plugins(
+                    "No lights found",
+                    "OpenRGB isn't running, or it found no lights inside your PC. The Plugins page says which.",
+                )
             } else {
                 plugins("No lighting plugin yet", "OpenRGB finds the lights inside your PC. Add it to set their colours.")
             }
