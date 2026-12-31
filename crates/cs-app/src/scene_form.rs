@@ -13,6 +13,7 @@ use cs_rules::Do;
 
 use crate::devices::{self, Which};
 use crate::lighting::{self, EFFECTS};
+use crate::scene::Rgb;
 use crate::scenes;
 use crate::state::State;
 
@@ -248,6 +249,9 @@ fn shown(wanted: &LightState, says: &LightState) -> Option<LightSet> {
 pub struct Row {
     pub name: String,
     pub words: String,
+    /// Of the PC's lights. None when the scene leaves them alone, or gives each part its own.
+    pub colour: Option<Rgb>,
+    pub on: bool,
 }
 
 /// The scenes can be made and changed here: the core has them, and a scene would change something.
@@ -259,13 +263,27 @@ pub fn can_edit(state: &State) -> bool {
 }
 
 pub fn rows(state: &State) -> Vec<Row> {
+    let list = scenes::list(state);
+    let on = list.on.filter(|_| list.of_core);
     let scenes = state.core.iter().flat_map(|core| &core.scenes);
     let rows = scenes.map(|scene| {
         let words: Vec<_> = lights_words(&scene.lights).into_iter().chain(lamps_words(state, &scene.lamps)).collect();
         let words = if words.is_empty() { "Changes nothing yet.".into() } else { words.join(" ") };
-        Row { name: scene.name.clone(), words }
+        Row {
+            on: on == Some(scene.name.as_str()),
+            name: scene.name.clone(),
+            words,
+            colour: scene.lights.all.as_ref().map(colour),
+        }
     });
     rows.collect()
+}
+
+fn colour(look: &LightsLook) -> Rgb {
+    match lighting::effect(&look.effect).map(|at| &EFFECTS[at]).filter(|effect| !effect.picks_colour) {
+        Some(effect) => effect.colours[1],
+        None => Rgb(look.color.r, look.color.g, look.color.b),
+    }
 }
 
 fn percent(of: f64) -> String {

@@ -10,7 +10,7 @@
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
 //! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
 //! that row of the Rules page, or with `-1` for a new one. `--page 7` is "Your scenes", and `--edit-scene` opens its form in
-//! the same way.
+//! the same way. `--scenes <count>` adds that many to those of the pretend core.
 //! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
 //! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -84,6 +84,7 @@ fn main() -> ExitCode {
             form: after("--form").and_then(|p| p.parse().ok()),
             rules: after("--rules").and_then(|p| p.parse().ok()),
             rule: after("--rule").and_then(|p| p.parse().ok()),
+            scenes: after("--scenes").and_then(|p| p.parse().ok()).unwrap_or(0),
             edit_scene: after("--edit-scene").and_then(|p| p.parse().ok()),
             plug: has("--plug"),
             history: after("--history"),
@@ -166,6 +167,7 @@ struct Pretend {
     form: Option<i32>,
     rules: Option<usize>,
     rule: Option<i32>,
+    scenes: u8,
     edit_scene: Option<i32>,
     plug: bool,
     /// `hour` or `none`. Without it there is a made-up week.
@@ -232,7 +234,10 @@ fn open(
     listen_to_your_pc(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
-    if let Some(Pretend { form, rules: count, rule, edit_scene, history: kept, state: wrong, undo: change, .. }) = pretend {
+    if let Some(Pretend {
+        form, rules: count, rule, scenes: more, edit_scene, history: kept, state: wrong, undo: change, ..
+    }) = pretend
+    {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         let chosen = chosen.unwrap_or(demo::SCENES[0]);
         shown.pretend(&window, chosen);
@@ -259,6 +264,11 @@ fn open(
         }
         if let Some(row) = rule {
             window.invoke_change_rule(row);
+        }
+        for number in 1..=more {
+            window.invoke_change_scene(-1);
+            window.invoke_scene_named(format!("Scene {number}").into());
+            window.invoke_save_scene();
         }
         if let Some(row) = edit_scene {
             window.invoke_change_scene(row);
@@ -488,7 +498,13 @@ impl Shown {
     /// The page "Your scenes", and its form while one is open.
     fn put_scenes(&self, window: &MainWindow, state: &State) {
         window.set_can_edit_scenes(scene_form::can_edit(state));
-        let rows = scene_form::rows(state).into_iter().map(|row| SceneRow { name: row.name.into(), words: row.words.into() });
+        let rows = scene_form::rows(state).into_iter().map(|row| SceneRow {
+            name: row.name.into(),
+            words: row.words.into(),
+            on: row.on,
+            lit: row.colour.is_some(),
+            colour: row.colour.map(colour).unwrap_or_default(),
+        });
         // The same lists are filled again, so the keyboard keeps its place in them.
         if let Some(list) = refill(&window.get_scene_rows(), rows.collect()) {
             window.set_scene_rows(list);
@@ -1290,6 +1306,13 @@ fn listen_to_scenes(window: &MainWindow, shown: &Arc<Shown>) {
             Err(_) => Some(scene_form::Draft::new(&state)),
         };
         shown.put_scenes(window, &state);
+    });
+    on_window(window, MainWindow::on_start_scene, shown, |window, shown, row: i32| {
+        // By its name: Overview has fewer, in an order of its own.
+        let name = usize::try_from(row).ok().and_then(|at| scene_form::rows(&shown.state()).into_iter().nth(at));
+        if let Some(row) = name {
+            choose_scene(window, shown, &row.name);
+        }
     });
     on_window(window, MainWindow::on_scene_named, shown, |window, shown, name: slint::SharedString| {
         edit(window, shown, |draft| draft.name = name.into());

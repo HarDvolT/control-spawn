@@ -3,7 +3,7 @@ import { Look } from "tokens.slint";
 import { Label, Glass, Button, Entry } from "parts.slint";
 import { Choices, Question } from "rules.slint";
 
-export struct SceneRow { name: string, words: string }
+export struct SceneRow { name: string, words: string, lit: bool, colour: color, on: bool }
 export struct SceneFormRow {
     known: bool, // it is in the list already
     name: string,
@@ -18,15 +18,27 @@ export struct SceneFormRow {
 
 component SceneTile inherits Rectangle {
     in property <SceneRow> scene;
+    callback begin();
     callback change();
     border-radius: 18px;
     background: #FFFFFF0D;
     accessible-role: groupbox;
-    accessible-label: root.scene.name + ". " + root.scene.words;
+    accessible-label: root.scene.name + ". " + (root.scene.on ? "On. " : "") + root.scene.words;
     min-height: body.preferred-height;
     body := HorizontalLayout {
         padding: 18px;
         spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                border-width: root.scene.lit ? 0px : 1px;
+                border-color: Look.line;
+                background: root.scene.lit ? root.scene.colour : transparent;
+            }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -36,7 +48,12 @@ component SceneTile inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Button { text: "Change"; clicked => { root.change(); } }
+            HorizontalLayout {
+                spacing: 10px;
+                if root.scene.on: Label { text: "On"; color: Look.soft; vertical-alignment: center; }
+                if !root.scene.on: Button { text: "Start"; clicked => { root.begin(); } }
+                Button { text: "Change"; clicked => { root.change(); } }
+            }
         }
     }
 }
@@ -128,6 +145,7 @@ export component ScenesPage inherits Rectangle {
     in property <length> top;
     in property <bool> can-edit;
     in property <[SceneRow]> scenes;
+    callback begin(int);
     in property <bool> editing;
     in property <SceneFormRow> form;
     in property <[string]> lights;
@@ -173,7 +191,7 @@ export component ScenesPage inherits Rectangle {
                     padding-right: 18px;
                     alignment: start;
                     spacing: 8px;
-                    for seen[i] in root.scenes: SceneTile { scene: seen; change => { root.change(i); } }
+                    for seen[i] in root.scenes: SceneTile { scene: seen; begin => { root.begin(i); } change => { root.change(i); } }
                 }
             }
         }

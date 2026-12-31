@@ -17,30 +17,42 @@ export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow,
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
 
-component SceneButtons inherits HorizontalLayout {
+// As many as fit. The rest are on the page with all of them.
+component SceneButtons inherits Rectangle {
     in property <[string]> names;
     in property <int> on: -1;
     in property <bool> locked;
     in property <bool> narrow;
     in property <bool> can-edit;
+    in property <int> all; // how many there are, also those without a button
     callback chosen(int);
     callback edit();
-
-    spacing: 6px;
+    private property <length> least: root.narrow ? 100px : 120px;
+    private property <length> room: root.width - (root.can-edit ? 84px : 0px);
+    private property <int> count: min(root.names.length, max(1, floor((root.room + 6px) / (root.least + 6px))));
+    private property <length> cell: (root.room - (root.count - 1) * 6px) / max(1, root.count);
     for name[i] in root.names: Option {
-        horizontal-stretch: 1;
-        min-width: root.narrow ? 100px : 120px;
-        preferred-width: 0px;
+        visible: i < root.count;
+        x: i * (root.cell + 6px);
+        width: root.cell;
         text: name;
         on: root.on == i;
         off: root.locked;
         icon: name == "Gaming" ? @image-url("icons/game.svg") : name == "Work" ? @image-url("icons/work.svg") : name == "Movie" ? @image-url("icons/film.svg") : name == "Night" ? @image-url("icons/moon.svg") : @image-url("icons/light.svg");
         chosen => { root.chosen(i); }
     }
-    if root.names.length == 0: Label { text: "No scenes yet"; color: Look.muted; vertical-alignment: center; }
-    if root.can-edit: VerticalLayout {
-        alignment: center;
-        IconButton { name: "Change your scenes"; icon: @image-url("icons/edit.svg"); clicked => { root.edit(); } }
+    if root.names.length == 0: Label { x: 0px; height: 100%; text: "No scenes yet"; color: Look.muted; vertical-alignment: center; }
+    if root.can-edit && root.all <= root.count: IconButton {
+        x: root.width - self.width;
+        name: "Your scenes, new and change";
+        icon: @image-url("icons/edit.svg");
+        clicked => { root.edit(); }
+    }
+    if root.can-edit && root.all > root.count: Button {
+        x: root.width - self.width;
+        width: 76px;
+        text: "All " + root.all;
+        clicked => { root.edit(); }
     }
 }
 
@@ -183,6 +195,7 @@ export component MainWindow inherits Window {
     in property <SceneFormRow> scene-form;
     in property <[string]> scene-lights;
     in property <[string]> scene-lamps;
+    callback start-scene(int);
     callback change-scene(int);
     callback scene-named(string);
     callback scene-picked(int, int);
@@ -376,8 +389,10 @@ export component MainWindow inherits Window {
     }
 
     if root.page == 7 && root.known: ScenesPage {
+        y: 0px;
         width: 100%;
-        height: 100%;
+        // Makes room for the line of the undo below it.
+        height: root.height - (root.undo != "" ? 56px : 0px);
         low: root.low;
         top: root.top;
         can-edit: root.can-edit-scenes;
@@ -387,6 +402,7 @@ export component MainWindow inherits Window {
         lights: root.scene-lights;
         lamps: root.scene-lamps;
         open-page(i) => { root.go-to(i); }
+        begin(i) => { root.start-scene(i); }
         change(i) => { root.change-scene(i); if (i >= 0) { root.rest-keys(); } }
         named(text) => { root.scene-named(text); }
         picked(half, i) => { root.scene-picked(half, i); }
@@ -561,6 +577,7 @@ export component MainWindow inherits Window {
                     locked: root.scenes-locked;
                     narrow: root.narrow;
                     can-edit: root.can-edit-scenes;
+                    all: root.scene-rows.length;
                     chosen(i) => { root.choose-scene(i); }
                     edit => { root.go-to(7); }
                 }
@@ -612,6 +629,7 @@ export component MainWindow inherits Window {
                 locked: root.scenes-locked;
                 narrow: root.narrow;
                 can-edit: root.can-edit-scenes;
+                    all: root.scene-rows.length;
                     chosen(i) => { root.choose-scene(i); }
                     edit => { root.go-to(7); }
             }
@@ -785,7 +803,7 @@ export component MainWindow inherits Window {
     if root.undo != "": Glass {
         x: root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
         // Above the card that says what is wrong, where the scenes are below it.
-        y: root.page == 0 && !root.known ? 80px : root.height - 124px - 16px - self.height;
+        y: root.page == 0 && !root.known ? 80px : root.page == 7 ? root.height - self.height - 16px : root.height - 124px - 16px - self.height;
         width: 440px;
         height: taking.preferred-height;
         border-radius: 18px;
