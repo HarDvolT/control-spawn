@@ -1,7 +1,7 @@
 # Control Spawn 2 in Rust. The plan is in docs/rust/. The C# app beside it is still the one that ships.
 [workspace]
 resolver = "3"
-members = ["crates/*", "plugins/govee", "plugins/logitech", "plugins/mihome", "plugins/openrgb", "plugins/shelly", "plugins/wled", "plugins/yeelight", "plugins/zlt"]
+members = ["crates/*", "plugins/govee", "plugins/logitech", "plugins/mihome", "plugins/nanoleaf", "plugins/openrgb", "plugins/shelly", "plugins/wled", "plugins/yeelight", "plugins/zlt"]
 # A plugin may be a project of its own. Ours join `members` one by one when they are ready.
 exclude = ["plugins"]
 
