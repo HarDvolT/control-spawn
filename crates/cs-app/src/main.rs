@@ -206,7 +206,7 @@ fn open(
     if let Some(file) = picture {
         let weak = window.as_weak();
         let since = Instant::now();
-        let has_core = core.is_some() || (!pretend && core::is_a_service());
+        let has_core = core.is_some() || (!shown.pretends() && core::is_a_service());
         photographer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
             if let Some(window) = weak.upgrade() {
                 // Without a service there are no colours to wait for, only the dark picture itself.

@@ -99,6 +99,13 @@ function Read-Core([string[]]$Send, [string]$Until) {
     return $got.Said
 }
 
+# Whether a pipe opens, asking for no more than its list gives, so that a "no" is about the way there.
+function Test-Open([string]$Server, [string]$Name) {
+    $rights = [IO.Pipes.PipeAccessRights]'ReadData, WriteData, ReadAttributes, Synchronize'
+    $pipe = New-Object IO.Pipes.NamedPipeClientStream($Server, $Name, $rights, [IO.Pipes.PipeOptions]::None, [Security.Principal.TokenImpersonationLevel]::Identification, [IO.HandleInheritability]::None)
+    try { $pipe.Connect(5000); return $true } catch { Write-Host "\\$Server\pipe\${Name}: $_"; return $false } finally { $pipe.Dispose() }
+}
+
 # Who gets in, and who doesn't. The service runs from "current".
 function Assert-OnlyTheWindow {
     $window = "$app\current\$windowExe"
@@ -114,6 +121,14 @@ function Assert-OnlyTheWindow {
     } finally { Set-Content -LiteralPath $list -Value $listed }
     $log = Get-Content -LiteralPath "$data\core.log" -Raw
     Assert ($log -match "isn't in the list" -and $log -match 'not our window') 'the core says why it refused them'
+
+    # Over the network, even from this PC, Windows would report a process number that the caller can choose.
+    Assert (Test-Open '.' 'controlspawn-core') 'the pipe opens on this PC'
+    $name = "controlspawn-test-$PID"
+    $server = New-Object IO.Pipes.NamedPipeServerStream($name, [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, [IO.Pipes.PipeOptions]::Asynchronous)
+    try { $route = Test-Open 'localhost' $name } finally { $server.Dispose() }
+    Assert $route 'a pipe that takes network callers opens as \\localhost, or the next line would prove nothing'
+    Assert (!(Test-Open 'localhost' 'controlspawn-core')) "the core's pipe doesn't open as \\localhost"
 
     # A pipe that somebody else made under the core's name, while the core is down.
     Stop-Service ControlSpawnCore

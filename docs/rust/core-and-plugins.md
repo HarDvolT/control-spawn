@@ -410,6 +410,7 @@ Setup asks whether a new core answers with `ControlSpawn-Preview.exe --core-answ
 Also open:
 - **A second user of the PC.** Everyone signed in may use the window, and there is one core with one set of settings. So a second user, or a program of theirs inside their own window, can change what the first one set up, such as the router's address while its password is kept.
 - A program can keep the pipe busy, or open our window eight times, so that our own window has to wait.
+- A known trick opens a pipe as `\\localhost\pipe\...`. Windows then takes it for a network caller and reports a process ID that the caller chose (Google Project Zero, 2019). The pipe refuses network callers (`PIPE_REJECT_REMOTE_CLIENTS`), and CI's installer test tries it.
 - The process ID is looked up a moment after the program connected. A program that ends in that moment, after handing its pipe to a second one, and gets its number reused by our window, would pass. Nobody can choose a number, so this is very unlikely.
 - "Go back" to a preview from before this check runs a core that lets anybody in. No such version was ever published.
 

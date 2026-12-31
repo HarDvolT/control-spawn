@@ -213,6 +213,8 @@ async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWin
     let refusals = Arc::new(AtomicU32::new(0));
     loop {
         let connected = pipe.connect().await;
+        // Looked at before anything else: the longer we wait, the likelier its number is another program's by then.
+        let asks = window.as_ref().map(|window| (window.clone(), cs_win::caller(&pipe)));
         // The next one has to be there before this one is used, or a window finds no pipe at all.
         let next = loop {
             match pipe_end(false, window.is_some()) {
@@ -227,8 +229,6 @@ async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWin
         if connected.is_err() {
             continue;
         }
-        // Looked at right away: the longer we wait, the likelier its number is another program's by then.
-        let asks = window.as_ref().map(|window| (window.clone(), cs_win::caller(&this)));
         // Dropping the pipe cuts off the one too many. A window tries again a second later.
         let Ok(place) = places.clone().try_acquire_owned() else { continue };
         let (door, refusals) = (door.clone(), refusals.clone());
