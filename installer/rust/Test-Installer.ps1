@@ -221,7 +221,10 @@ function Assert-Running([string]$Folder, [string]$Version) {
 
 function Assert-Password {
     $snapshot = Read-Core @($hello) '"method":"snapshot"'
-    Assert ($snapshot -match '"name":"password"[^{}]*"filled":\{"secret":true\}') 'the core can still open the typed password'
+    $plugin = ($snapshot | ConvertFrom-Json).params.plugins | Where-Object id -eq 'com.controlspawn.zlt'
+    $field = $plugin.setup | Where-Object name -eq 'password'
+    # The core tries to open it for every snapshot.
+    Assert ($field.filled.secret -eq $true) 'the core can still open the typed password'
 }
 
 try {
