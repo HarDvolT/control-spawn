@@ -8,10 +8,11 @@ import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 import { CoolingPage, TempRow, FanRow } from "cooling.slint";
 import { RulesPage, RuleRow, RuleFormRow } from "rules.slint";
+import { ScenesPage, SceneRow, SceneFormRow } from "scenes.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 import { Banner, EmptyCard, Bone, BannerRow, CardRow, EmptyRow } from "health.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
+export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -21,7 +22,9 @@ component SceneButtons inherits HorizontalLayout {
     in property <int> on: -1;
     in property <bool> locked;
     in property <bool> narrow;
+    in property <bool> can-edit;
     callback chosen(int);
+    callback edit();
 
     spacing: 6px;
     for name[i] in root.names: Option {
@@ -35,6 +38,10 @@ component SceneButtons inherits HorizontalLayout {
         chosen => { root.chosen(i); }
     }
     if root.names.length == 0: Label { text: "No scenes yet"; color: Look.muted; vertical-alignment: center; }
+    if root.can-edit: VerticalLayout {
+        alignment: center;
+        IconButton { name: "Change your scenes"; icon: @image-url("icons/edit.svg"); clicked => { root.edit(); } }
+    }
 }
 
 export component MainWindow inherits Window {
@@ -170,6 +177,19 @@ export component MainWindow inherits Window {
     in property <bool> rules-can-add;
     in property <bool> rule-editing;
     in property <RuleFormRow> rule-form;
+    in property <bool> can-edit-scenes;
+    in property <[SceneRow]> scene-rows;
+    in property <bool> scene-editing;
+    in property <SceneFormRow> scene-form;
+    in property <[string]> scene-lights;
+    in property <[string]> scene-lamps;
+    callback change-scene(int);
+    callback scene-named(string);
+    callback scene-picked(int, int);
+    callback save-scene();
+    callback cancel-scene();
+    callback delete-scene(bool);
+    callback ask-delete-scene();
     in property <[string]> rule-scenes;
     in property <[string]> rule-lamps;
     callback flip-rule(int, bool);
@@ -355,6 +375,27 @@ export component MainWindow inherits Window {
         cancel => { root.form = -1; root.form-fields = []; }
     }
 
+    if root.page == 7 && root.known: ScenesPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        top: root.top;
+        can-edit: root.can-edit-scenes;
+        scenes: root.scene-rows;
+        editing: root.scene-editing;
+        form: root.scene-form;
+        lights: root.scene-lights;
+        lamps: root.scene-lamps;
+        open-page(i) => { root.go-to(i); }
+        change(i) => { root.change-scene(i); if (i >= 0) { root.rest-keys(); } }
+        named(text) => { root.scene-named(text); }
+        picked(half, i) => { root.scene-picked(half, i); }
+        save => { root.save-scene(); if (!root.scene-editing) { root.rest-keys(); } }
+        cancel => { root.cancel-scene(); root.rest-keys(); }
+        delete(yes) => { root.delete-scene(yes); root.rest-keys(); }
+        ask-delete => { root.ask-delete-scene(); root.rest-keys(); }
+    }
+
     if root.page == 6 && root.known: YourPcPage {
         width: 100%;
         height: 100%;
@@ -519,7 +560,9 @@ export component MainWindow inherits Window {
                     on: root.current-scene;
                     locked: root.scenes-locked;
                     narrow: root.narrow;
+                    can-edit: root.can-edit-scenes;
                     chosen(i) => { root.choose-scene(i); }
+                    edit => { root.go-to(7); }
                 }
                 VerticalLayout { alignment: center; Rectangle { width: 1px; height: 48px; background: Look.line; } }
                 HorizontalLayout {
@@ -555,7 +598,7 @@ export component MainWindow inherits Window {
     }
 
     // Without today's service the core still has its scenes. They make room for the card's details.
-    if root.page == 0 && !root.known && root.core && root.scenes.length > 0 && !root.details: Glass {
+    if root.page == 0 && !root.known && root.core && (root.scenes.length > 0 || root.can-edit-scenes) && !root.details: Glass {
         x: (root.width - self.width) / 2;
         y: root.height - self.height - 28px;
         width: min(620px, root.width - 64px);
@@ -568,7 +611,9 @@ export component MainWindow inherits Window {
                 on: root.current-scene;
                 locked: root.scenes-locked;
                 narrow: root.narrow;
-                chosen(i) => { root.choose-scene(i); }
+                can-edit: root.can-edit-scenes;
+                    chosen(i) => { root.choose-scene(i); }
+                    edit => { root.go-to(7); }
             }
         }
     }
@@ -582,7 +627,7 @@ export component MainWindow inherits Window {
         if root.page == 0 || root.page == 1 || root.page == 3 || root.page == 6: Bone {
             x: root.width - self.width - 32px; y: 124px; width: root.narrow ? 260px : 320px; height: root.height - 124px - 152px;
         }
-        if root.page == 2 || root.page == 4 || root.page == 5: Bone {
+        if root.page == 2 || root.page == 4 || root.page == 5 || root.page == 7: Bone {
             x: (root.width - self.width) / 2; y: 124px; width: min(900px, root.width - 64px); height: root.height - 152px;
         }
         if root.page == 0 || root.page == 1 || root.page == 3 || root.page == 6: Bone {

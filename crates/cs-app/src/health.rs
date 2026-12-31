@@ -17,6 +17,7 @@ pub const LIGHTING: i32 = 3;
 pub const RULES: i32 = 4;
 pub const PLUGINS: i32 = 5;
 pub const YOUR_PC: i32 = 6;
+pub const SCENES: i32 = 7;
 
 /// How today's service is heard.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -329,7 +330,7 @@ mod tests {
 
     #[test]
     fn each_state_has_its_message() {
-        for page in [OVERVIEW, DEVICES, COOLING, LIGHTING, RULES, PLUGINS, YOUR_PC] {
+        for page in [OVERVIEW, DEVICES, COOLING, LIGHTING, RULES, PLUGINS, YOUR_PC, SCENES] {
             assert_eq!(title("old", page), "Last seen 22:14");
             assert_eq!(title("no-guardian", page), "We can't check your fans from here");
             assert_eq!(title("bios-lost", page), "Fans at full speed until you restart your PC");

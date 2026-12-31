@@ -3,7 +3,7 @@
 //! What heats, or turns something off for good, is never a command here: its row only opens the page it is on.
 
 use crate::devices::{self, Device};
-use crate::health::{self, COOLING, DEVICES, LIGHTING, OVERVIEW, PLUGINS, RULES, Service, YOUR_PC};
+use crate::health::{self, COOLING, DEVICES, LIGHTING, OVERVIEW, PLUGINS, RULES, SCENES, Service, YOUR_PC};
 use crate::lighting::{self, EFFECTS, PART_NAMES, PARTS};
 use crate::scene::Light;
 use crate::scenes;
@@ -84,6 +84,7 @@ pub fn entries(state: &State, pretend: bool) -> Vec<Entry> {
         page("Cooling", "fans pump temperatures curves", COOLING),
         page("Lighting", "lights colours effects rgb", LIGHTING),
         page("Rules", "automations", RULES),
+        page("Your scenes", "new change edit delete rename save scene", SCENES),
         page("Plugins", "add setup", PLUGINS),
         page("Readings and history", "your pc chart temperature load network", YOUR_PC),
         entry("Desk", "Page", "mouse keyboard headset devices", Go::Half { desk: true }),
