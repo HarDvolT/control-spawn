@@ -12,7 +12,7 @@ They show what today's service knows.
 Cooling only shows: temperatures, fan speeds, modes and curves.
 Your PC shows up to an hour, because today's service keeps no more.
 On the Lighting page each part of the PC can have a look of its own, tried with a pretend OpenRGB only.
-The core checks which program is behind OpenRGB's port before it sends a colour. One that Windows hides is shown but not changed. It never sends what a device would save to its own memory.
+The core checks which program is behind OpenRGB's port before it sends a colour. One that Windows hides is shown but not changed. It refuses what a device would save to its own memory, as far as OpenRGB tells ([the limits](lighting.md#what-fits)). The lights of the PC's memory are shown and left alone until they had a test of their own.
 Rules shows pretend rules only, until the core keeps real ones.
 The core (`cs-core`) runs the plugins and decides who controls a lamp.
 It is a program that the window starts, or a low-rights service set up by an unsigned preview installer that only CI runs.

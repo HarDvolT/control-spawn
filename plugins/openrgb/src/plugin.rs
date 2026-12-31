@@ -17,6 +17,9 @@ const LISTENS_EVERY: Duration = Duration::from_secs(2);
 const CALLS_AGAIN_AFTER: Duration = Duration::from_secs(5);
 /// It can say many times in a row that its list changed.
 const LIST_SETTLES: Duration = Duration::from_secs(1);
+/// Somebody can switch a device to a mode that saves by itself, and then each of our colours would be saved too. So a
+/// device with such a mode is looked at again before a colour goes to it. The app refuses colours after 5 seconds.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(2);
 
 pub struct OpenRgb {
     calls_again_after: Duration,
@@ -73,7 +76,7 @@ impl Plugin for OpenRgb {
 }
 
 async fn watch(host: Host, now: Arc<Notify>, mut frames: mpsc::Receiver<Frame>, calls_again_after: Duration) {
-    let mut lights = Lights { host: &host, known: BTreeSet::new(), here: Vec::new(), shown: BTreeMap::new() };
+    let mut lights = Lights { host: &host, known: BTreeSet::new(), here: Vec::new(), looked: Vec::new(), shown: BTreeMap::new() };
     let mut oldest = false;
     let mut said = String::new();
     loop {
@@ -141,6 +144,8 @@ async fn follow(
     let mut fresh = true;
     let mut answer_by = Instant::now();
     let mut listens_next = Instant::now() + LISTENS_EVERY;
+    // These colours wait until their device was looked at again.
+    let mut held: Option<Frame> = None;
     loop {
         if !send.is_empty() {
             answer_by = Instant::now() + client.reply_timeout().unwrap_or_default();
@@ -148,23 +153,31 @@ async fn follow(
         let waits = client.reply_timeout().is_some();
         let mut frame = None;
         if !waits && send.is_empty() {
-            tokio::select! {
-                // Somebody pressed Find devices: ask again, also when OpenRGB says nothing new.
-                () = now.notified() => {
-                    send = client.refresh()?;
-                    continue;
-                }
-                Some(next) = frames.recv() => match lights.colors(&mut client, &next) {
-                    Ok(bytes) => {
-                        send = bytes;
-                        frame = Some(next);
+            let looked = held.is_some();
+            let next = match held.take() {
+                Some(next) => Some(next),
+                None => tokio::select! {
+                    // Somebody pressed Find devices: ask again, also when OpenRGB says nothing new.
+                    () = now.notified() => {
+                        send = client.refresh()?;
+                        continue;
+                    }
+                    Some(next) = frames.recv() => Some(next),
+                    () = sleep_until(listens_next) => None,
+                },
+            };
+            if let Some(next) = next {
+                match lights.step(&mut client, &next, looked) {
+                    Ok(Step::Send(bytes)) => (send, frame) = (bytes, Some(next)),
+                    Ok(Step::Look(bytes)) => {
+                        (send, held) = (bytes, Some(next));
+                        continue;
                     }
                     Err(error) => {
                         let _ = next.done.send(Err(error));
                         continue;
                     }
-                },
-                () = sleep_until(listens_next) => {}
+                }
             }
         }
         let wait = if waits { answer_by.saturating_duration_since(Instant::now()) } else { Duration::ZERO };
@@ -175,6 +188,9 @@ async fn follow(
         if changed {
             // OpenRGB may have set the devices up again, each in a mode of its own.
             lights.shown.clear();
+            if let Some(held) = held.take() {
+                let _ = held.done.send(Err(sdk::Error::Offline));
+            }
         }
         if let Some(Frame { device, colors, done }) = frame {
             // When the list changed, the app didn't send them, or nobody knows where they landed.
@@ -195,7 +211,8 @@ async fn follow(
         send = received.send;
         // Only the last one counts: a list that changed again isn't worth showing.
         match received.events.last() {
-            Some(Event::Devices) => lights.are(client.devices()).await?,
+            Some(Event::Devices) => lights.are(&client).await?,
+            Some(Event::Checked { device }) => lights.looked[*device] = Instant::now(),
             Some(Event::ListChanged) => {
                 sleep(LIST_SETTLES).await;
                 send = client.refresh()?;
@@ -207,21 +224,46 @@ async fn follow(
 
 enum Never {}
 
+/// What has to be sent now for the colours of a device.
+enum Step {
+    /// The colours.
+    Send(Vec<u8>),
+    /// A question about the device. The colours go out after its answer.
+    Look(Vec<u8>),
+}
+
 struct Lights<'a> {
     host: &'a Host,
     /// Every device the app was told about.
     known: BTreeSet<String>,
     /// The devices of the list, by OpenRGB's own numbers. Those change, and the names don't.
     here: Vec<String>,
+    /// When each of them was last described.
+    looked: Vec<Instant>,
     /// What was sent last over this connection. A device that is missing isn't set to our colours yet.
     shown: BTreeMap<String, Vec<Rgb>>,
 }
 
 impl Lights<'_> {
+    /// `looked` says that the device was described just now, for these colours.
+    fn step(&self, client: &mut Client, frame: &Frame, looked: bool) -> sdk::Result<Step> {
+        let number = self.here.iter().position(|id| *id == frame.device).ok_or(sdk::Error::Offline)?;
+        let device = client.devices().get(number).ok_or(sdk::Error::Offline)?;
+        let old = device.could_save() && self.looked.get(number).is_none_or(|at| at.elapsed() >= LOOKS_AGAIN_AFTER);
+        let look = |client: &mut Client, saves: bool| {
+            let leaves = if saves { client.set_direct_mode(number)? } else { Vec::new() };
+            Ok([leaves, client.check(number)?].concat())
+        };
+        match device.colors_are_saved() {
+            true if looked => Err(refused(Error::SavesToDevice)),
+            saves if saves || old && !looked => look(client, saves).map(Step::Look).map_err(refused),
+            _ => self.colors(client, frame).map(Step::Send),
+        }
+    }
+
     /// The messages that put these colours on a device.
     fn colors(&self, client: &mut Client, frame: &Frame) -> sdk::Result<Vec<u8>> {
         let number = self.here.iter().position(|id| *id == frame.device).ok_or(sdk::Error::Offline)?;
-        let refused = |error: Error| sdk::Error::other(format!("OpenRGB can't show that: {error}."));
         let Some(shown) = self.shown.get(&frame.device).filter(|shown| shown.len() == frame.colors.len()) else {
             let ready = client.set_direct_mode(number).map_err(refused)?;
             return Ok([ready, client.set_colors(number, &frame.colors).map_err(refused)?].concat());
@@ -239,9 +281,11 @@ impl Lights<'_> {
         if messages.is_empty() { client.set_colors(number, &frame.colors).map_err(refused) } else { Ok(messages) }
     }
 
-    async fn are(&mut self, devices: &[Controller]) -> sdk::Result<()> {
+    async fn are(&mut self, client: &Client) -> sdk::Result<()> {
+        let devices = client.devices();
         let mut here = BTreeSet::new();
         self.here.clear();
+        self.looked = vec![Instant::now(); devices.len()];
         for device in devices {
             let id = name_of(device, &here);
             let name = Some(one_line(&device.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Unnamed lights".into());
@@ -249,6 +293,10 @@ impl Lights<'_> {
             let new = Device::new(&id, name, OpenRgb::CAPABILITIES);
             self.host.add(if model.is_empty() { new } else { new.model(model) }).await?;
             match zones(device) {
+                _ if !client.says_what_is_saved() => {
+                    let why = "Update OpenRGB: this version doesn't say what a device saves to its own memory.";
+                    self.host.health(&id, HealthState::Unsupported, Some(why)).await;
+                }
                 Some(zones) => {
                     self.host.zones(&id, &zones).await;
                     self.host.online(&id).await;
@@ -276,6 +324,10 @@ impl Lights<'_> {
             self.host.offline(device, why).await;
         }
     }
+}
+
+fn refused(error: Error) -> sdk::Error {
+    sdk::Error::other(format!("OpenRGB can't show that: {error}."))
 }
 
 /// None when the app has no room for it, or there is nothing on it.

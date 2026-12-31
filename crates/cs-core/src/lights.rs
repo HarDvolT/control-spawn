@@ -35,6 +35,8 @@ pub struct Lights {
     pump: Option<u16>,
     clock: PhaseClock,
     parts: BTreeMap<DeviceId, Lit>,
+    /// See [`Lights::takes`]. The guard has the same switch.
+    pub memory_too: bool,
 }
 
 /// A look that was checked.
@@ -154,8 +156,22 @@ impl Lights {
 
     /// The parts of the PC that have lights, also on a device that isn't answering.
     pub fn found(&self) -> Vec<LightPart> {
-        let all = self.parts.values().flat_map(|lit| &lit.pieces).map(|(_, part)| *part);
-        all.collect::<BTreeSet<_>>().into_iter().collect()
+        self.of_devices(|part| self.takes(part))
+    }
+
+    /// The parts that have lights and get no colours from us.
+    pub fn left_alone(&self) -> Vec<LightPart> {
+        self.of_devices(|part| !self.takes(part))
+    }
+
+    fn of_devices(&self, which: impl Fn(PartKind) -> bool) -> Vec<LightPart> {
+        let lit = self.parts.values().filter(|lit| which(lit.zones.part));
+        lit.flat_map(|lit| &lit.pieces).map(|(_, part)| *part).collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// A mistake with a stick of memory can cost the stick, so it is left out until it had a test of its own.
+    fn takes(&self, part: PartKind) -> bool {
+        self.memory_too || part != PartKind::Memory
     }
 
     fn forget(&mut self) {
@@ -184,7 +200,7 @@ impl Lights {
         self.parts.retain(|id, _| lit.iter().any(|(device, _)| device.id == *id));
         let zones: Vec<&Zones> = lit.iter().map(|(_, zones)| *zones).collect();
         for ((device, zones), points) in lit.iter().zip(places(&zones)) {
-            let here = matches!(device.health, Health::Online | Health::Slow);
+            let here = matches!(device.health, Health::Online | Health::Slow) && self.takes(zones.part);
             let lit = self.parts.entry(device.id.clone()).or_insert_with(|| Lit {
                 zones: (*zones).clone(),
                 points: Vec::new(),
@@ -383,7 +399,7 @@ pub(crate) mod tests {
 
     #[test]
     fn who_was_away_is_tried_at_once_when_back() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         let board = device("board", PartKind::Board, 1);
         let away = Device { health: Health::Offline, ..board.clone() };
         lights.are(std::slice::from_ref(&board));
@@ -403,7 +419,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_card_that_said_no_still_waits_for_colours_to_settle() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[device("card", PartKind::GraphicsCard, 20)]);
         lights.show(Some(&look("Static"))).unwrap();
         let (card, _) = lights.next(START).unwrap();
@@ -423,7 +439,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_device_gets_as_many_frames_as_it_can_take() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[
             device("board", PartKind::Board, 48),
             device("card", PartKind::GraphicsCard, 20),
@@ -439,8 +455,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn colours_that_stay_are_only_repeated() {
+    fn the_memory_is_left_alone_until_it_had_its_test() {
         let mut lights = Lights::default();
+        lights.are(&[device("memory", PartKind::Memory, 10), device("card", PartKind::GraphicsCard, 20)]);
+        assert_eq!((lights.found(), lights.left_alone()), (vec![LightPart::GraphicsCard], vec![LightPart::Memory]));
+        lights.show(Some(&look("RainbowWave"))).unwrap();
+        lights.own(&[(LightPart::Memory, look("Static"))].into()).unwrap();
+        lights.picked(|_| true);
+        assert_eq!(run(&mut lights, START, Duration::from_secs(1)).keys().collect::<Vec<_>>(), ["card"]);
+    }
+
+    #[test]
+    fn colours_that_stay_are_only_repeated() {
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[device("board", PartKind::Board, 48), device("card", PartKind::GraphicsCard, 20)]);
         lights.show(Some(&look("Static"))).unwrap();
         assert!(!lights.moves());
@@ -450,7 +477,7 @@ pub(crate) mod tests {
 
     #[test]
     fn dragging_a_slider_costs_the_card_one_write() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[device("card", PartKind::GraphicsCard, 20)]);
         lights.show(Some(&look("Static"))).unwrap();
         assert_eq!(run(&mut lights, START, FRAME)["card"], 1);
@@ -468,7 +495,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_device_gets_the_newest_colours_and_no_queue() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[device("board", PartKind::Board, 1)]);
         lights.show(Some(&look("Static"))).unwrap();
         let (board, _) = lights.next(START).unwrap();
@@ -482,7 +509,7 @@ pub(crate) mod tests {
 
     #[test]
     fn whoever_was_away_or_said_no_is_told_again() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         let board = device("board", PartKind::Board, 1);
         lights.are(std::slice::from_ref(&board));
         lights.show(Some(&look("Static"))).unwrap();
@@ -521,7 +548,7 @@ pub(crate) mod tests {
     #[test]
     fn each_part_shows_its_own_look_in_one_frame() {
         let (white, red, blue) = (Rgb { r: 9, g: 9, b: 9 }, Rgb { r: 200, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 200 });
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[cooled_board(), device("memory", PartKind::Memory, 10)]);
         lights.show(Some(&solid(9, 9, 9))).unwrap();
         lights.own(&own(&[(LightPart::Pump, solid(200, 0, 0)), (LightPart::Memory, solid(0, 0, 200))])).unwrap();
@@ -543,7 +570,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_look_for_a_missing_part_waits_for_it() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[device("card", PartKind::GraphicsCard, 20)]);
         lights.show(Some(&solid(9, 9, 9))).unwrap();
         lights.own(&own(&[(LightPart::Pump, solid(200, 0, 0))])).unwrap();
@@ -554,7 +581,7 @@ pub(crate) mod tests {
 
     #[test]
     fn saying_that_there_is_no_pump_gives_its_lights_to_the_radiator() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[cooled_board()]);
         lights.pump(Some(0));
         assert!(!lights.found().contains(&LightPart::Pump));
@@ -562,7 +589,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_a_look_that_is_seen_makes_it_move() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[device("card", PartKind::GraphicsCard, 20)]);
         lights.show(Some(&look("Static"))).unwrap();
         lights.own(&own(&[(LightPart::Pump, look("RainbowWave"))])).unwrap();
@@ -583,7 +610,7 @@ pub(crate) mod tests {
 
     #[test]
     fn who_keeps_saying_no_is_asked_less_and_less() {
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.are(&[device("card", PartKind::GraphicsCard, 1)]);
         lights.show(Some(&look("Static"))).unwrap();
         let mut now = START;
@@ -611,7 +638,7 @@ pub(crate) mod tests {
         assert_eq!(bad(look("Music")), BadLook::NeedsReadings);
         assert_eq!(bad(LightsLook { speed: f64::NAN, ..look("Fire") }), BadLook::Setting(BadSetting::Speed));
         assert_eq!(bad(LightsLook { brightness: 1.5, ..look("Fire") }), BadLook::Setting(BadSetting::Brightness));
-        let mut lights = Lights::default();
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
         lights.show(Some(&look("Fire"))).unwrap();
         lights.show(Some(&look("Disco"))).unwrap_err();
         assert!(lights.look.is_some(), "the old look stays");

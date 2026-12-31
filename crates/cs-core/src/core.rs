@@ -153,6 +153,11 @@ impl Core {
         self.openrgb = address;
     }
 
+    /// Before the plugins, and only for tests: the PC's memory gets colours too.
+    pub fn colour_memory_too(&mut self) {
+        self.lights.memory_too = true;
+    }
+
     /// Before the plugins. Without it, nothing can be typed in for them.
     pub fn use_store(&mut self, store: Store) {
         self.chosen = store.lights();
@@ -187,9 +192,9 @@ impl Core {
         }
         if let Some(LocalService::OpenRgb) = manifest.permissions.local_service {
             let (address, may, answers) = (self.openrgb, self.may_colour.clone(), orders.clone());
-            let hidden = self.hidden.clone();
+            let (hidden, memory_too) = (self.hidden.clone(), self.lights.memory_too);
             self.open_desk(&id, Desk::Service, move |questions| {
-                service::answer(address, &may, &hidden, &questions, &answers);
+                service::answer(address, &may, &hidden, memory_too, &questions, &answers);
             });
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
@@ -223,6 +228,7 @@ impl Core {
                 // The hub only passes the lights on, and these follow from its devices.
                 if let Some(lights) = &mut snapshot.lights {
                     lights.parts = self.lights.found();
+                    lights.left_alone = self.lights.left_alone();
                 }
                 self.snapshots.send_replace(Arc::new(snapshot));
             }
@@ -281,7 +287,14 @@ impl Core {
         let _ = self.lights.show(shows.then_some(look));
         let waits = self.waits.clone().filter(|_| *on);
         // The parts are filled in when the news goes out.
-        self.hub.lights(wire::Lights { on: *on, look: look.clone(), own: own.clone(), parts: Vec::new(), waits });
+        self.hub.lights(wire::Lights {
+            on: *on,
+            look: look.clone(),
+            own: own.clone(),
+            parts: Vec::new(),
+            left_alone: Vec::new(),
+            waits,
+        });
     }
 
     fn set_lights(&mut self, on: bool, look: LightsLook) -> Result<(), RpcError> {
@@ -570,6 +583,7 @@ mod tests {
     /// A core whose lights are on, and whose memory and board rest for a minute. Says when they were last tried.
     fn resting() -> (Core, Moment) {
         let (mut core, _) = Core::new();
+        core.colour_memory_too();
         core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
         core.set_lights(true, LightsLook::default()).unwrap();
         core.look_around();

@@ -11,6 +11,8 @@ use crate::{Error, MAX_DEVICES, MAX_LIST, MAX_VERSION};
 #[derive(Debug)]
 pub struct Client {
     version: u32,
+    /// The version the server says it speaks, which can be newer than ours.
+    speaks: u32,
     state: State,
     /// The start of a message whose end hasn't arrived yet.
     buffer: Vec<u8>,
@@ -37,6 +39,8 @@ enum State {
         total: Option<u32>,
     },
     Ready,
+    /// The list is right, and one device is described again.
+    Checking,
     /// The list changed on the other side, so device numbers may now mean other devices.
     Outdated,
     Broken,
@@ -46,6 +50,8 @@ enum State {
 pub enum Event {
     /// The whole list was read. It is in [`Client::devices`].
     Devices,
+    /// The device that [`Client::check`] asked about was described again. [`Client::devices`] has what is new.
+    Checked { device: usize },
     /// The list is no longer right. Call [`Client::refresh`], at most once a second: OpenRGB can say this many times
     /// in a row. Don't reconnect for it. That sets every device up again, and the lights flash.
     ListChanged,
@@ -62,6 +68,8 @@ pub struct Received {
 
 /// More unanswered count requests than this, and the server isn't answering at all.
 const MAX_COUNTS_OWED: u8 = 8;
+/// Before this version, "take our colours" only changes a number inside OpenRGB, and the device stays as it was.
+const REALLY_SWITCHES: u32 = 6;
 
 impl Client {
     /// For a new connection. Gives the bytes to send first.
@@ -81,6 +89,7 @@ impl Client {
     fn new(state: State) -> Self {
         Self {
             version: 0,
+            speaks: 0,
             state,
             buffer: Vec::new(),
             devices: Vec::new(),
@@ -105,21 +114,22 @@ impl Client {
     /// How long the app should wait for the next answer before it calls [`Client::no_answer`]. `None`: we aren't waiting
     /// for one. Start the clock again each time there was something to send, not each time something arrived.
     pub fn reply_timeout(&self) -> Option<Duration> {
-        matches!(self.state, State::Greeting | State::Listing { .. }).then_some(Duration::from_secs(2))
+        let waits = matches!(self.state, State::Greeting | State::Listing { .. } | State::Checking);
+        waits.then_some(Duration::from_secs(2))
     }
 
     /// The time is up. OpenRGB 1.1 never answers a question about a device it is still setting up, so the first time we
     /// ask for the list again. After an error, close the connection.
     pub fn no_answer(&mut self) -> Result<Vec<u8>, Error> {
         match self.state {
-            State::Listing { .. } if !self.retried => {
+            State::Checking | State::Listing { .. } if !self.retried || self.state == State::Checking => {
                 let send = self.start_list();
                 self.retried = true;
                 return Ok(send);
             }
             State::Broken => return Err(Error::Broken),
             State::Ready | State::Outdated => return Ok(Vec::new()),
-            State::Listing { .. } | State::Greeting => {}
+            State::Checking | State::Listing { .. } | State::Greeting => {}
         }
         let error = if self.state == State::Greeting { Error::NoGreeting } else { Error::NoAnswer };
         *self = Self::new(State::Broken);
@@ -160,7 +170,8 @@ impl Client {
         let unexpected = Error::Unexpected { id: header.id, device: header.device };
         match header.id {
             id::VERSION if self.state == State::Greeting => {
-                self.version = number(data)?.min(MAX_VERSION);
+                self.speaks = number(data)?;
+                self.version = self.speaks.min(MAX_VERSION);
                 received.send.extend(message::client_name());
                 received.send.extend(self.start_list());
             }
@@ -184,20 +195,20 @@ impl Client {
                     }
                     self.devices.push(Controller::read(data, self.version)?);
                     self.next_device(total, received);
+                } else if self.state == State::Checking {
+                    self.state = State::Ready;
+                    if self.renew(header.device, data, received)? {
+                        received.events.push(Event::Checked { device: header.device as usize });
+                    }
                 }
             }
             id::DEVICE_DATA if self.late.contains(&header.device) => {
                 // Either an answer from before the list changed, or the right one after we took that older one for it.
                 // The last answer about a device is always the newest, so if it differs, the list is wrong.
-                if let Some(known) = self.devices.get(header.device as usize)
-                    && !Controller::read(data, self.version)?.is_same_as(known)
-                {
-                    self.outdated();
-                    received.events.push(Event::ListChanged);
-                }
+                self.renew(header.device, data, received)?;
             }
             id::VERSION | id::DEVICE_COUNT | id::DEVICE_DATA => return Err(unexpected),
-            id::LIST_CHANGED if matches!(self.state, State::Listing { .. } | State::Ready) => {
+            id::LIST_CHANGED if matches!(self.state, State::Listing { .. } | State::Ready | State::Checking) => {
                 self.outdated();
                 received.events.push(Event::ListChanged);
             }
@@ -205,6 +216,19 @@ impl Client {
             _ => {}
         }
         Ok(())
+    }
+
+    /// A newer description of a device we have. When it is another device there now, the whole list is wrong.
+    fn renew(&mut self, device: u32, data: &[u8], received: &mut Received) -> Result<bool, Error> {
+        let Some(known) = self.devices.get_mut(device as usize) else { return Ok(false) };
+        let new = Controller::read(data, self.version)?;
+        if new.is_same_as(known) {
+            *known = new;
+            return Ok(true);
+        }
+        self.outdated();
+        received.events.push(Event::ListChanged);
+        Ok(false)
     }
 
     fn next_device(&mut self, total: u32, received: &mut Received) {
@@ -237,7 +261,7 @@ impl Client {
     pub fn refresh(&mut self) -> Result<Vec<u8>, Error> {
         match self.state {
             State::Broken => Err(Error::Broken),
-            State::Greeting | State::Listing { .. } => Err(Error::Busy),
+            State::Greeting | State::Listing { .. } | State::Checking => Err(Error::Busy),
             State::Ready | State::Outdated if self.counts_owed >= MAX_COUNTS_OWED => {
                 *self = Self::new(State::Broken);
                 Err(Error::NoAnswer)
@@ -249,11 +273,29 @@ impl Client {
         }
     }
 
-    /// Switches a device to the mode in which it takes our colours. Needed once before the first colours.
+    /// Whether OpenRGB marks the modes that a device saves by itself. When it doesn't, better leave its lights alone.
+    pub fn says_what_is_saved(&self) -> bool {
+        self.version >= 3
+    }
+
+    /// Asks for one device again, such as for the mode it is in: somebody can change that in OpenRGB's own window, and
+    /// nobody tells us. [`Event::Checked`] says when the answer is there. Until then nothing else can be asked or sent.
+    pub fn check(&mut self, device: usize) -> Result<Vec<u8>, Error> {
+        let (number, _) = self.device(device)?;
+        (self.state, self.data_owed) = (State::Checking, Some(number));
+        Ok(message::device_data(number, self.version))
+    }
+
+    /// Switches a device to the mode in which it takes our colours. Needed once before the first colours. A device that
+    /// was in a mode that saves gets none before [`Client::check`] shows that it left that mode.
     pub fn set_direct_mode(&mut self, device: usize) -> Result<Vec<u8>, Error> {
+        let really = self.speaks >= REALLY_SWITCHES;
         let (number, controller) = self.device(device)?;
-        if let Some(mode) = controller.direct_mode()? {
-            controller.active_mode = Some(mode);
+        let mode = controller.direct_mode()?;
+        match controller.colors_are_saved() {
+            true if !really => return Err(Error::SavesToDevice),
+            true => {}
+            false => controller.active_mode = mode.or(controller.active_mode),
         }
         Ok(message::direct_mode(number))
     }

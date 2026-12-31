@@ -158,11 +158,12 @@ struct Line {
 
 /// Answers one plugin's questions, one after the other, until nobody can ask any more. It waits for OpenRGB, so it
 /// needs a thread of its own. Without `colours`, nothing that changes a light goes out. It sets `hidden` while the
-/// program it talks to is hidden.
+/// program it talks to is hidden. The PC's memory keeps its colours without `memory_too`.
 pub fn answer(
     address: SocketAddr,
     colours: &AtomicBool,
     hidden: &AtomicBool,
+    memory_too: bool,
     questions: &Receiver<Question>,
     answers: &mpsc::Sender<Order>,
 ) {
@@ -180,6 +181,9 @@ pub fn answer(
                     }
                     _ => Err(RpcError::new(rpc::code::INTERNAL, "That isn't about a program.")),
                 };
+                if let Some(line) = &mut line {
+                    line.knows.memory_too = memory_too;
+                }
                 if answers.blocking_send(Order::Answer { run, id, result }).is_err() {
                     return;
                 }
@@ -365,9 +369,9 @@ mod tests {
     fn one_light(connections: usize) -> (SocketAddr, Receiver<u32>, usize) {
         let (listener, address) = pretend();
         let (tell, told) = std::sync::mpsc::channel();
-        // Kind of device, five empty texts, no modes, one zone of one light, no names of lights, one colour.
+        // Kind of device, six empty texts, no modes, one zone of one light, no names of lights, one colour.
         let mut device = [0u8; 4].to_vec();
-        device.extend([1, 0, 0].repeat(5));
+        device.extend([1, 0, 0].repeat(6));
         device.extend([0; 6]);
         device.extend([1, 0, 1, 0, 0]);
         // The zone: its kind, the fewest, the most and its lights now.
@@ -375,8 +379,8 @@ mod tests {
         // No grid, no names of lights, and one colour.
         device.extend([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
         let device = [&(device.len() as u32 + 4).to_le_bytes()[..], &device].concat();
-        let answer = packet(1, &device);
-        let long = answer.len();
+        let [speaks, answer] = [packet(40, &6u32.to_le_bytes()), packet(1, &device)];
+        let long = speaks.len() + answer.len();
         std::thread::spawn(move || {
             for _ in 0..connections {
                 let mut theirs = listener.accept().unwrap().0;
@@ -386,8 +390,10 @@ mod tests {
                     let mut data = vec![0; field(12) as usize];
                     theirs.read_exact(&mut data).unwrap();
                     tell.send(field(8)).unwrap();
-                    if field(8) == 1 {
-                        theirs.write_all(&answer).unwrap();
+                    match field(8) {
+                        1 => theirs.write_all(&answer).unwrap(),
+                        40 => theirs.write_all(&speaks).unwrap(),
+                        _ => {}
                     }
                 }
             }
@@ -397,7 +403,7 @@ mod tests {
 
     /// Asks about the device until the whole answer is there. `fresh` starts a new connection first.
     fn learn(address: SocketAddr, check: Check, line: &mut Option<Line>, hidden: &AtomicBool, long: usize, fresh: bool) {
-        let mut ask = send(packet(1, &[]), fresh);
+        let mut ask = send([40, 1].map(|kind| packet(kind, &3u32.to_le_bytes())).concat(), fresh);
         let mut got = 0;
         while got < long {
             got += talk(address, &check, 1, line, &ask, true, hidden).unwrap().received.0.len();
@@ -423,7 +429,7 @@ mod tests {
                 assert_eq!(refused, (!told).then(|| (code::NOT_ALLOWED, HIDDEN.to_owned())));
             }
             drop(line);
-            let expected: &[u32] = if told { &[1, 1100, 1050] } else { &[1] };
+            let expected: &[u32] = if told { &[40, 1, 1100, 1050] } else { &[40, 1] };
             assert_eq!(heard.iter().collect::<Vec<_>>(), expected);
         }
     }
@@ -448,7 +454,7 @@ mod tests {
         learn(address, yes, &mut line, &hidden, long, false);
         talk(address, &yes, 1, &mut line, &send(colour, false), true, &hidden).unwrap();
         drop(line);
-        assert_eq!(heard.iter().collect::<Vec<_>>(), [1, 0, 1, 1050]);
+        assert_eq!(heard.iter().collect::<Vec<_>>(), [40, 1, 0, 40, 1, 1050]);
     }
 
     #[test]
@@ -462,7 +468,7 @@ mod tests {
         let error = talk(address, &wrong, 1, &mut line, &send(packet(0, &[]), false), true, &hidden).unwrap_err();
         assert_eq!(error.message, "Another one.");
         assert!(line.is_none());
-        assert_eq!(heard.iter().collect::<Vec<_>>(), [1]);
+        assert_eq!(heard.iter().collect::<Vec<_>>(), [40, 1]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The OpenRGB plugin with the real core, and a pretend OpenRGB on a real connection. All devices are made up.
 #![allow(clippy::unwrap_used)] // Clippy lets #[test] functions unwrap, but not the helpers beside them.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,8 @@ mod theirs;
 #[derive(Default)]
 struct State {
     devices: Vec<Vec<u8>>,
+    /// What becomes of a device that is told to take our colours. The others stay as they are.
+    switched: BTreeMap<u32, Vec<u8>>,
     /// The kinds of message it was sent.
     heard: Vec<u32>,
     /// Colours: when, for which device, and the first light.
@@ -65,6 +68,11 @@ impl Pretend {
             };
             if let Some(light) = light {
                 state.colours.push((Instant::now(), field(4), light.try_into().unwrap()));
+            }
+            if field(8) == 1100
+                && let Some(device) = state.switched.remove(&field(4))
+            {
+                state.devices[field(4) as usize] = device;
             }
             let answer = match field(8) {
                 40 => theirs::speaks(6),
@@ -124,6 +132,7 @@ fn free_place() -> SocketAddr {
 /// The core looks for OpenRGB here, and takes this test for it. The real check would refuse a test.
 fn pretend_at(core: &mut Core, place: SocketAddr) {
     core.find_openrgb_at(place);
+    core.colour_memory_too();
     check_in_tests(place, |_| Ok((Program::Proven, Box::new(|_: SocketAddr| Ok(())))));
 }
 
@@ -283,9 +292,13 @@ async fn a_changed_list_is_read_before_the_next_colour() {
         let mut state = openrgb.0.lock().unwrap();
         let mut card = state.devices.pop().unwrap();
         card[4] = 2;
-        let mut memory = theirs::board(&[("Static", theirs::SAVES), theirs::DIRECT], 0, &[(10, 10, 10)]);
-        memory[4] = 1;
+        let [memory, switched] = [0, 1].map(|active| {
+            let mut memory = theirs::board(&[("Static", theirs::SAVES), theirs::DIRECT], active, &[(10, 10, 10)]);
+            memory[4] = 1;
+            memory
+        });
         state.devices = vec![card, memory];
+        state.switched.insert(1, switched);
         (state.heard, state.colours) = (Vec::new(), Vec::new());
         state.talks.as_mut().unwrap().write_all(&theirs::packet(0, 100, &[])).unwrap();
     }
@@ -299,7 +312,50 @@ async fn a_changed_list_is_read_before_the_next_colour() {
     core.abort();
     let heard = openrgb.0.lock().unwrap().heard.clone();
     assert_eq!(heard[..3], [0, 1, 1], "the new list comes first: {heard:?}");
-    assert_eq!(heard.iter().filter(|kind| **kind == 1100).count(), 2, "each one is told again: {heard:?}");
+    // The memory twice: with its first colours it is told again.
+    assert_eq!(heard.iter().filter(|kind| **kind == 1100).count(), 3, "each one is told again: {heard:?}");
+    let told = heard.windows(2).position(|pair| pair == [1100, 1]).expect("it says itself that it switched");
+    assert!(heard[told + 2..].contains(&1050));
+}
+
+/// Somebody picks a mode in OpenRGB's own window while an effect runs. OpenRGB doesn't say so.
+#[tokio::test]
+async fn a_device_that_starts_to_save_gets_no_more_colours() {
+    let board = |active| theirs::board(&[theirs::DIRECT, ("Static", theirs::SAVES)], active, &[(48, 48, 48)]);
+    let openrgb = Pretend::default();
+    openrgb.0.lock().unwrap().devices = vec![board(0)];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    door.ask(look("RainbowWave", Rgb { r: 0, g: 0, b: 0 })).await.unwrap();
+    let colours = || openrgb.0.lock().unwrap().colours.len();
+    let more = async |than: usize| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while colours() <= than {
+            assert!(Instant::now() < until, "{:?}", openrgb.0.lock().unwrap().heard);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    // Long enough for a first look in between, which stops nothing.
+    more(150).await;
+
+    openrgb.0.lock().unwrap().devices = vec![board(1)];
+    // The device is looked at every 2 seconds. That gap is known.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let before = colours();
+    openrgb.0.lock().unwrap().heard.clear();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(colours(), before);
+    // It is asked to leave that mode, and says each time that it didn't.
+    let heard = openrgb.0.lock().unwrap().heard.clone();
+    assert!(heard.contains(&1100) && heard.iter().all(|kind| [1, 1100].contains(kind)), "{heard:?}");
+
+    openrgb.0.lock().unwrap().switched.insert(0, board(0));
+    more(before + 10).await;
+    core.abort();
 }
 
 #[tokio::test]
@@ -310,6 +366,7 @@ async fn a_hidden_openrgb_is_only_asked_until_it_is_shown() {
     let place = listener.local_addr().unwrap();
     let (mut core, door) = Core::new();
     core.find_openrgb_at(place);
+    core.colour_memory_too();
     check_in_tests(place, |_| {
         let program = if SHOWN.load(Ordering::Relaxed) { Program::Proven } else { Program::Hidden };
         let again: Again = Box::new(|_: SocketAddr| Ok(()));
@@ -370,6 +427,7 @@ fn kept_core(folder: &std::path::Path) -> (Pretend, Door, tokio::sync::oneshot::
     let (mut core, door) = Core::new();
     let place = listener.local_addr().unwrap();
     core.find_openrgb_at(place);
+    core.colour_memory_too();
     check_in_tests(place, |_| Ok((Program::Proven, Box::new(|_: SocketAddr| Ok(())))));
     openrgb.listen(listener);
     core.use_store(Store::new(folder.to_owned(), NoVault));
