@@ -143,8 +143,9 @@ pub trait Module: Send {
   - A field that is as it was is left alone, and whoever had it keeps it.
   - A field that is different was changed by somebody, so it counts as by hand. That includes a lamp that lost its power and forgot its colour: picking the scene again sets it.
   - The one exception: a wish by a person or a scene that the lamp never confirmed, and that is at most 60 s old when the lamp speaks, is sent. An older one is dropped.
+  - What a rule gives back to a lamp that is back but hasn't spoken is sent once it has, unless somebody else changed the lamp.
   - The plugin host passes on the first state after an absence even if it is the same as before. A plugin that doesn't say it again leaves the core waiting: what was waiting stays unsent.
-  - The Yeelight and Mi Home lamps forget a change they still held when a lamp counts as gone, so that only the core decides.
+  - Every plugin with a light forgets a change it still held when a lamp counts as gone, so that only the core decides. The plugin kit can't do this or the line above for a plugin: it sees neither what waits inside it nor how old its picture of a lamp is.
 - As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
 
 **Scenes** store requests, plus one fan mode that core sends to the guardian. Until Rust drives the fans, a scene has no fan mode. All six of today's scenes stay and show everywhere: page, tray, search and widgets.

@@ -943,7 +943,10 @@ mod tests {
                         pc.tick(1);
                     }
                     "scene" => drop(pc.core.start_scene("Bright").unwrap()),
-                    "hand" => pc.core.hub.set(&lamp(), &serde_json::from_value(dim).unwrap()).unwrap(),
+                    "hand" => {
+                        let now = Duration::from_secs(pc.seconds);
+                        pc.core.hub.set(&lamp(), &serde_json::from_value(dim).unwrap(), now).unwrap();
+                    }
                     _ => {
                         let state = serde_json::from_value(dim).unwrap();
                         pc.core.hub.heard(Event::Light { device: lamp(), state }, Duration::from_secs(1));
@@ -966,7 +969,8 @@ mod tests {
                 assert_eq!(pc.wanted(), None);
                 // On its own page the user can still set its light, and an update of its plugin keeps that.
                 let set = serde_json::from_value(json!({ "brightness": 20 })).unwrap();
-                pc.core.hub.set(&lamp(), &set).unwrap();
+                let now = Duration::from_secs(pc.seconds);
+                pc.core.hub.set(&lamp(), &set, now).unwrap();
                 pc.add("1", vec![CapabilityKind::Light, other], 50);
                 assert_eq!((pc.sent().len(), pc.wanted()), (1, Some(20)), "{other:?} {left_by}");
             }

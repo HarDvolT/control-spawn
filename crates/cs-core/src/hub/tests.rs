@@ -349,6 +349,27 @@ fn a_click_after_the_lamp_is_back_is_sent_before_it_speaks() {
 }
 
 #[test]
+fn a_click_that_hasn_t_gone_out_beats_the_lamp_s_first_words() {
+    let mut room = Room::new();
+    room.away_for(5);
+    room.wish(dim(20));
+    room.shows(json!({ "on": true, "brightness": 70, "color": "#FF0000" }));
+    assert_eq!((room.next(), room.device().by), (Some(json!({ "brightness": 20 })), Some(By::App)));
+}
+
+#[test]
+fn what_the_rules_give_back_before_the_lamp_speaks_is_sent_unless_somebody_changed_it() {
+    for (brightness, sent) in [(50, true), (70, false)] {
+        let mut room = Room::new();
+        room.away_for(5);
+        assert!(room.hub.rest_on(&lamp(1), &light(json!({ "brightness": 20 }))));
+        assert_eq!(room.next(), None, "it hasn't said anything yet");
+        room.shows(json!({ "on": true, "brightness": brightness, "color": "#FF0000" }));
+        assert_eq!(room.next(), sent.then(|| json!({ "brightness": 20 })), "{brightness}");
+    }
+}
+
+#[test]
 fn what_a_lamp_says_before_it_counts_as_back_is_believed_too() {
     let mut room = Room::new();
     room.scene("Night", &every_lamp(set(json!({ "on": false }))));

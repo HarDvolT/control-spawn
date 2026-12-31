@@ -95,6 +95,8 @@ struct Left {
     spoke: bool,
     /// Set once it is back: what was asked for since then, which goes out although it hasn't spoken.
     back: Option<Fields>,
+    /// What the rules gave back to it before it spoke. It goes out unless somebody else changed the lamp.
+    rest: Fields,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -254,7 +256,13 @@ impl Hub {
         if !self.devices.get(device).is_some_and(|known| known.is_lamp() && known.heard && here(known)) {
             return false;
         }
-        self.control.ask(device.clone(), want(state), Source::Default, Until::SourceEnds);
+        let new = want(state);
+        if let Some(left) = self.devices.get_mut(device).and_then(|known| known.left.as_mut()) {
+            left.rest.on |= new.on.is_some();
+            left.rest.brightness |= new.brightness.is_some();
+            left.rest.tone |= new.tone.is_some();
+        }
+        self.control.ask(device.clone(), new, Source::Default, Until::SourceEnds);
         self.changed = true;
         true
     }
@@ -582,7 +590,9 @@ impl Known {
         match &mut self.left {
             // It left again before it said anything, so the old picture still counts.
             Some(left) => left.back = None,
-            None => self.left = Some(Left { showed: self.shows.clone(), spoke: false, back: None }),
+            None => {
+                self.left = Some(Left { showed: self.shows.clone(), spoke: false, back: None, rest: Fields::default() });
+            }
         }
     }
 
@@ -711,6 +721,7 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         wanted: asked_for.on,
         asked: known.asked.on,
         fresh: fresh.on,
+        rested: left.rest.on,
         quiet: known.quiet(known.sent.on, now),
     }
     .verdict(now);
@@ -721,6 +732,7 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         wanted: asked_for.brightness,
         asked: known.asked.brightness,
         fresh: fresh.brightness,
+        rested: left.rest.brightness,
         quiet: known.quiet(known.sent.brightness, now),
     }
     .verdict(now);
@@ -731,6 +743,7 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         wanted: asked_for.tone,
         asked: known.asked.tone,
         fresh: fresh.tone,
+        rested: left.rest.tone,
         quiet: known.quiet(known.sent.tone, now),
     }
     .verdict(now);
@@ -773,6 +786,7 @@ struct Heard<T> {
     wanted: Option<T>,
     asked: Option<Moment>,
     fresh: bool,
+    rested: bool,
     quiet: bool,
 }
 
@@ -780,7 +794,8 @@ impl<T: Copy + PartialEq> Heard<T> {
     fn verdict(self, now: Moment) -> Verdict {
         let changed = other(self.new, self.before, self.told).is_some();
         if self.fresh {
-            return if changed && self.quiet { Verdict::Changed } else { Verdict::Ours };
+            // One that hasn't gone out yet is newer than anything the lamp could say.
+            return if changed && self.quiet && self.told.is_some() { Verdict::Changed } else { Verdict::Ours };
         }
         if self.new.is_some() && self.new == self.wanted {
             return Verdict::Stays;
@@ -788,6 +803,7 @@ impl<T: Copy + PartialEq> Heard<T> {
         match self.asked.filter(|_| self.wanted.is_some()) {
             Some(at) if now.saturating_sub(at) <= STILL_SENT => Verdict::Send,
             _ if changed => Verdict::Changed,
+            None if self.rested && self.wanted.is_some() => Verdict::Send,
             Some(_) => Verdict::Dropped,
             None => Verdict::Stays,
         }

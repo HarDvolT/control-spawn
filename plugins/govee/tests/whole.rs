@@ -321,8 +321,8 @@ async fn a_change_that_was_waiting_when_the_light_was_lost_is_forgotten() {
     core.orders.send(Order::Discover { done }).await.unwrap();
     core.health(FIRST, HealthState::Offline).await;
 
+    // The same search asks twice more, and finds it again.
     light.told.lock().unwrap().id = FIRST;
-    core.discover().await;
     core.health(FIRST, HealthState::Online).await;
     sleep(SLOW_TICK).await;
     assert_eq!(light.changes(), ["turn"]);
