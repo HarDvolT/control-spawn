@@ -22,7 +22,7 @@ use cs_app::room::{self, Place, Thing};
 use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
-use cs_app::state::{Lighting, State};
+use cs_app::state::State;
 use cs_app::view::{self, Home, Icon, Mood};
 use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot};
 use cs_model::DeviceId;
@@ -285,7 +285,7 @@ impl Shown {
         put(window, view::home(&state));
         put_cooling(window, cooling::cooling(&state));
         put_rules(window, rules::page(&state));
-        put_look(window, &state.lighting);
+        put_look(window, &state);
         self.draw(window, &state);
         *self.state() = state;
     }
@@ -459,31 +459,36 @@ fn on_window<A>(
 /// The Lighting page. The core's lights change, and so does the pretend PC. Today's service takes changes from today's
 /// app only.
 fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
-    fn edit(window: &MainWindow, shown: &Shown, act: impl FnOnce(&mut Lighting, Option<Light>)) {
+    /// Without a change the picked part follows the whole PC again.
+    fn edit(window: &MainWindow, shown: &Shown, change: Option<Change>) {
         let mut state = shown.state().clone();
+        let part = part(window);
         if !shown.pretends() {
-            let Some(on) = lighting::of_core(&state).map(|lights| lights.on) else {
+            if lighting::of_core(&state).is_none() {
                 return only_looks(window, "the lights");
-            };
-            if part(window).is_some() {
-                return window.set_hint("All lights share one look for now. Click beside the dots to change it.".into());
             }
-            act(&mut state.lighting, None);
-            if let Some(look) = lighting::to_core(&state.lighting) {
-                shown.ask(Ask::SetLights { on, look });
+            if let Some(ask) = lighting::ask(&state.lighting, part, change.as_ref()) {
+                shown.ask(ask);
             }
             return;
         }
-        act(&mut state.lighting, part(window));
+        match change {
+            Some(change) => lighting::change(&mut state.lighting, part, &change),
+            None => {
+                if let Some(part) = part {
+                    lighting::follow(&mut state.lighting, part);
+                }
+            }
+        }
         demo::match_lamps(&mut state);
         shown.show(window, state);
     }
     fn change(window: &MainWindow, shown: &Shown, change: Change) {
-        edit(window, shown, |lighting, part| lighting::change(lighting, part, &change));
+        edit(window, shown, Some(change));
     }
     on_window(window, MainWindow::on_pick_part, shown, |window, shown, part: i32| {
         window.set_part(part);
-        put_look(window, &shown.state().lighting);
+        put_look(window, &shown.state());
     });
     on_window(window, MainWindow::on_set_colours, shown, |window, shown, on: bool| {
         if shown.pretends() {
@@ -515,11 +520,7 @@ fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
     let (weak, shown) = (window.as_weak(), shown.clone());
     window.on_follow_whole(move || {
         if let Some(window) = weak.upgrade() {
-            edit(&window, &shown, |lighting, part| {
-                if let Some(part) = part {
-                    lighting::follow(lighting, part);
-                }
-            });
+            edit(&window, &shown, None);
         }
     });
 }
@@ -787,7 +788,8 @@ fn part(window: &MainWindow) -> Option<Light> {
     usize::try_from(window.get_part()).ok().and_then(|i| PARTS.get(i)).copied()
 }
 
-fn put_look(window: &MainWindow, lighting: &Lighting) {
+fn put_look(window: &MainWindow, state: &State) {
+    let lighting = &state.lighting;
     let own = part(window).and_then(|part| lighting::own(lighting, part));
     let look = own.cloned().unwrap_or_else(|| lighting::whole(lighting));
     let effect = lighting::effect(&look.effect);
@@ -801,6 +803,7 @@ fn put_look(window: &MainWindow, lighting: &Lighting) {
         brightness: look.brightness as f32,
         speed: (look.speed / FASTEST) as f32,
         own: own.is_some(),
+        missing: part(window).is_some_and(|part| lighting::missing(state, part)),
     });
 }
 

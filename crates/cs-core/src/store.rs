@@ -1,20 +1,106 @@
 //! What the user typed in for a plugin. Settings are plain JSON, one file for each plugin. Secrets are files of their
 //! own, locked by a [`Vault`]. The plugin's own folder has none of this, so it can't change it behind our back.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use cs_ipc::core::LightsLook;
+use cs_ipc::core::{LightPart, LightsLook};
 use cs_model::PluginId;
 pub use cs_plugin_protocol::limits::LONGEST_SECRET;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::lights::Lights;
 
 /// Locks a text for this account. On Windows that is Windows' own key.
 pub trait Vault: Send + Sync {
     /// `purpose` has to be the same to open it again.
     fn seal(&self, text: &[u8], purpose: &[u8]) -> io::Result<Vec<u8>>;
     fn open(&self, sealed: &[u8], purpose: &[u8]) -> io::Result<Vec<u8>>;
+}
+
+/// What `lights.json` holds. Each entry is read by itself: one that is damaged, or from a newer version, doesn't lose
+/// the others.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SavedLights {
+    /// The core sets the lights of the PC.
+    pub on: bool,
+    pub look: LightsLook,
+    /// The parts with a look of their own.
+    pub own: BTreeMap<LightPart, LightsLook>,
+    /// `pumpLights` in the file: how many lights at the start of the board's first connector are the pump's. 0 says
+    /// there is none. Only written there by hand. Without it, [`crate::places::pieces`] guesses.
+    pub pump_lights: Option<u16>,
+    /// Entries of `parts` that can't be used here, written back as they were.
+    other_parts: Map<String, Value>,
+    /// The same for everything else in the file.
+    other: Map<String, Value>,
+}
+
+impl SavedLights {
+    /// The part follows the whole PC again. With None all of them do.
+    pub fn follow(&mut self, part: Option<LightPart>) {
+        let Some(part) = part else {
+            self.own.clear();
+            self.other_parts.clear();
+            return;
+        };
+        self.own.remove(&part);
+        if let Value::String(name) = json!(part) {
+            self.other_parts.remove(&name);
+        }
+    }
+
+    fn read(file: Value) -> Self {
+        let mut file = match file {
+            Value::Object(file) => file,
+            // How the first version wrote it: `[on, look]`.
+            Value::Array(old) => ["on", "look"].map(String::from).into_iter().zip(old).collect(),
+            _ => Map::new(),
+        };
+        let usable =
+            |look: Value| -> Option<LightsLook> { serde_json::from_value(look).ok().filter(|look| Lights::check(look).is_ok()) };
+        let look = file.remove("look").and_then(usable);
+        // Without a look that can be used, the lights stay off, and the user picks again.
+        let on = file.remove("on").and_then(|on| on.as_bool()).unwrap_or(false) && look.is_some();
+        let mut saved = Self { on, look: look.unwrap_or_default(), ..Self::default() };
+        saved.pump_lights = file.get("pumpLights").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok());
+        if saved.pump_lights.is_some() {
+            file.remove("pumpLights");
+        }
+        if let Some(Value::Object(parts)) = file.get("parts") {
+            for (name, value) in parts {
+                let part = serde_json::from_value(Value::String(name.clone())).ok();
+                match part.zip(usable(value.clone())) {
+                    Some((part, look)) => drop(saved.own.insert(part, look)),
+                    None => drop(saved.other_parts.insert(name.clone(), value.clone())),
+                }
+            }
+            file.remove("parts");
+        }
+        saved.other = file;
+        saved
+    }
+
+    fn write(&self) -> Value {
+        let mut file = self.other.clone();
+        file.insert("on".into(), self.on.into());
+        file.insert("look".into(), json!(self.look));
+        let mut parts = self.other_parts.clone();
+        for (part, look) in &self.own {
+            if let Value::String(name) = json!(part) {
+                parts.insert(name, json!(look));
+            }
+        }
+        if !parts.is_empty() {
+            file.insert("parts".into(), parts.into());
+        }
+        if let Some(lights) = self.pump_lights {
+            file.insert("pumpLights".into(), lights.into());
+        }
+        file.into()
+    }
 }
 
 pub struct Store {
@@ -37,13 +123,14 @@ impl Store {
         replace(&self.settings_file(plugin), &serde_json::to_vec_pretty(settings)?)
     }
 
-    /// Whether the core sets the lights of the PC, and to what.
-    pub fn lights(&self) -> Option<(bool, LightsLook)> {
-        serde_json::from_slice(&fs::read(self.folder.join("lights.json")).ok()?).ok()
+    /// Whether the core sets the lights of the PC, and to what. No file, or one that can't be read, is off.
+    pub fn lights(&self) -> SavedLights {
+        let text = fs::read(self.folder.join("lights.json")).unwrap_or_default();
+        SavedLights::read(serde_json::from_slice(&text).unwrap_or_default())
     }
 
-    pub fn save_lights(&self, on: bool, look: &LightsLook) -> io::Result<()> {
-        replace(&self.folder.join("lights.json"), &serde_json::to_vec(&(on, look))?)
+    pub fn save_lights(&self, lights: &SavedLights) -> io::Result<()> {
+        replace(&self.folder.join("lights.json"), &serde_json::to_vec_pretty(&lights.write())?)
     }
 
     /// None when there is none.
@@ -98,8 +185,6 @@ fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     /// Turns it around, and notes what it is for. Good enough to see that nothing lies about in the open.
@@ -129,9 +214,11 @@ mod tests {
         assert_eq!(store.secret(&router, "password").unwrap().as_deref(), Some("geheim2"));
         assert!(store.settings(&other).is_empty() && store.secret(&other, "password").unwrap().is_none());
 
-        assert_eq!(store.lights(), None);
-        store.save_lights(true, &LightsLook::default()).unwrap();
-        assert_eq!(store.lights(), Some((true, LightsLook::default())));
+        assert_eq!(store.lights(), SavedLights::default());
+        let mut lights = SavedLights { on: true, pump_lights: Some(16), ..SavedLights::default() };
+        lights.own.insert(LightPart::Pump, LightsLook { brightness: 0.5, ..LightsLook::default() });
+        store.save_lights(&lights).unwrap();
+        assert_eq!(store.lights(), lights);
 
         // A locked file moved to another plugin stays locked.
         let file = |plugin: &str| folder.join("secrets").join(plugin).join("password");
@@ -145,5 +232,47 @@ mod tests {
         fs::write(folder.join("settings").join("com.example.router.json"), "{").unwrap();
         assert!(store.settings(&router).is_empty());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn look(effect: &str) -> Value {
+        json!({ "effect": effect, "color": "#112233", "speed": 1.0, "brightness": 1.0 })
+    }
+
+    #[test]
+    fn a_bad_entry_loses_no_other() {
+        let newer = look("Disco");
+        let file = json!({
+            "on": true,
+            "look": look("Static"),
+            "parts": { "pump": look("Fire"), "memory": newer, "board": 7, "lid": look("Static") },
+            "pumpLights": "twelve",
+            "later": [1],
+        });
+        let mut saved = SavedLights::read(file.clone());
+        assert!(saved.on && saved.pump_lights.is_none());
+        assert_eq!(saved.own.keys().collect::<Vec<_>>(), [&LightPart::Pump]);
+        assert_eq!(saved.write(), file, "what we can't use stays as it was");
+
+        // A new look for a part takes the place of what couldn't be used, and following drops it.
+        saved.own.insert(LightPart::Memory, LightsLook::default());
+        saved.follow(Some(LightPart::Board));
+        let parts = saved.write()["parts"].clone();
+        assert_eq!(parts["memory"]["effect"], "Static");
+        assert!(parts.get("board").is_none() && parts["lid"] == look("Static"));
+        saved.follow(None);
+        assert_eq!(saved.write().get("parts"), None);
+
+        // The look of the whole PC is damaged: the lights stay off, and the parts are kept.
+        let saved = SavedLights::read(json!({ "on": true, "look": 7, "parts": { "pump": look("Fire") } }));
+        assert!(!saved.on && saved.look == LightsLook::default() && saved.own.len() == 1);
+        for damaged in [json!(null), json!("on"), json!([]), json!({ "parts": [1] })] {
+            assert!(!SavedLights::read(damaged).on);
+        }
+    }
+
+    #[test]
+    fn reads_what_the_first_version_wrote() {
+        let saved = SavedLights::read(json!([true, look("Fire")]));
+        assert!(saved.on && saved.look.effect == "Fire" && saved.own.is_empty());
     }
 }

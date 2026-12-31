@@ -10,6 +10,7 @@ use cs_rules::{Rule, Why};
 use serde::Deserialize;
 
 use crate::history::{History, Sample};
+use crate::scene::LIGHTS;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -146,6 +147,10 @@ pub struct Lighting {
     pub devices: Vec<LightDevice>,
     /// Parts with their own effect: `device`, `device/zone/N` or `device/leds/first+count`.
     pub part_looks: Option<HashMap<String, Look>>,
+    /// The core's own looks, one place for each part of the picture. It names parts and not lights, so while it shows
+    /// its looks this takes the place of `part_looks`.
+    #[serde(skip)]
+    pub core_looks: Option<[Option<Look>; LIGHTS]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

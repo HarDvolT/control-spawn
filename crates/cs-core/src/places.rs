@@ -1,10 +1,13 @@
-//! Where each light sits in the case, until the user says so. An effect needs it to travel from one part to the next.
+//! Where each light sits in the case and which part of the PC it belongs to, until the user says so. An effect needs the
+//! place to travel from one part to the next, and a look of its own needs the part.
 //!
-//! The places are the ones today's app starts with (`CaseMap` in `SpatialEffects.cs`): memory beside the processor, the
+//! Both are the ones today's app starts with (`CaseMap` in `SpatialEffects.cs`): memory beside the processor, the
 //! graphics card below it, the first connector for the cooler at the top and the second for the case fans on the right.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::ops::Range;
 
+use cs_ipc::core::LightPart;
 use cs_lighting::Point;
 use cs_model::{PartKind, Zones};
 
@@ -57,6 +60,55 @@ pub fn places(devices: &[&Zones]) -> Vec<Vec<Point>> {
         zones.zones().iter().flat_map(zone).collect()
     };
     devices.iter().zip(own).map(device).collect()
+}
+
+/// Which of a device's lights belong to which part, counted like [`places`] does. Lights that belong to none follow the
+/// whole PC. `pump` is how many lights at the start of the board's first connector are the pump's, when somebody said so.
+pub fn pieces(zones: &Zones, pump: Option<u16>) -> Vec<(Range<usize>, LightPart)> {
+    let all_of_it = match zones.part {
+        PartKind::Memory => Some(LightPart::Memory),
+        PartKind::GraphicsCard => Some(LightPart::GraphicsCard),
+        PartKind::Board => Some(LightPart::Board),
+        _ => None,
+    };
+    let (mut found, mut first, mut connectors) = (Vec::new(), 0, 0);
+    for zone in zones.zones() {
+        let range = first..first + usize::from(zone.lights);
+        first = range.end;
+        if range.is_empty() {
+            continue;
+        }
+        if zones.part != PartKind::Board || zone.most.is_none() {
+            found.extend(all_of_it.map(|part| (range, part)));
+            continue;
+        }
+        connectors += 1;
+        match connectors {
+            1 => cooler(range, pump, &mut found),
+            2 => found.push((range, LightPart::CaseFans)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The first connector: the pump, and the radiator's fans chained after it.
+fn cooler(range: Range<usize>, pump: Option<u16>, found: &mut Vec<(Range<usize>, LightPart)>) {
+    let lights = range.len();
+    let pump = match pump {
+        Some(said) => usize::from(said),
+        // As today's app: a single fan's worth is the pump alone. More is only split into whole fans, because anything
+        // else is likely a strip.
+        None if lights <= FAN || lights.is_multiple_of(FAN) => FAN,
+        None => 0,
+    };
+    let middle = range.start + pump.min(lights);
+    if middle > range.start {
+        found.push((range.start..middle, LightPart::Pump));
+    }
+    if range.end > middle {
+        found.push((middle..range.end, LightPart::Radiator));
+    }
 }
 
 /// What hangs on the board's connectors, counted from 1. Those without lights don't count.
@@ -133,6 +185,23 @@ mod tests {
         assert!(near(board[50], 0.86, 0.2 - 0.112), "the top of the first case fan");
         assert!(near(found[1][0], 0.426, 0.303) && near(found[3][9], 0.486, 0.653), "two sticks of memory");
         assert!(near(found[2][1], 0.36, 0.80), "the middle of the card");
+    }
+
+    #[test]
+    fn the_first_connector_is_the_pump_and_the_radiator() {
+        use LightPart::{Board, CaseFans, Memory, Pump, Radiator};
+        // A sign, an empty connector, the cooler, the case fans and one more.
+        let board = zones(PartKind::Board, &[(2, false), (0, true), (48, true), (36, true), (8, true)]);
+        assert_eq!(pieces(&board, None), [(0..2, Board), (2..14, Pump), (14..50, Radiator), (50..86, CaseFans)]);
+        assert_eq!(pieces(&board, Some(0))[1], (2..50, Radiator), "no pump");
+        assert_eq!(pieces(&board, Some(16))[1..3], [(2..18, Pump), (18..50, Radiator)]);
+        assert_eq!(pieces(&board, Some(200))[1], (2..50, Pump));
+        let first = |lights| pieces(&zones(PartKind::Board, &[(lights, true)]), None);
+        assert_eq!(first(8), [(0..8, Pump)]);
+        assert_eq!(first(12), [(0..12, Pump)]);
+        assert_eq!(first(30), [(0..30, Radiator)], "not whole fans, so perhaps a strip");
+        assert_eq!(pieces(&zones(PartKind::Memory, &[(10, false)]), None), [(0..10, Memory)]);
+        assert!(pieces(&zones(PartKind::Strip, &[(30, true)]), None).is_empty());
     }
 
     #[test]
