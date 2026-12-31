@@ -88,10 +88,14 @@ pub struct Core {
     look: LightsLook,
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
-    /// Somebody else sets them, so we don't.
+    /// Somebody else sets them, or we may not, so we don't.
     waits: Option<String>,
     /// Read by the thread that talks to OpenRGB. Without it, no colour gets through.
     may_colour: Arc<AtomicBool>,
+    /// Set by that thread: OpenRGB is shown, but may not be told anything.
+    hidden: Arc<AtomicBool>,
+    /// What `hidden` was when we last looked around.
+    saw_hidden: bool,
     ticker: Ticker,
     coloured: JoinSet<(DeviceId, bool)>,
     store: Option<Store>,
@@ -123,6 +127,8 @@ impl Core {
             looks_around_at: Moment::ZERO,
             waits: None,
             may_colour: Arc::default(),
+            hidden: Arc::default(),
+            saw_hidden: false,
             ticker: Ticker::start(),
             coloured: JoinSet::new(),
             store: None,
@@ -184,7 +190,10 @@ impl Core {
         }
         if let Some(LocalService::OpenRgb) = manifest.permissions.local_service {
             let (address, may, answers) = (self.openrgb, self.may_colour.clone(), orders.clone());
-            self.open_desk(&id, Desk::Service, move |questions| service::answer(address, &may, &questions, &answers));
+            let hidden = self.hidden.clone();
+            self.open_desk(&id, Desk::Service, move |questions| {
+                service::answer(address, &may, &hidden, &questions, &answers);
+            });
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
         self.plugins.insert(id.clone(), orders);
@@ -245,10 +254,14 @@ impl Core {
     }
 
     fn look_around(&mut self) {
-        if !self.lights_on || self.now() < self.looks_around_at {
+        // It is set before the plugin hears about such a program, so this is noticed before its devices get a colour.
+        let hidden = self.hidden.load(Ordering::Relaxed);
+        if !self.lights_on || (self.now() < self.looks_around_at && hidden == self.saw_hidden) {
             return;
         }
-        let waits = self.others_light.as_ref().and_then(|others| others());
+        self.saw_hidden = hidden;
+        let others = self.others_light.as_ref().and_then(|others| others());
+        let waits = others.or_else(|| hidden.then(|| service::HIDDEN.to_owned()));
         let shows = waits.is_none();
         self.looks_around_at = self.now() + if shows { LOOKS_CLOSELY_EVERY } else { LOOKS_AROUND_EVERY };
         if waits != self.waits || self.may_colour.load(Ordering::Relaxed) != shows {
