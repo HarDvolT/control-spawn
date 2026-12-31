@@ -8,6 +8,7 @@ use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot};
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::Message;
 use cs_model::{LightSet, LightState};
+use cs_rules::Rule;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until};
@@ -20,6 +21,11 @@ pub enum News {
     Snapshot(Box<Snapshot>),
     /// It said no, in words for the user.
     Refused(String),
+    /// Its answer to a rule that was sent to be saved: the yes, or the words of the no.
+    Saved {
+        rule: Rule,
+        refused: Option<String>,
+    },
     Gone,
     /// It said no to the hello: it speaks another version.
     Differs,
@@ -131,6 +137,8 @@ where
     let mut number = 0;
     let mut waiting = vec![Ask::Hello { protocol: PROTOCOL_VERSION }];
     let mut send_at = Instant::now();
+    // The rules that wait for their answer, by the number of the request.
+    let mut saving: Vec<(u64, Rule)> = Vec::new();
     loop {
         tokio::select! {
             got = reader.read(&mut chunk) => {
@@ -144,9 +152,18 @@ where
                         Message::Notification { params, .. } => News::Snapshot(Box::new(serde_json::from_value(params)?)),
                         // The hello is always the first request.
                         Message::Reply { id: 1, result: Err(_) } => return Ok(End::Differs),
-                        Message::Reply { result: Err(error), .. } => News::Refused(error.message),
+                        Message::Reply { id, result } => {
+                            let refused = result.err().map(|error| error.message);
+                            match saving.iter().position(|(number, _)| *number == id) {
+                                Some(at) => News::Saved { rule: saving.swap_remove(at).1, refused },
+                                None => match refused {
+                                    Some(why) => News::Refused(why),
+                                    None => continue,
+                                },
+                            }
+                        }
                         // A newer core may say more than we know.
-                        Message::Reply { .. } | Message::Request { .. } => continue,
+                        Message::Request { .. } => continue,
                     };
                     if !tell(news) {
                         return Ok(End::NobodyLeft);
@@ -160,6 +177,9 @@ where
             () = sleep_until(send_at), if !waiting.is_empty() => {
                 for ask in waiting.drain(..) {
                     number += 1;
+                    if let Ask::SaveRule(save) = &ask {
+                        saving.push((number, save.rule.clone()));
+                    }
                     writer.write_all(&line::encode(&ask.into_request(number)).map_err(io::Error::other)?).await?;
                 }
                 send_at = Instant::now() + GATHER;
@@ -283,6 +303,43 @@ mod tests {
     fn a_missing_core_is_told_again_and_again() {
         let told: Vec<u32> = (1..=16).filter(|missed| says_gone(*missed)).collect();
         assert_eq!(told, [5, 10, 15]);
+    }
+
+    #[tokio::test]
+    async fn a_saved_rule_gets_its_own_answer() {
+        let rule = |id: &str| -> Rule {
+            let rule = json!({ "id": id, "enabled": true, "when": "pcLocked", "do": { "scene": "Night" }, "then": "stay" });
+            serde_json::from_value(rule).unwrap()
+        };
+        let (ours, theirs) = tokio::io::duplex(4096);
+        let (ask, mut asks) = mpsc::unbounded_channel();
+        for id in ["yes", "no"] {
+            ask.send(Ask::SaveRule(cs_ipc::core::RuleSave { rule: rule(id) })).unwrap();
+        }
+        // Answers the hello and the two rules once all three are there.
+        let core = async move {
+            let (reader, mut writer) = tokio::io::split(theirs);
+            let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(reader));
+            for _ in 0..3 {
+                lines.next_line().await.unwrap().unwrap();
+            }
+            for answer in [r#""id":1,"result":{}"#, r#""id":2,"result":{}"#, r#""id":3,"error":{"code":1,"message":"No."}"#] {
+                writer.write_all(format!("{{\"jsonrpc\":\"2.0\",{answer}}}\n").as_bytes()).await.unwrap();
+            }
+            // Kept open, so the window's end doesn't close first.
+            std::future::pending::<()>().await;
+        };
+        let mut heard = Vec::new();
+        let window = talk(ours, &mut asks, |news| {
+            heard.push(news);
+            heard.len() < 2
+        });
+        tokio::select! {
+            end = window => assert_eq!(end.unwrap(), End::NobodyLeft),
+            () = core => {}
+        }
+        let saved = |id, refused: Option<&str>| News::Saved { rule: rule(id), refused: refused.map(str::to_owned) };
+        assert_eq!(heard, [saved("yes", None), saved("no", Some("No."))]);
     }
 
     /// With the real core on the other end.
