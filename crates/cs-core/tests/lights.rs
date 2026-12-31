@@ -137,7 +137,10 @@ async fn until(door: &Door, wanted: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot>
     if let Ok(found) = timeout(Duration::from_secs(20), snapshots.wait_for(|s| wanted(s))).await {
         return found.unwrap().clone();
     }
-    panic!("too slow: {:#?}", snapshots.borrow().lights);
+    // On one line, and what differs between the steps first: a long report gets cut off.
+    let last = snapshots.borrow();
+    let connectors = last.lights.as_ref().map(|lights| &lights.connectors);
+    panic!("too slow. Connectors: {connectors:?}. Plugins: {:?}. Devices: {:?}", last.plugins, last.devices);
 }
 
 fn manifest() -> Manifest {
@@ -645,6 +648,8 @@ async fn a_connector_is_told_once_and_again_only_to_an_openrgb_that_forgot() {
         state.talks.as_mut().unwrap().write_all(&theirs::packet(0, 100, &[])).unwrap();
     }
     door.ask(say(2, 30)).await.unwrap();
+    // Apart from the wait below, so that a failure says whether the message got out at all.
+    eventually("the held message never reached OpenRGB", || told().len() > 3).await;
     until(&door, |s| connector(s) == Some(Some((30, Tried::Taken)))).await;
     assert_eq!(told()[3..], [(0, 2, 30)]);
 

@@ -11,6 +11,7 @@
 //! [`tcp`], [`Running`] and [`protected`] tell it which program is behind a port, and who could have changed that
 //! program.
 //!
+//! [`guardian_pipe`] makes the pipe between the guardian and the core, and each asks who is at the other end.
 //! [`session`] reads what the user's rules go by: the programs, the lock and the time.
 //!
 //! On other systems the crate is empty.
@@ -57,6 +58,8 @@ pub use boxed::{Boxed, Process};
 pub use container::forget;
 #[cfg(windows)]
 pub use pipe::window_pipe;
+#[cfg(windows)]
+pub use pipe::{account, client_process, guardian_pipe, guardian_pipe_as, server_process};
 #[cfg(windows)]
 pub use running::Running;
 #[cfg(windows)]
