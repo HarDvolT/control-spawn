@@ -614,7 +614,7 @@ impl Shown {
         Duration::from_secs(24 * 60 * 60) + self.opened.elapsed()
     }
 
-    /// Writes down what is wrong now, and sends the Windows notices that are due.
+    /// Writes down what is wrong now, and sends the Windows notice that is due.
     fn ring(&self, state: &State) {
         let now = self.clock();
         let due = {
@@ -623,11 +623,11 @@ impl Shown {
             log.update(state, now, muted)
         };
         // Not under the lock: Windows may run the window's own events while it sends.
-        if let Some(notifier) = self.notifier.as_ref().filter(|_| !self.pretends()) {
-            for notice in due {
-                let failed = notifier.show(&notice).is_err();
-                self.bell().failed = failed;
-            }
+        if let Some(notice) = due
+            && let Some(notifier) = self.notifier.as_ref().filter(|_| !self.pretends())
+        {
+            let failed = notifier.show(&notice).is_err();
+            self.bell().failed = failed;
         }
     }
 

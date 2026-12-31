@@ -126,7 +126,7 @@ mod tests {
         let (to, mut log) = (Pretend::default(), Log::default());
         let state = demo::in_state("fan-stopped", "Gaming").unwrap();
         for second in 0..60 {
-            for notice in log.update(&state, Duration::from_secs(second), &Muted::default()) {
+            if let Some(notice) = log.update(&state, Duration::from_secs(second), &Muted::default()) {
                 to.show(&notice).unwrap();
             }
         }
