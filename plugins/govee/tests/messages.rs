@@ -3,7 +3,7 @@
 
 use std::net::IpAddr;
 
-use controlspawn_govee::*;
+use govee::*;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
