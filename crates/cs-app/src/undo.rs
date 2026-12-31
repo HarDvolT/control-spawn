@@ -1,6 +1,7 @@
 //! Ten seconds to take back a change of a look, a lamp or a scene.
 //!
-//! There is no way in here to say anything about a plug or about heat: [`Revert`] only knows lights.
+//! There is no way in here to say anything about a plug or about heat: [`Revert`] only knows lights. A lamp that can also
+//! cut the power or heat isn't offered at all.
 
 use std::time::{Duration, Instant};
 
@@ -29,7 +30,7 @@ pub enum Revert {
 pub struct Step {
     /// Changes of the same control count as one.
     key: String,
-    /// The line that says what is taken back.
+    /// The line that says what was changed.
     pub line: String,
     pub revert: Revert,
 }
@@ -112,7 +113,7 @@ pub fn scene(before: &State, after: &State, name: &str) -> Option<Step> {
     let same = before.lighting == after.lighting && before.lamps == after.lamps && before.automations == after.automations;
     (!same).then(|| Step {
         key: "scene".into(),
-        line: format!("Takes back the {name} scene."),
+        line: format!("{name} scene is on."),
         revert: Revert::Scene(Box::new(before.clone())),
     })
 }
@@ -134,17 +135,17 @@ pub fn look(before: &State, part: Option<Light>, change: Option<&Change>, preten
     }
     let name = part.and_then(|part| PARTS.iter().position(|p| *p == part)).map_or("the whole PC", |i| PART_NAMES[i]);
     let (field, line) = match change {
-        None => ("follow", format!("Takes back: {name} follows the whole PC.")),
+        None => ("follow", format!("{name} follows the whole PC.")),
         Some(change) => {
             let (field, what) = match change {
-                Change { effect: Some(_), .. } => ("effect", "effect"),
-                Change { color: Some(_), .. } => ("colour", "colour"),
-                Change { brightness: Some(_), .. } => ("brightness", "brightness"),
-                _ => ("speed", "speed"),
+                Change { effect: Some(_), .. } => ("effect", "Effect"),
+                Change { color: Some(_), .. } => ("colour", "Colour"),
+                Change { brightness: Some(_), .. } => ("brightness", "Brightness"),
+                _ => ("speed", "Speed"),
             };
             // A change of the whole PC throws the parts' own looks away, and undo brings them back.
-            let parts = if part.is_none() && any_own { ", and the parts' own looks" } else { "" };
-            (field, format!("Takes back the {what} of {name}{parts}."))
+            let parts = if part.is_none() && any_own { ". The parts' own looks are gone" } else { "" };
+            (field, format!("{what} of {name} changed{parts}."))
         }
     };
     let revert = if pretend {
@@ -171,12 +172,16 @@ fn core_looks(lights: &wire::Lights, part: Option<Light>) -> Vec<Ask> {
 /// A change of a lamp. None when it changes nothing, or when nobody knows what it showed before.
 pub fn lamp(before: &State, device: &devices::Device, change: &LampChange) -> Option<Step> {
     let shown = device.panel.lamp.as_ref()?;
+    if !devices::only_a_lamp(before, &shown.which) {
+        return None;
+    }
     let name = &device.row.name;
     let (field, line) = match change {
-        LampChange { on: Some(on), .. } => ("power", format!("Takes back turning {name} {}.", if *on { "on" } else { "off" })),
-        LampChange { brightness: Some(_), .. } => ("brightness", format!("Takes back the brightness of {name}.")),
-        LampChange { colour: Some(_), .. } => ("colour", format!("Takes back the colour of {name}.")),
-        _ => ("match", format!("Takes back how {name} follows the PC.")),
+        LampChange { on: Some(on), .. } => ("power", format!("{name} is {}.", if *on { "on" } else { "off" })),
+        LampChange { brightness: Some(_), .. } => ("brightness", format!("Brightness of {name} changed.")),
+        LampChange { colour: Some(_), .. } => ("colour", format!("Colour of {name} changed.")),
+        LampChange { matches_pc: Some(true), .. } => ("match", format!("{name} follows the PC.")),
+        _ => ("match", format!("{name} no longer follows the PC.")),
     };
     let (key, revert) = match &shown.which {
         Which::Service(at) => {
@@ -247,7 +252,7 @@ mod tests {
         let mut undo = Undo::default();
         undo.offer(step.clone(), start);
         undo.expire(start + FOR - Duration::from_millis(1));
-        assert_eq!(undo.line(), "Takes back the colour of the whole PC.");
+        assert_eq!(undo.line(), "Colour of the whole PC changed.");
         undo.expire(start + FOR);
         assert_eq!(undo.line(), "");
         assert_eq!(undo.take(start + FOR), None);
@@ -276,7 +281,7 @@ mod tests {
         undo.offer(lamp(&state, &device, &dim(0.5)).unwrap(), start);
         let off = LampChange { on: Some(false), ..LampChange::default() };
         undo.offer(lamp(&state, &device, &off).unwrap(), start);
-        assert_eq!(undo.line(), "Takes back turning Room lamp off.");
+        assert_eq!(undo.line(), "Room lamp is off.");
         assert_eq!(lamp(&state, &device, &dim(0.7)), None, "no change, nothing to take back");
     }
 
@@ -285,14 +290,14 @@ mod tests {
         let mut state = demo::state("Movie");
         let before = state.lighting.clone();
         let step = look(&state, Some(Light::Pump), None, true).unwrap();
-        assert_eq!(step.line, "Takes back: Pump follows the whole PC.");
+        assert_eq!(step.line, "Pump follows the whole PC.");
         lighting::follow(&mut state.lighting, Light::Pump);
         assert_ne!(state.lighting, before);
         apply(step.revert, &mut state);
         assert_eq!(state.lighting, before);
 
         let every = look(&state, None, Some(&paint("#000009")), true).unwrap();
-        assert!(every.line.ends_with("and the parts' own looks."), "{}", every.line);
+        assert!(every.line.ends_with("The parts' own looks are gone."), "{}", every.line);
         lighting::change(&mut state.lighting, None, &paint("#000009"));
         apply(every.revert, &mut state);
         assert_eq!(state.lighting, before);
@@ -335,6 +340,22 @@ mod tests {
         undo.offer(every, Instant::now());
         undo.forget_core();
         assert_eq!(undo.line(), "");
+    }
+
+    #[test]
+    fn a_lamp_that_also_switches_power_or_heats_is_not_offered() {
+        for (more, offered) in [(None, true), (Some("switch@1"), false), (Some("appliance@1"), false)] {
+            let mut state = demo::state("Gaming");
+            let capabilities: Vec<&str> = std::iter::once("light@1").chain(more).collect();
+            let lamp_there = json!({ "id": "com.example.lamp:1", "name": "Heat lamp", "capabilities": capabilities,
+                "health": "online", "light": { "on": true, "brightness": 40 } });
+            state.core.as_mut().unwrap().devices.push(serde_json::from_value(lamp_there).unwrap());
+            let device = devices::all(&state).into_iter().find(|d| d.row.name == "Heat lamp").unwrap();
+            assert!(device.panel.lamp.is_some());
+            for change in [dim(0.1), LampChange { on: Some(false), ..LampChange::default() }] {
+                assert_eq!(lamp(&state, &device, &change).is_some(), offered, "{more:?}");
+            }
+        }
     }
 
     #[test]

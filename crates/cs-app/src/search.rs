@@ -127,6 +127,12 @@ pub fn entries(state: &State, pretend: bool) -> Vec<Entry> {
         }
         let name = device.row.name.clone();
         let title = format!("Turn {} {name}", if lamp.on { "off" } else { "on" });
+        if !devices::only_a_lamp(state, &lamp.which) {
+            let go = Go::Device { desk: false, at, name };
+            let note = "It is more than a lamp, so this only opens it.";
+            all.push(entry(title, "Opens its page", "lamp light switch", go).noted(note));
+            continue;
+        }
         all.push(entry(title, "Command", "lamp light switch", Go::Lamp { at, name, on: !lamp.on }));
     }
     let locked = !health::lights_locked(state).is_empty();
@@ -302,6 +308,8 @@ pub fn nothing(state: &State) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::demo;
 
@@ -362,6 +370,21 @@ mod tests {
             assert_eq!(row.kind, "Opens its page", "{typed}");
             assert!(matches!(row.go, Go::Device { desk: false, .. }), "{typed}");
             assert!(!row.note.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_lamp_that_also_switches_power_or_heats_only_opens_its_page() {
+        for (more, command) in [(json!([]), true), (json!(["switch@1"]), false), (json!(["appliance@1"]), false)] {
+            let mut state = demo::state("Gaming");
+            let mut lamp = json!({ "id": "com.example.lamp:1", "name": "Heat lamp", "capabilities": ["light@1"],
+                "health": "online", "light": { "on": false, "brightness": 40 } });
+            lamp["capabilities"].as_array_mut().unwrap().extend(more.as_array().unwrap().clone());
+            state.core.as_mut().unwrap().devices.push(serde_json::from_value(lamp).unwrap());
+            let row = find(entries(&state, false), "turn on heat lamp").remove(0);
+            assert_eq!(row.title, "Turn on Heat lamp");
+            assert_eq!(matches!(row.go, Go::Lamp { .. }), command, "{more}");
+            assert_eq!(matches!(row.go, Go::Device { desk: false, .. }), !command, "{more}");
         }
     }
 

@@ -77,7 +77,7 @@ export component MainWindow inherits Window {
     callback search-typed(string);
     callback search-step(int);
     callback search-run(int);
-    in property <string> undo; // the line that says what is taken back, or empty
+    in property <string> undo; // the line that says what can be taken back, or empty
     callback take-back();
     callback undo-tick();
     in property <[string]> part-names;
@@ -493,7 +493,7 @@ export component MainWindow inherits Window {
                         Image {
                             width: 26px;
                             height: 26px;
-                            source: @image-url("icons/shield.svg");
+                            source: root.safety-mood == 0 ? @image-url("icons/shield.svg") : @image-url("icons/shield-plain.svg"); // no tick for what nobody knows
                             colorize: root.safety-mood == 0 ? Look.ok : root.safety-mood == 1 ? Look.muted : Look.bad;
                         }
                     }
@@ -680,7 +680,7 @@ export component MainWindow inherits Window {
                 alignment: center;
                 horizontal-stretch: 1;
                 accessible-role: text;
-                accessible-label: root.undo + " Press Control and Z, or the Undo button.";
+                accessible-label: root.undo + " To take it back, press Control and Z, or the Undo button.";
                 Label { text: root.undo; font-weight: 500; wrap: word-wrap; overflow: clip; }
             }
             Button { text: "Undo"; main: true; clicked => { root.take-back(); keys.focus(); } }
