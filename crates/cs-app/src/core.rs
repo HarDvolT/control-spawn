@@ -129,11 +129,13 @@ fn gather(waiting: &mut Vec<Ask>, ask: Ask) {
         *set = merged(set.get(), newer.get());
         return;
     }
-    if let (Some(Ask::SetLights { on, look }), Ask::SetLights { on: now, look: newer }) = (waiting.last_mut(), &ask) {
-        (*on, *look) = (*now, newer.clone());
-        return;
+    // For the lights, each of these says all there is to say, so the newest is enough.
+    match (waiting.last_mut(), &ask) {
+        (Some(last @ Ask::SetLights { .. }), Ask::SetLights { .. })
+        | (Some(last @ Ask::SetEveryPart(_)), Ask::SetEveryPart(_)) => *last = ask,
+        (Some(Ask::SetPart(old)), Ask::SetPart(new)) if old.part == new.part => old.look.clone_from(&new.look),
+        _ => waiting.push(ask),
     }
-    waiting.push(ask);
 }
 
 fn merged(old: &LightState, new: &LightState) -> LightSet {
@@ -161,7 +163,7 @@ async fn open() -> io::Result<tokio::io::DuplexStream> {
 
 #[cfg(test)]
 mod tests {
-    use cs_ipc::core::{Lights, LightsLook};
+    use cs_ipc::core::{EveryPart, LightPart, Lights, LightsLook, PartLook};
     use serde_json::json;
 
     use super::*;
@@ -187,6 +189,14 @@ mod tests {
         }
         let last = Ask::SetLights { on: true, look: LightsLook { brightness: 0.3, ..LightsLook::default() } };
         assert_eq!((waiting.len(), waiting.last()), (4, Some(&last)));
+        // Two parts don't become one, and neither do a part and all of them.
+        let part =
+            |part, brightness| Ask::SetPart(PartLook { part, look: Some(LightsLook { brightness, ..LightsLook::default() }) });
+        let every = |brightness| Ask::SetEveryPart(EveryPart { look: LightsLook { brightness, ..LightsLook::default() } });
+        for ask in [part(LightPart::Pump, 0.1), part(LightPart::Pump, 0.2), part(LightPart::Board, 0.3), every(0.4), every(0.5)] {
+            gather(&mut waiting, ask);
+        }
+        assert_eq!(waiting[4..], [part(LightPart::Pump, 0.2), part(LightPart::Board, 0.3), every(0.5)]);
     }
 
     #[test]
@@ -220,7 +230,8 @@ mod tests {
             heard.len() < 2
         });
         assert_eq!(end.await.unwrap(), End::NobodyLeft);
-        let lights = Lights { on: false, look: LightsLook::default(), waits: None };
+        let look = LightsLook::default();
+        let lights = Lights { on: false, look, own: Default::default(), parts: Vec::new(), waits: None };
         let first = Snapshot { lights: Some(lights), ..Snapshot::default() };
         assert_eq!(heard, [News::Snapshot(first), News::Refused("That device isn't there any more.".into())]);
         core.abort();

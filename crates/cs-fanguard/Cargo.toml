@@ -1,0 +1,19 @@
+[package]
+name = "cs-fanguard"
+description = "Decides when the fan watchdog takes the fans from the guardian and hands them to the BIOS. No driver, thread, clock or files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-hw-nct67xx.workspace = true
+cs-hw-sensors.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

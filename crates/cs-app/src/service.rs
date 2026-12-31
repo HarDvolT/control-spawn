@@ -1,6 +1,7 @@
 //! Listens to today's service on its app pipe, and keeps trying when it isn't there.
 
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cs_ipc::app::{Client, Command, FromService, Request};
@@ -8,6 +9,7 @@ use cs_ipc::line::{self, LineDecoder};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{sleep, timeout};
 
+use crate::history::History;
 use crate::state::State;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +68,8 @@ where
         pipe.write_all(&line::encode(&request).map_err(io::Error::other)?).await?;
     }
     let (mut lines, mut chunk) = (LineDecoder::with_limit(LONGEST_LINE), vec![0; 64 * 1024]);
+    // Each connection starts with the whole history again.
+    let mut history = Arc::<History>::default();
     loop {
         let got = timeout(SILENCE, pipe.read(&mut chunk)).await??;
         if got == 0 {
@@ -75,7 +79,10 @@ where
         while let Some(line) = lines.next_line().map_err(io::Error::other)? {
             match FromService::parse(&line) {
                 Ok(FromService::State(state)) => {
-                    let state = serde_json::from_value(state).map_err(io::Error::other)?;
+                    let mut state: State = serde_json::from_value(state).map_err(io::Error::other)?;
+                    let samples = std::mem::take(&mut state.samples);
+                    Arc::make_mut(&mut history).take(&samples, state.history_is_delta, &state.timestamp);
+                    state.history = history.clone();
                     if !tell(state) {
                         return Ok(End::NobodyLeft);
                     }
@@ -132,6 +139,30 @@ mod tests {
         assert_eq!(temperatures, [Some(48.3), None], "a missing reading is missing, not 0");
         let asked = service.await.unwrap();
         assert_eq!(asked[1], r#"{"id":2,"command":"subscribe"}"#);
+    }
+
+    #[tokio::test]
+    async fn the_history_grows_from_message_to_message() {
+        let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+        let line = |second: u32, delta: bool| {
+            let time = format!("2026-12-30T09:00:0{second}+00:00");
+            format!(
+                "{{\"type\":\"state\",\"timestamp\":\"{time}\",\"historyIsDelta\":{delta},\
+                 \"history\":[{{\"timestamp\":\"{time}\",\"cpuTemp\":4{second}}}]}}\n"
+            )
+        };
+        // Both fit in the pipe's buffer, so nobody has to read while they are written.
+        theirs.write_all(format!("{}{}", line(1, false), line(2, true)).as_bytes()).await.unwrap();
+        let mut states = Vec::new();
+        let end = listen(ours, |state| {
+            states.push(state);
+            states.len() < 2
+        });
+        assert_eq!(end.await.unwrap(), End::NobodyLeft);
+        let highest = |state: &State| crate::history::page(state, Default::default(), Default::default()).chart.highest;
+        assert_eq!(highest(&states[0]), "Highest 41 °C, just now");
+        assert_eq!(highest(&states[1]), "Highest 42 °C, just now");
+        assert!(states[1].history != states[0].history && states[1].samples.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,0 +1,33 @@
+name: Fans, long run
+# 100,000 days of pretend time for the guardian and FanGuard, on a pretend chip. Far too long for every push, and it takes a
+# whole processor, so it runs here when asked, or when a pull request changes this file.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/fans-long-run.yml]
+permissions:
+  contents: read
+concurrency:
+  group: fans-long-run-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  days:
+    strategy:
+      # Each part stops at its first bad day. The other parts may find other ones.
+      fail-fast: false
+      # The machines are few, and the usual checks need some too.
+      max-parallel: 5
+      matrix:
+        first: [1, 10001, 20001, 30001, 40001, 50001, 60001, 70001, 80001, 90001]
+    name: 10,000 days from seed ${{ matrix.first }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --locked --release -p cs-guardian --test long_run days -- --nocapture
+        env:
+          CS_LONG_RUN: 10000
+          CS_LONG_RUN_FIRST: ${{ matrix.first }}
