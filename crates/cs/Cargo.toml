@@ -1,6 +1,6 @@
 [package]
 name = "cs"
-description = "The tool for plugin authors: makes a new plugin, and tests one the way the app would talk to it."
+description = "The tool for plugin authors: makes a new plugin, and tests one the way the app would talk to it. Also `cs migrate`."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cs-import.workspace = true
 cs-ipc.workspace = true
 cs-model.workspace = true
 # No sandbox here: an author tries their own program, on any system.

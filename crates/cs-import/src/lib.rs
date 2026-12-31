@@ -24,6 +24,8 @@ pub use app::{
     WidgetSize, app_settings, led_presets, widgets,
 };
 pub use fans::{FanMode, FanPoint, FanResponse, MeasuredFan, RpmPoint, SavedFan, SavedFans, TemperatureSource, fan_rpm};
+/// The most text one file may hold. A caller needs to read no more than one byte past it.
+pub use json::MAX_BYTES as MAX_FILE_BYTES;
 pub use kitchen::{Cook, CookEnd, cooks};
 pub use lamps::{Follow, Lamp, LampLook, LeftLamp, Transport, lamps_left};
 pub use lights::{

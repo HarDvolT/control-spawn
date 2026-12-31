@@ -1069,6 +1069,7 @@ dependencies = [
 name = "cs"
 version = "0.0.0"
 dependencies = [
+ "cs-import",
  "cs-ipc",
  "cs-model",
  "cs-plugin-host",
@@ -1139,6 +1140,16 @@ name = "cs-history"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "cs-hw-nct67xx"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.27",
 ]
 
@@ -1276,6 +1287,20 @@ dependencies = [
  "cs-scene-file",
  "image",
  "proptest",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "cs-updater"
+version = "0.0.0"
+dependencies = [
+ "cs-model",
+ "minisign-verify",
+ "proptest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
  "thiserror 2.0.27",
 ]
 
@@ -2123,6 +2148,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
 dependencies = [
  "gl_generator",
+]
+
+[[package]]
+name = "govee"
+version = "0.1.0"
+dependencies = [
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "semver",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
 ]
 
 [[package]]

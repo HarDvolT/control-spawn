@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{self, Message, RpcError};
 use cs_model::{
-    Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Zones, turns_text,
+    Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones, turns_text,
 };
 use cs_plugin_protocol::manifest::Manifest;
 use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, LogLevel, ToHost, ToPlugin, params};
@@ -91,6 +91,10 @@ pub enum Event {
         device: DeviceId,
         state: Appliance,
     },
+    Switch {
+        device: DeviceId,
+        state: Switch,
+    },
     Zones {
         device: DeviceId,
         state: Zones,
@@ -108,7 +112,8 @@ pub enum Event {
         id: u64,
         ask: Ask,
     },
-    /// The end of a call made with [`Session::light`], [`Session::colors`] or [`Session::discover`].
+    /// The end of a call made with [`Session::light`], [`Session::colors`], [`Session::switch_off`] or
+    /// [`Session::discover`].
     Answered {
         call: u64,
         result: Result<(), RpcError>,
@@ -290,6 +295,16 @@ impl Session {
             return Err(RpcError::new(code::OFFLINE, "Those lights aren't there."));
         }
         self.call(ToPlugin::Colors, &msg::Colors { device: device.local().to_owned(), colors }, now + limits::REPLY_WITHIN)
+    }
+
+    /// Turns a plug off. There is nothing to turn one on with. The answer comes as [`Event::Answered`] with this number.
+    pub fn switch_off(&mut self, device: &DeviceId, now: Moment) -> Result<u64, RpcError> {
+        let known = self.devices.get(device.local()).filter(|d| d.id == *device);
+        if !known.is_some_and(|d| d.capabilities.contains(&CapabilityKind::Switch)) {
+            return Err(RpcError::new(code::OFFLINE, "That plug isn't there."));
+        }
+        let off = msg::SwitchOff { device: device.local().to_owned() };
+        self.call(ToPlugin::SwitchOff, &off, now + limits::REPLY_WITHIN)
     }
 
     /// "Find devices". What it finds comes as [`Event::Added`].
@@ -505,6 +520,7 @@ impl Session {
                     CapabilityKind::Pointer => self.events.push_back(Event::Pointer { device, state: params(state)? }),
                     CapabilityKind::Network => self.events.push_back(Event::Network { device, state: params(state)? }),
                     CapabilityKind::Appliance => self.events.push_back(Event::Appliance { device, state: params(state)? }),
+                    CapabilityKind::Switch => self.events.push_back(Event::Switch { device, state: params(state)? }),
                     CapabilityKind::Zones => self.events.push_back(Event::Zones { device, state: params(state)? }),
                     other => return Err(RpcError::new(code::NOT_ALLOWED, format!("{other} can't be shown yet."))),
                 }
@@ -545,7 +561,7 @@ impl Session {
         match waiting.method {
             ToPlugin::Initialize => self.hello(result),
             ToPlugin::Ping => self.liveness.answered(),
-            ToPlugin::Discover | ToPlugin::DeviceCommand | ToPlugin::Colors => {
+            ToPlugin::Discover | ToPlugin::DeviceCommand | ToPlugin::Colors | ToPlugin::SwitchOff => {
                 let result = match result {
                     Ok(_) => Ok(()),
                     Err(e) => Err(RpcError::new(e.code, self.text(&e.message, 200))),
