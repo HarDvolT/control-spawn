@@ -301,6 +301,53 @@ fn a_guard_that_says_nothing_for_five_seconds_is_ended_and_another_started() {
     untouched(&world);
 }
 
+/// Seconds from the next start of a FanGuard until it is ended.
+fn ended_after(world: &mut World) -> u32 {
+    let (starts, ends) = (world.count("start"), world.count("end"));
+    while world.count("start") == starts {
+        world.step();
+    }
+    let mut seconds = 0;
+    while world.count("end") == ends {
+        world.step();
+        seconds += 1;
+        assert!(seconds < 60);
+    }
+    seconds
+}
+
+#[test]
+fn the_first_word_gets_more_time_after_each_guard_that_said_nothing() {
+    let mut world = mute();
+    assert_eq!([(); 5].map(|()| ended_after(&mut world)), [5, 10, 20, 30, 30]);
+    untouched(&world);
+}
+
+/// A PC on which each FanGuard needs 8 s for its first word. With a fixed limit of 5 s its fans would never be given back.
+#[test]
+fn a_slow_pc_gets_its_guard_on_the_second_try_and_stays_slow() {
+    let mut world = World::driving();
+    world.restart();
+    (world.guard.gets_ready, world.guard.says_waiting) = (false, false);
+    assert_eq!(ended_after(&mut world), 5);
+    while world.count("start") < 3 {
+        world.step();
+    }
+    world.run(8);
+    world.guard.gets_ready = true;
+    assert_eq!(world.run(20).state, State::Driving);
+    // It was slow, so the next one gets as long at once.
+    world.guard.alive = false;
+    world.guard.gets_ready = false;
+    assert_eq!(ended_after(&mut world), 10);
+    // One that is quick puts it back.
+    world.guard.gets_ready = true;
+    assert_eq!(world.run(40).state, State::Driving);
+    world.guard.alive = false;
+    world.guard.gets_ready = false;
+    assert_eq!(ended_after(&mut world), 5);
+}
+
 #[test]
 fn a_guard_that_says_waiting_is_left_alone() {
     let mut world = World::new(two_fans());
@@ -356,6 +403,74 @@ fn a_restore_waits_for_the_answer_to_armed() {
     world.guard.answers_armed = true;
     assert!(!world.run(60).earlier_speeds);
     assert_eq!(world.guardian.state(), State::Driving);
+}
+
+/// FanGuard has put the BIOS values back, and the guardian finds the file busy for a moment. 100% on every fan would stay
+/// until a restart.
+#[test]
+fn a_baseline_that_is_busy_for_a_moment_is_not_a_lost_one() {
+    let mut world = World::driving();
+    world.restart();
+    world.chip.regs = bios();
+    for header in CurveHeader::ALL {
+        world.guardian.set_fan(header, FanSetting::Bios).unwrap();
+    }
+    world.clear_log();
+    world.step();
+    let saved = std::mem::replace(&mut world.store.baseline, Stored::Unreadable);
+    world.run(2);
+    world.store.baseline = saved;
+    let report = world.run(5);
+    assert_eq!((report.state, report.restart_needed), (State::ReadOnly(Reason::NoHeaders), false));
+    untouched(&world);
+    assert_eq!(world.chip.regs, bios());
+}
+
+#[test]
+fn a_baseline_that_stays_unreadable_counts_as_lost_after_two_seconds() {
+    let mut world = World::driving();
+    world.restart();
+    world.store.baseline = Stored::Unreadable;
+    world.clear_log();
+    assert!(!world.run(2).restart_needed);
+    assert_eq!(world.count("start"), 0);
+    let report = world.run(4);
+    assert!(report.restart_needed);
+    assert_eq!(world.chip.regs, [FULL; 7]);
+    assert_eq!(world.store.baseline, Stored::Unreadable, "nothing is saved over it");
+}
+
+/// The guardian was held up after it sent `armed`. FanGuard answered in time, and takes over by now.
+#[test]
+fn an_answer_to_armed_that_is_seen_three_seconds_late_does_not_count() {
+    let mut restoring = World::driving();
+    restoring.restart();
+    restoring.run(2);
+    let ours = restoring.chip.regs;
+    for mut world in [armed_to_drive(), restoring] {
+        world.clear_log();
+        world.now += Duration::from_secs(2);
+        assert_eq!(world.step().fault, Some(Fault::GuardSilent));
+        assert_eq!(world.count("end"), 1);
+        untouched(&world);
+        assert_eq!(world.run(30).state, State::Driving);
+    }
+    assert_ne!(ours, bios());
+}
+
+/// Both files go between the `armed` of a restore and its answer.
+#[test]
+fn a_mark_is_saved_before_the_first_write_also_when_a_restore_armed_the_guard() {
+    let mut world = World::driving();
+    world.restart();
+    world.run(2);
+    (world.store.baseline, world.store.mark) = (Stored::Missing, Stored::Missing);
+    world.clear_log();
+    world.run(30);
+    assert_eq!(world.guardian.state(), State::Driving);
+    let log = world.log.borrow();
+    let at = |what: &str| log.iter().position(|line| line.starts_with(what));
+    assert!(at("save mark").is_some() && at("save mark") < at("write"), "{log:?}");
 }
 
 /// Armed to drive, and the answer hasn't been acted on.

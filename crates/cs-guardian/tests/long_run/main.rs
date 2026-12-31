@@ -65,7 +65,9 @@ impl Pc {
         (disk.full, disk.folder_open, disk.foreign_owner) = (0, 0, 0);
         (disk.baseline_unreadable, disk.mark_unreadable) = (0, 0);
         let guards = &mut self.guards;
-        (guards.start_broken, guards.slow_start, guards.lag_until, guards.unkillable) = (0, 0, 0, 0);
+        (guards.start_broken, guards.lag_until, guards.unkillable) = (0, 0, 0);
+        // Not zero: a fan left wrong before now had the longer time.
+        guards.slow_start = guards.slow_start.min(self.now);
         for guard in &mut guards.list {
             guard.frozen = 0;
             guard.fuse.set(u32::MAX);
