@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::PartKind;
+use crate::text::without_marks;
 
 /// More than any device has.
 pub const MOST_ZONES: usize = 64;
@@ -34,6 +35,9 @@ pub struct Zone {
     pub name: String,
     /// 0 for a connector when nobody said yet how many lights hang on it.
     pub lights: u16,
+    /// Only for a connector, where the user has to say how many lights hang on it: the most it can have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -44,10 +48,13 @@ struct RawZones {
 }
 
 impl Zones {
-    pub fn new(part: PartKind, zones: Vec<Zone>) -> Result<Self, BadZones> {
+    pub fn new(part: PartKind, mut zones: Vec<Zone>) -> Result<Self, BadZones> {
         let lights: usize = zones.iter().map(|zone| usize::from(zone.lights)).sum();
         if !(1..=MOST_ZONES).contains(&zones.len()) || lights > MOST_LIGHTS {
             return Err(BadZones::TooMany);
+        }
+        for zone in &mut zones {
+            zone.name = without_marks(std::mem::take(&mut zone.name));
         }
         let fits = |zone: &Zone| (1..=80).contains(&zone.name.chars().count()) && !zone.name.chars().any(char::is_control);
         if zones.iter().all(fits) { Ok(Self { part, zones }) } else { Err(BadZones::Name) }
@@ -74,8 +81,15 @@ mod tests {
     /// What the schema can't say.
     #[test]
     fn all_lights_count_together() {
-        let zone = |lights| Zone { name: "Connector".into(), lights };
+        let zone = |lights| Zone { name: "Connector".into(), lights, most: Some(1024) };
         assert_eq!(Zones::new(PartKind::Board, vec![zone(1000), zone(24)]).unwrap().lights(), 1024);
         assert_eq!(Zones::new(PartKind::Board, vec![zone(1000), zone(25)]), Err(BadZones::TooMany));
+    }
+
+    #[test]
+    fn a_zone_name_cannot_turn_the_text_around() {
+        let zone = |name: &str| vec![Zone { name: name.into(), lights: 1, most: None }];
+        assert_eq!(Zones::new(PartKind::Board, zone("Logo\u{202e}")).unwrap().zones()[0].name, "Logo");
+        assert_eq!(Zones::new(PartKind::Board, zone("\u{200f}")), Err(BadZones::Name));
     }
 }

@@ -1,16 +1,15 @@
-//! Reads which lights OpenRGB knows, and keeps the list right. It never changes a light: the app wouldn't let such a
-//! message through yet, because today's app still colours them.
+//! Reads which lights OpenRGB knows, keeps the list right, and passes on the colours that the app sends.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use cs_plugin_sdk::prelude::{self as sdk, CapabilityKind, Device, HealthState, Host, LogLevel, PartKind, Plugin};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::{Client, Controller, Error, Event};
+use crate::{Client, Controller, Error, Event, Rgb};
 
 /// OpenRGB doesn't wait for us, so somebody has to look whether it said that its list changed.
 const LISTENS_EVERY: Duration = Duration::from_secs(2);
@@ -22,7 +21,14 @@ const LIST_SETTLES: Duration = Duration::from_secs(1);
 pub struct OpenRgb {
     calls_again_after: Duration,
     now: Arc<Notify>,
-    watch: Option<JoinHandle<()>>,
+    watch: Option<(JoinHandle<()>, mpsc::Sender<Frame>)>,
+}
+
+/// The colours of one device, on their way to the task that has the connection.
+struct Frame {
+    device: String,
+    colors: Vec<Rgb>,
+    done: oneshot::Sender<sdk::Result<()>>,
 }
 
 impl Default for OpenRgb {
@@ -43,25 +49,35 @@ impl Plugin for OpenRgb {
 
     async fn discover(&mut self, host: &Host) -> sdk::Result<()> {
         self.now.notify_one();
-        if self.watch.as_ref().is_none_or(JoinHandle::is_finished) {
-            self.watch = Some(tokio::spawn(watch(host.clone(), self.now.clone(), self.calls_again_after)));
+        if self.watch.as_ref().is_none_or(|(watch, _)| watch.is_finished()) {
+            // The app sends the next colours after the answer to these, so there is never a queue.
+            let (send, frames) = mpsc::channel(1);
+            self.watch = Some((tokio::spawn(watch(host.clone(), self.now.clone(), frames, self.calls_again_after)), send));
         }
         Ok(())
     }
 
+    async fn colors(&mut self, _host: &Host, device: &str, colors: &[sdk::Rgb]) -> sdk::Result<()> {
+        let Some((_, frames)) = &self.watch else { return Err(sdk::Error::Offline) };
+        let (done, sent) = oneshot::channel();
+        let colors = colors.iter().map(|c| Rgb { r: c.r, g: c.g, b: c.b }).collect();
+        frames.send(Frame { device: device.into(), colors, done }).await.map_err(|_| sdk::Error::Offline)?;
+        sent.await.unwrap_or(Err(sdk::Error::Offline))
+    }
+
     async fn stop(&mut self) {
-        if let Some(watch) = self.watch.take() {
+        if let Some((watch, _)) = self.watch.take() {
             watch.abort();
         }
     }
 }
 
-async fn watch(host: Host, now: Arc<Notify>, calls_again_after: Duration) {
-    let mut lights = Lights { host: &host, known: BTreeSet::new() };
+async fn watch(host: Host, now: Arc<Notify>, mut frames: mpsc::Receiver<Frame>, calls_again_after: Duration) {
+    let mut lights = Lights { host: &host, known: BTreeSet::new(), here: Vec::new(), shown: BTreeMap::new() };
     let mut oldest = false;
     let mut said = String::new();
     loop {
-        let Err(why) = follow(&host, &now, &mut lights, oldest).await;
+        let Err(why) = follow(&host, &now, &mut frames, &mut lights, oldest).await;
         // The oldest OpenRGB doesn't answer a greeting, so that one is left out the next time.
         oldest = !oldest && why == Trouble::Protocol(Error::NoGreeting);
         if oldest {
@@ -77,8 +93,15 @@ async fn watch(host: Host, now: Arc<Notify>, calls_again_after: Duration) {
             host.log(LogLevel::Warning, words.clone()).await;
             said = words;
         }
-        // Too long is the normal case.
-        let _ = timeout(calls_again_after, now.notified()).await;
+        let again = Instant::now() + calls_again_after;
+        loop {
+            tokio::select! {
+                () = now.notified() => break,
+                () = sleep_until(again) => break,
+                // Nobody asks for more once the plugin ends, and then this task is ended too.
+                Some(frame) = frames.recv() => drop(frame.done.send(Err(sdk::Error::Offline))),
+            }
+        }
     }
 }
 
@@ -105,24 +128,56 @@ impl From<sdk::Error> for Trouble {
 }
 
 /// One connection, from the greeting until it breaks.
-async fn follow(host: &Host, now: &Notify, lights: &mut Lights<'_>, oldest: bool) -> Result<Never, Trouble> {
+async fn follow(
+    host: &Host,
+    now: &Notify,
+    frames: &mut mpsc::Receiver<Frame>,
+    lights: &mut Lights<'_>,
+    oldest: bool,
+) -> Result<Never, Trouble> {
+    // OpenRGB sets the devices up again for each connection.
+    lights.shown.clear();
     let (mut client, mut send) = if oldest { Client::connect_oldest() } else { Client::connect() };
     let mut fresh = true;
     let mut answer_by = Instant::now();
+    let mut listens_next = Instant::now() + LISTENS_EVERY;
     loop {
         if !send.is_empty() {
             answer_by = Instant::now() + client.reply_timeout().unwrap_or_default();
         }
         let waits = client.reply_timeout().is_some();
+        let mut frame = None;
         if !waits && send.is_empty() {
-            // Somebody pressed Find devices: ask again, also when OpenRGB says nothing new.
-            if timeout(LISTENS_EVERY, now.notified()).await.is_ok() {
-                send = client.refresh()?;
-                continue;
+            tokio::select! {
+                // Somebody pressed Find devices: ask again, also when OpenRGB says nothing new.
+                () = now.notified() => {
+                    send = client.refresh()?;
+                    continue;
+                }
+                Some(next) = frames.recv() => match lights.colors(&mut client, &next) {
+                    Ok(bytes) => {
+                        send = bytes;
+                        frame = Some(next);
+                    }
+                    Err(error) => {
+                        let _ = next.done.send(Err(error));
+                        continue;
+                    }
+                },
+                () = sleep_until(listens_next) => {}
             }
         }
         let wait = if waits { answer_by.saturating_duration_since(Instant::now()) } else { Duration::ZERO };
-        let bytes = host.ask_service(&std::mem::take(&mut send), std::mem::take(&mut fresh), wait).await?;
+        let answer = host.ask_service(&std::mem::take(&mut send), std::mem::take(&mut fresh), wait).await;
+        listens_next = Instant::now() + LISTENS_EVERY;
+        if let Some(Frame { device, colors, done }) = frame {
+            if answer.is_ok() {
+                lights.shown.insert(device, colors);
+            }
+            // A light changes too often to wait for whoever asked.
+            let _ = done.send(answer.as_ref().map(drop).map_err(Clone::clone));
+        }
+        let bytes = answer?;
         if bytes.is_empty() {
             if waits && Instant::now() >= answer_by {
                 send = client.no_answer()?;
@@ -149,11 +204,37 @@ struct Lights<'a> {
     host: &'a Host,
     /// Every device the app was told about.
     known: BTreeSet<String>,
+    /// The devices of the list, by OpenRGB's own numbers. Those change, and the names don't.
+    here: Vec<String>,
+    /// What was sent last over this connection. A device that is missing isn't set to our colours yet.
+    shown: BTreeMap<String, Vec<Rgb>>,
 }
 
 impl Lights<'_> {
+    /// The messages that put these colours on a device.
+    fn colors(&self, client: &mut Client, frame: &Frame) -> sdk::Result<Vec<u8>> {
+        let number = self.here.iter().position(|id| *id == frame.device).ok_or(sdk::Error::Offline)?;
+        let refused = |error: Error| sdk::Error::other(format!("OpenRGB can't show that: {error}."));
+        let Some(shown) = self.shown.get(&frame.device).filter(|shown| shown.len() == frame.colors.len()) else {
+            let ready = client.set_direct_mode(number).map_err(refused)?;
+            return Ok([ready, client.set_colors(number, &frame.colors).map_err(refused)?].concat());
+        };
+        let Some(device) = client.devices().get(number).filter(|d| part(d.kind) == PartKind::GraphicsCard) else {
+            return client.set_colors(number, &frame.colors).map_err(refused);
+        };
+        // Each write to a graphics card's lights can make them flash, so only the zones that change are written.
+        let zones: Vec<_> = (0..device.zones.len()).filter_map(|zone| Some((zone, device.zone_lights(zone)?))).collect();
+        let mut messages = Vec::new();
+        for (zone, lights) in zones.into_iter().filter(|(_, lights)| shown[lights.clone()] != frame.colors[lights.clone()]) {
+            messages.extend(client.set_zone_colors(number, zone, &frame.colors[lights]).map_err(refused)?);
+        }
+        // The same colours again are meant for a device that missed the first ones.
+        if messages.is_empty() { client.set_colors(number, &frame.colors).map_err(refused) } else { Ok(messages) }
+    }
+
     async fn are(&mut self, devices: &[Controller]) -> sdk::Result<()> {
         let mut here = BTreeSet::new();
+        self.here.clear();
         for device in devices {
             let id = name_of(device, &here);
             let name = Some(one_line(&device.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Unnamed lights".into());
@@ -170,6 +251,7 @@ impl Lights<'_> {
                     self.host.health(&id, HealthState::Unsupported, Some(why)).await;
                 }
             }
+            self.here.push(id.clone());
             here.insert(id);
         }
         for gone in self.known.difference(&here) {
@@ -193,7 +275,8 @@ impl Lights<'_> {
 fn zones(device: &Controller) -> Option<sdk::Zones> {
     let zones = device.zones.iter().zip(1..).map(|(zone, number)| {
         let name = Some(one_line(&zone.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Zone {number}"));
-        Some(sdk::Zone { name, lights: zone.count.try_into().ok()? })
+        let most = (zone.max > zone.min).then(|| zone.max.try_into().unwrap_or(u16::MAX));
+        Some(sdk::Zone { name, lights: zone.count.try_into().ok()?, most })
     });
     sdk::Zones::new(part(device.kind), zones.collect::<Option<_>>()?).ok()
 }

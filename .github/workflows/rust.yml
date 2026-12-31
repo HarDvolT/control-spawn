@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml]
+    paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**"]
 permissions:
   contents: read
 env:
@@ -26,7 +26,23 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Already tested above. This writes the numbers on the run's page.
+      - name: how steady the lights are
+        run: cargo test --locked -p cs-core --test lights -- --nocapture --test-threads=1 steadily
       - run: python scripts/check-rust-policy.py
+      # Our own plugins are held to the same test as anybody's. Not mihome and yeelight: they search the network as soon
+      # as they start, and the test has no sandbox to stop them.
+      - name: cs plugin test for our own plugins
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --locked -p cs -p logitech -p zlt
+          for plugin in logitech zlt; do
+            folder="target/plugin-test/com.controlspawn.$plugin"
+            mkdir -p "$folder"
+            cp "plugins/$plugin/plugin.json" "target/debug/$plugin.exe" "$folder/"
+            target/debug/cs.exe plugin test "$folder" --official
+          done
       # Plugins that are projects of their own aren't in the workspace, so the steps above don't see them.
       - name: standalone plugins
         shell: bash
@@ -66,12 +82,12 @@ jobs:
           dotnet-version: 10.0.x
       - run: rustup toolchain install
       - run: dotnet build src/ControlSpawn.Service -c Debug
-      - run: cargo build --release --locked -p cs-app -p cs-core -p logitech -p mihome -p openrgb -p yeelight -p zlt
+      - run: cargo build --release --locked -p cs-app -p cs-core -p logitech -p mihome -p openrgb -p wled -p yeelight -p zlt
       - name: show the pretend PC of today's service in the new window
         shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
-          foreach ($plugin in "logitech", "mihome", "openrgb", "yeelight", "zlt") {
+          foreach ($plugin in "logitech", "mihome", "openrgb", "wled", "yeelight", "zlt") {
             $folder = "out/plugins/com.controlspawn.$plugin"
             New-Item -ItemType Directory $folder | Out-Null
             Copy-Item "target/release/$plugin.exe", "plugins/$plugin/plugin.json" $folder

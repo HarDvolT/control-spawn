@@ -1,7 +1,7 @@
 //! The PC's lights: which part shows what, and what a change does. The effects themselves run in the service. The
 //! picture stands still for now and shows an effect with several colours by spreading them over the parts.
 
-use cs_ipc::core::Health;
+use cs_ipc::core::{Health, Lights, LightsLook};
 use cs_model::Place;
 
 use crate::scene::{Colours, LIGHTS, Light, Rgb};
@@ -67,6 +67,46 @@ pub fn whole(lighting: &Lighting) -> Look {
         brightness: lighting.brightness,
         speed: lighting.speed,
     }
+}
+
+/// The look the core has for all lights, when this is what the PC shows. With only the core there is no other.
+pub fn of_core(state: &State) -> Option<&Lights> {
+    let lights = state.core.as_ref()?.lights.as_ref()?;
+    (state.alone || (lights.on && lights.waits.is_none())).then_some(lights)
+}
+
+/// Puts the core's look in the place of today's.
+pub fn use_core(state: &mut State) {
+    let Some(LightsLook { effect, color, speed, brightness }) = of_core(state).map(|lights| lights.look.clone()) else {
+        return;
+    };
+    let lighting = &mut state.lighting;
+    (lighting.effect, lighting.color, lighting.part_looks) = (effect, color.to_string(), None);
+    (lighting.speed, lighting.brightness) = (speed, brightness);
+}
+
+/// None when the colour isn't one. The core checks the rest.
+pub fn to_core(lighting: &Lighting) -> Option<LightsLook> {
+    let Look { effect, color, brightness, speed } = whole(lighting);
+    Some(LightsLook { effect, color: color.parse().ok()?, speed, brightness })
+}
+
+/// Who sets the colours of the lights that a plugin found: the core, and what the user should know about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setter {
+    pub core: bool,
+    pub words: String,
+    pub trouble: bool,
+}
+
+pub fn setter(state: &State) -> Option<Setter> {
+    let lights = state.core.as_ref()?.lights.as_ref()?;
+    let (words, trouble) = match &lights.waits {
+        Some(why) if lights.on => (why.clone(), true),
+        _ if lights.on => ("One look for all of them. The lights stay as they are when you close this window.".into(), false),
+        _ => ("Off: this window leaves the lights alone.".into(), false),
+    };
+    Some(Setter { core: lights.on, words, trouble })
 }
 
 /// The look a part has of its own, if it has one.
