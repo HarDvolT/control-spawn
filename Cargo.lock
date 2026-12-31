@@ -1096,6 +1096,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tauri-winrt-notification",
+ "tempfile",
  "tokio",
 ]
 

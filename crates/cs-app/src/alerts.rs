@@ -97,7 +97,7 @@ pub enum Source {
     Window,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Trouble {
     /// The same trouble has the same key, whatever its numbers are now.
     pub key: String,

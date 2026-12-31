@@ -60,8 +60,8 @@ mod ui {
 }
 use ui::{
     AlertRow, BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, KindRow,
-    LineRow, Link, Look, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleRow, SearchRow, SettingsRow,
-    Stage, TempRow,
+    LineRow, Link, Look, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleRow, SearchRow, SettingsRow, Stage,
+    TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -219,7 +219,7 @@ fn own_settings(pretend: bool, chosen: &Chosen) -> Result<Own, Failed> {
     if let Some(file) = settings::file().filter(|_| !pretend) {
         (own.facts.settings, own.facts.unreadable) = settings::load(&file);
         // What holds for one run only is never written down.
-        own.file = Some(file).filter(|_| chosen.degrees.is_none() && chosen.motion.is_none());
+        own.file = (chosen.degrees.is_none() && chosen.motion.is_none()).then_some(file);
     }
     if let Some(degrees) = &chosen.degrees {
         own.facts.settings.scale = Scale::parse(degrees).ok_or("--degrees takes celsius or fahrenheit")?;

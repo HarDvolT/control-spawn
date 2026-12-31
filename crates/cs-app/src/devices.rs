@@ -287,8 +287,7 @@ fn pc(state: &State) -> Device {
     let running = state.automations.as_ref().and_then(|a| a.scene.clone());
     let (radiator, case, pump) = fans(&state.fans);
     let speeds = [("Radiator fans", radiator), ("Case fans", case), ("Pump", pump)];
-    let read =
-        |t: Option<f64>| Some(degrees(state.scale, t)).filter(|words| words != "–").unwrap_or_else(|| NO_READING.into());
+    let read = |t: Option<f64>| Some(degrees(state.scale, t)).filter(|words| words != "–").unwrap_or_else(|| NO_READING.into());
     let mut lines = vec![("Processor", read(state.system.cpu_temp)), ("Graphics", read(state.system.gpu_temp))];
     lines.extend(speeds.into_iter().filter(|(_, speed)| !speed.is_empty()));
     let mut shown = Device {

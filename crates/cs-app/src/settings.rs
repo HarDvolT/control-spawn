@@ -49,9 +49,8 @@ pub fn file() -> Option<PathBuf> {
 pub fn load(file: &Path) -> (Settings, bool) {
     let mut settings = Settings::default();
     let mut text = Vec::new();
-    match File::open(file).and_then(|open| open.take(MOST + 1).read_to_end(&mut text)) {
-        Ok(_) => {}
-        Err(error) => return (settings, error.kind() != io::ErrorKind::NotFound),
+    if let Err(error) = File::open(file).and_then(|open| open.take(MOST + 1).read_to_end(&mut text)) {
+        return (settings, error.kind() != io::ErrorKind::NotFound);
     }
     // Notepad may put a mark at the start.
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
