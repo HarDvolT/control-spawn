@@ -81,6 +81,19 @@ pub enum PartKind {
     Other,
 }
 
+/// A part of the PC that can have a look of its own. Which lights belong to it is the core's business.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LightPart {
+    CaseFans,
+    Radiator,
+    Pump,
+    Memory,
+    GraphicsCard,
+    /// The board's own lights, not what hangs on its connectors.
+    Board,
+}
+
 impl PartKind {
     /// Parts of the PC itself.
     pub fn is_pc_part(self) -> bool {

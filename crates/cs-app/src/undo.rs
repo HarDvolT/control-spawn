@@ -88,6 +88,7 @@ pub fn of_core(core: Option<&Snapshot>) -> String {
                 CoreLamp::Off => format!("{name} is off."),
                 CoreLamp::Brightness => format!("Brightness of {name} changed."),
                 CoreLamp::Tone => format!("Colour of {name} changed."),
+                CoreLamp::Matches => format!("{name} matches the PC."),
             }
         }
         Changed::Lights { part, change, parts_lost_theirs } => {

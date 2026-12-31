@@ -3,7 +3,8 @@
 //! The window says hello, and then gets a [`Snapshot`] at once and after every change. It is the whole picture each
 //! time, so a window that missed one has lost nothing.
 
-use cs_model::control::Source;
+pub use cs_model::LightPart;
+use cs_model::control::{Follows, Source};
 use cs_model::{
     Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Rgb, Switch, Zones,
 };
@@ -87,6 +88,8 @@ pub enum LampChange {
     Brightness,
     /// A colour or a white.
     Tone,
+    /// It matches the PC's lights from now on.
+    Matches,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,19 +331,6 @@ pub struct ConnectorLights {
     pub lights: u16,
 }
 
-/// A part of the PC that can have a look of its own. Which lights belong to it is the core's business.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LightPart {
-    CaseFans,
-    Radiator,
-    Pump,
-    Memory,
-    GraphicsCard,
-    /// The board's own lights, not what hangs on its connectors.
-    Board,
-}
-
 /// One part's look. Anything more is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -350,6 +340,16 @@ pub struct PartLook {
     /// otherwise throw the part's own away.
     #[serde(deserialize_with = "Option::deserialize")]
     pub look: Option<LightsLook>,
+}
+
+/// Whose colours a lamp shows. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LampMatch {
+    pub device: DeviceId,
+    /// `null` ends it, and the lamp keeps the colour it has. It has to be written, as in [`PartLook`].
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub follows: Option<Follows>,
 }
 
 /// One look for every part. Anything more is refused.
@@ -397,6 +397,9 @@ pub struct Device {
     /// What it should show. A lamp takes a second or more to say that it does, and a slider shouldn't jump back.
     #[serde(default)]
     pub wanted: LightState,
+    /// It matches the PC's lights, so `wanted` names no colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<Follows>,
     /// Who's in control. None when nobody asked for anything yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<By>,
@@ -524,6 +527,9 @@ pub enum Ask {
     Hello { protocol: u32 },
     #[serde(rename = "light.set")]
     SetLight { device: DeviceId, set: LightSet },
+    /// A lamp matches the PC's lights. Its brightness stays its own.
+    #[serde(rename = "light.match")]
+    MatchLamp(LampMatch),
     /// All of it each time. Off leaves the lights as they are, for another program. Parts with a look of their own
     /// keep it.
     #[serde(rename = "lights.set")]
@@ -629,7 +635,7 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 19] = [
+        const METHODS: [&str; 20] = [
             "hello",
             "rule.save",
             "rule.delete",
@@ -639,6 +645,7 @@ impl Ask {
             "scene.first",
             "note.close",
             "light.set",
+            "light.match",
             "lights.set",
             "lights.all",
             "lights.part",
@@ -671,6 +678,18 @@ mod tests {
             (
                 Ask::SetLight { device: lamp.clone(), set },
                 r##"{"jsonrpc":"2.0","id":3,"method":"light.set","params":{"device":"com.example.lamp:aa:bb","set":{"color":"#FF4D1A","on":true}}}"##,
+            ),
+            (
+                Ask::MatchLamp(LampMatch { device: lamp.clone(), follows: Some(Follows::Pc) }),
+                r#"{"jsonrpc":"2.0","id":3,"method":"light.match","params":{"device":"com.example.lamp:aa:bb","follows":"pc"}}"#,
+            ),
+            (
+                Ask::MatchLamp(LampMatch { device: lamp.clone(), follows: Some(Follows::Part(LightPart::Pump)) }),
+                r#"{"jsonrpc":"2.0","id":3,"method":"light.match","params":{"device":"com.example.lamp:aa:bb","follows":{"part":"pump"}}}"#,
+            ),
+            (
+                Ask::MatchLamp(LampMatch { device: lamp.clone(), follows: None }),
+                r#"{"jsonrpc":"2.0","id":3,"method":"light.match","params":{"device":"com.example.lamp:aa:bb","follows":null}}"#,
             ),
             (
                 Ask::SetLights { on: true, look: LightsLook::default() },

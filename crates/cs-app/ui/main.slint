@@ -168,6 +168,7 @@ export component MainWindow inherits Window {
     callback colour-lamp(color);
     callback turn-lamp(float);
     callback match-lamp(bool);
+    callback follow-with-lamp(int);
     callback ask-off();
     callback turn-off(bool);
     callback give-back();
@@ -319,6 +320,7 @@ export component MainWindow inherits Window {
         colour(c) => { root.colour-lamp(c); }
         hue(h) => { root.turn-lamp(h); }
         match(on) => { root.match-lamp(on); }
+        follow(i) => { root.follow-with-lamp(i); }
         open-page(i) => { root.go-to(i); }
         ask-off() => { root.ask-off(); }
         turn-off(yes) => { root.turn-off(yes); }

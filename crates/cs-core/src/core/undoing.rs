@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use cs_ipc::core::{CanUndo, Changed, EveryPart, LampChange, LightPart, LightsLook, LookChange, PartLook, Started};
 use cs_ipc::rpc::RpcError;
-use cs_model::control::{Asked, Moment, Want};
+use cs_model::control::{Asked, Follows, Moment, Tone, Want};
 use cs_model::{DeviceId, LightSet};
 use cs_plugin_protocol::code;
 
@@ -166,7 +166,22 @@ impl Core {
     }
 
     pub(super) fn set_lamp(&mut self, device: &DeviceId, set: &LightSet, now: Moment) -> Result<(), RpcError> {
-        let fields = want(set.get());
+        self.change_lamp(device, want(set.get()), now, |core| core.lamp_by_hand(device, set))
+    }
+
+    pub(super) fn match_lamp(&mut self, device: &DeviceId, follows: Option<Follows>, now: Moment) -> Result<(), RpcError> {
+        let fields = self.hub.matching(device, follows)?;
+        // What it goes back to after a rule isn't noted: matching stays the user's own wish, and that beats it.
+        self.change_lamp(device, fields, now, |_| {})
+    }
+
+    fn change_lamp(
+        &mut self,
+        device: &DeviceId,
+        fields: Want,
+        now: Moment,
+        then: impl FnOnce(&mut Self),
+    ) -> Result<(), RpcError> {
         let before = self.hub.is_lamp(device).then(|| self.hub.values(device)).and_then(|(asked, shows)| {
             let stood = asked.or(shows).only(&fields);
             let mut shown = shows.only(&fields);
@@ -181,12 +196,13 @@ impl Core {
             Want { on: Some(true), .. } => LampChange::On,
             Want { on: Some(false), .. } => LampChange::Off,
             Want { brightness: Some(_), .. } => LampChange::Brightness,
+            Want { tone: Some(Tone::FollowPc(_)), .. } => LampChange::Matches,
             _ => LampChange::Tone,
         };
         let changed = Changed::Lamp { device: device.clone(), change };
         self.undoable(before, changed, now, |core| {
-            core.hub.set(device, set, now)?;
-            core.lamp_by_hand(device, set);
+            core.hub.ask_by_hand(device, fields, now)?;
+            then(core);
             Ok(())
         })
     }
@@ -335,7 +351,7 @@ fn differs(old: &LightsLook, new: &LightsLook) -> LookChange {
 
 #[cfg(test)]
 mod tests {
-    use cs_ipc::core::{Ask, SceneName, UndoStep};
+    use cs_ipc::core::{Ask, LampMatch, SceneName, UndoStep};
     use cs_model::{CapabilityKind, LightState, PartKind};
     use cs_plugin_host::Event;
     use cs_plugin_protocol::messages::HealthState;
@@ -612,6 +628,42 @@ mod tests {
         pc.pick("Bright");
         assert_eq!(pc.should().1, Some(90));
         assert_eq!(pc.offer().unwrap().changed, Changed::Scene { name: "Bright".into() }, "only the scene can be taken back");
+    }
+
+    #[test]
+    fn matching_the_pc_can_be_taken_back() {
+        let (_, mut pc) = pc();
+        pc.set(json!({ "color": "#112233" }));
+        let follow = |follows| Ask::MatchLamp(LampMatch { device: lamp(), follows });
+        pc.ask(follow(Some(Follows::Pc))).unwrap();
+        assert_eq!(pc.offer().unwrap().changed, Changed::Lamp { device: lamp(), change: LampChange::Matches });
+        assert_eq!(pc.core.hub.followed(), [Follows::Pc].into());
+        assert!(pc.take_back());
+        assert_eq!(pc.core.hub.followed(), [].into());
+        assert_eq!(pc.core.hub.values(&lamp()).0.tone, Some(Tone::Color("#112233".parse().unwrap())));
+
+        // And ending it, which brings it back.
+        pc.ask(follow(Some(Follows::Part(LightPart::Memory)))).unwrap();
+        pc.set(json!({ "color": "#445566" }));
+        assert_eq!(pc.offer().unwrap().changed, Changed::Lamp { device: lamp(), change: LampChange::Tone });
+        assert!(pc.take_back());
+        assert_eq!(pc.core.hub.followed(), [Follows::Part(LightPart::Memory)].into());
+    }
+
+    #[test]
+    fn a_lamp_gets_the_colour_that_the_pc_was_sent() {
+        let (_, mut pc) = pc();
+        pc.core.lights.memory_too = true;
+        pc.ask(Ask::MatchLamp(LampMatch { device: lamp(), follows: Some(Follows::Pc) })).unwrap();
+        pc.core.match_lamps();
+        assert_eq!(pc.sent(), [], "the PC shows nothing yet");
+        pc.core.lights.are(&[device("ram", PartKind::Memory, 4)]);
+        let blue = LightsLook { color: "#0000FF".parse().unwrap(), ..LightsLook::default() };
+        pc.core.lights.show(Some(&blue)).unwrap();
+        pc.core.lights.next(Duration::from_secs(1000)).unwrap();
+        pc.core.match_lamps();
+        let color = |color: &str| LightState { color: color.parse().ok(), ..LightState::default() };
+        assert_eq!(pc.sent(), [(lamp(), color("#0000FF"))]);
     }
 
     #[test]

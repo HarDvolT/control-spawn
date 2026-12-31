@@ -2,6 +2,7 @@ import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Button, Slider, Switch } from "parts.slint";
 import { ColourPicker } from "lighting.slint";
 import { EmptyCard, EmptyRow } from "health.slint";
+import { Choices } from "rules.slint";
 
 // A thing in the room. Its place is in the picture's own 1440 by 1040, and without a width it has none.
 export struct DeviceRow { name: string, value: string, trouble: bool, dim: bool, x: float, y: float, width: float, height: float }
@@ -9,7 +10,7 @@ export struct LineRow { name: string, value: string }
 export struct PanelRow {
     name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
     pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
-    can-match: bool, can-turn-off: bool, asks: bool, set-by: string, can-give-back: bool, dim: bool, can-retry: bool,
+    can-match: bool, choices: [string], choice: int, can-turn-off: bool, asks: bool, set-by: string, can-give-back: bool, dim: bool, can-retry: bool,
 }
 
 // The thing itself is the button, with its name above it.
@@ -81,6 +82,7 @@ export component DevicesPage inherits Rectangle {
     callback colour(color);
     callback hue(float);
     callback match(bool);
+    callback follow(int); // one of the choices
     callback open-page(int);
     callback ask-off();
     callback turn-off(bool); // the answer to the question
@@ -193,7 +195,14 @@ export component DevicesPage inherits Rectangle {
                 }
                 Switch { name: "Match the PC"; on: root.panel.matches; flipped(on) => { root.match(on); } }
             }
-            if root.panel.lamp: ColourPicker {
+            // A colour of its own comes back with the switch.
+            if root.panel.lamp && root.panel.matches && root.panel.choices.length > 0: Choices {
+                least: 130px;
+                names: root.panel.choices;
+                picked: root.panel.choice;
+                chosen(i) => { root.follow(i); }
+            }
+            if root.panel.lamp && !(root.panel.matches && root.panel.choices.length > 0): ColourPicker {
                 vertical-stretch: 0;
                 low: root.low;
                 colour: root.panel.colour;

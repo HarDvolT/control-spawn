@@ -6,6 +6,9 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
+use crate::capability::LightPart;
 use crate::device::DeviceId;
 use crate::light::{Brightness, Kelvin, Rgb};
 
@@ -60,7 +63,18 @@ pub enum Until {
 pub enum Tone {
     Color(Rgb),
     White(Kelvin),
-    FollowPc,
+    /// The colour of the PC's lights, whatever that is at the time.
+    FollowPc(Follows),
+}
+
+/// What of the PC a lamp follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Follows {
+    /// The average of all its lights.
+    Pc,
+    /// The average of one part.
+    Part(LightPart),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

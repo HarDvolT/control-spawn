@@ -1,10 +1,11 @@
 //! The Devices page: what stands in the room, and what the panel beside it says about each thing.
 
-use cs_ipc::core as wire;
+use cs_ipc::core::{self as wire, Ask, LampMatch, LightPart};
+use cs_model::control::Follows;
 use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Phase, Place, PluginId};
 
 use crate::health::{self, Service};
-use crate::lighting;
+use crate::lighting::{self, PART_NAMES, PARTS};
 use crate::room::Thing;
 use crate::scene::Rgb;
 use crate::state::{Appliance, Lamp, Router, State};
@@ -49,8 +50,33 @@ pub struct LampPanel {
     pub brightness: f64,
     pub colour: Rgb,
     pub matches_pc: bool,
-    /// The core doesn't know the colours of the PC yet, so its lamps can't match them.
     pub can_match: bool,
+    /// What of the PC it follows, as the core has it.
+    pub follows: Option<Follows>,
+    /// What it can follow. Empty for a lamp of today's service: that one only knows the whole PC.
+    pub choices: Vec<Follows>,
+}
+
+/// As the page Lighting names the parts.
+pub fn name_of(follows: Follows) -> &'static str {
+    match follows {
+        Follows::Pc => "Whole PC",
+        Follows::Part(part) => {
+            let at = PARTS.iter().position(|known| lighting::named(*known) == part);
+            at.map_or("One part", |at| PART_NAMES[at])
+        }
+    }
+}
+
+/// The whole PC, and each part that has colours to follow. One it follows already is there too, also while it's gone.
+fn to_follow(state: &State, now: Option<Follows>) -> Vec<Follows> {
+    let lights = state.core.iter().filter_map(|core| core.lights.as_ref()).filter(|lights| lights.on);
+    let there: Vec<LightPart> =
+        lights.flat_map(|l| l.parts.iter().filter(|part| !l.left_alone.contains(part))).copied().collect();
+    let parts = PARTS.into_iter().map(|part| Follows::Part(lighting::named(part)));
+    let parts = parts.filter(|part| now == Some(*part) || matches!(part, Follows::Part(part) if there.contains(part)));
+    let parts: Vec<Follows> = parts.collect();
+    if parts.is_empty() && now.is_none() { Vec::new() } else { [Follows::Pc].into_iter().chain(parts).collect() }
 }
 
 /// Who has the lamp, and how they call it.
@@ -137,7 +163,13 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
         let mut device = lamp(i, &shown, which);
         device.row.name = name.filter(|n| !n.is_empty()).unwrap_or(device.row.name);
         match from {
-            Some(from) => stopped(hold_back(says_who(device, from), from, reading(&from.light)), from, state),
+            Some(from) => {
+                if let Some(lamp) = &mut device.panel.lamp {
+                    (lamp.follows, lamp.choices) = (from.follows, to_follow(state, from.follows));
+                    lamp.can_match = !lamp.choices.is_empty();
+                }
+                stopped(hold_back(says_who(device, from), from, reading(&from.light)), from, state)
+            }
             None => device,
         }
     });
@@ -407,7 +439,7 @@ fn plugin_lamp(device: &wire::Device) -> Lamp {
         on: wanted.on.or(light.on).unwrap_or(false),
         brightness: wanted.brightness.or(light.brightness).map_or(100, |b| i32::from(b.get())),
         color: tone.color.map(|c| c.to_string()).unwrap_or_default(),
-        follow: "own".into(),
+        follow: if device.follows.is_some() && !read_only { "pc" } else { "own" }.into(),
         kelvin: tone.kelvin.map(|k| i32::from(k.get())),
         device_id: None,
     }
@@ -454,6 +486,8 @@ fn lamp(index: usize, lamp: &Lamp, which: Which) -> Device {
                 brightness: f64::from(lamp.brightness) / 100.0,
                 colour,
                 matches_pc: lamp.matches_pc(),
+                follows: None,
+                choices: Vec::new(),
             }),
             ..Panel::default()
         },
@@ -610,6 +644,8 @@ pub struct LampChange {
     pub brightness: Option<f64>,
     pub colour: Option<Rgb>,
     pub matches_pc: Option<bool>,
+    /// Only a lamp of the core can follow one part.
+    pub follows: Option<Follows>,
 }
 
 /// The lamps know 1 to 100. Off is a switch of its own.
@@ -618,15 +654,20 @@ fn percent(brightness: f64) -> u8 {
 }
 
 /// The same change for a lamp of the core.
-pub fn to_core(change: &LampChange) -> LightSet {
-    LightSet::new(LightState {
+pub fn to_core(device: DeviceId, change: &LampChange) -> Ask {
+    let follows = change.follows.map(Some).or(change.matches_pc.map(|on| on.then_some(Follows::Pc)));
+    if let Some(follows) = follows {
+        return Ask::MatchLamp(LampMatch { device, follows });
+    }
+    let set = LightSet::new(LightState {
         on: change.on,
         brightness: change.brightness.and_then(|b| percent(b).try_into().ok()),
         color: change.colour.map(|Rgb(r, g, b)| cs_model::Rgb { r, g, b }),
         kelvin: None,
     })
     // Only a colour together with a white is refused.
-    .unwrap_or_default()
+    .unwrap_or_default();
+    Ask::SetLight { device, set }
 }
 
 pub fn change(lamp: &mut Lamp, change: &LampChange) {
@@ -930,10 +971,41 @@ mod tests {
 
     #[test]
     fn a_change_for_the_core_says_only_what_changed() {
-        let set = |change| serde_json::to_value(to_core(&change)).unwrap();
+        let id: DeviceId = "com.example.lamp:1".parse().unwrap();
+        let params = |change| serde_json::to_value(to_core(id.clone(), &change)).unwrap()["params"].take();
+        let set = |change| params(change)["set"].take();
         assert_eq!(set(LampChange { brightness: Some(0.0), ..LampChange::default() }), json!({ "brightness": 1 }));
         assert_eq!(set(LampChange { colour: Some(Rgb(1, 2, 255)), ..LampChange::default() }), json!({ "color": "#0102FF" }));
-        assert_eq!(set(LampChange { matches_pc: Some(true), ..LampChange::default() }), json!({}));
+        let follows = |change| params(change)["follows"].take();
+        assert_eq!(follows(LampChange { matches_pc: Some(true), ..LampChange::default() }), json!("pc"));
+        let ends = params(LampChange { matches_pc: Some(false), ..LampChange::default() });
+        assert_eq!(ends, json!({ "device": "com.example.lamp:1", "follows": null }));
+        let pump = Some(Follows::Part(LightPart::Pump));
+        assert_eq!(follows(LampChange { follows: pump, ..LampChange::default() }), json!({ "part": "pump" }));
+    }
+
+    #[test]
+    fn a_lamp_of_the_core_follows_the_parts_that_have_colours() {
+        let lamp = |state: &State| in_the_room(state).swap_remove(0).panel.lamp.unwrap();
+        let mut state = demo::in_state("lamp-matches", "Gaming").unwrap();
+        let shown = lamp(&state);
+        assert_eq!((shown.can_match, shown.matches_pc, shown.follows), (true, true, Some(Follows::Part(LightPart::Radiator))));
+        let names: Vec<_> = shown.choices.iter().map(|follows| name_of(*follows)).collect();
+        assert_eq!(names, ["Whole PC", "Case fans", "Radiator", "Pump", "Memory", "Graphics card", "Board sign"]);
+        assert_eq!(in_the_room(&state)[0].row.note, "Matches the PC");
+
+        // Without the radiator's lights it still says what it follows.
+        let core = state.core.as_mut().unwrap();
+        let lights = core.lights.as_mut().unwrap();
+        (lights.parts, lights.left_alone) = (vec![LightPart::Memory, LightPart::Board], vec![LightPart::Memory]);
+        let names: Vec<_> = lamp(&state).choices.iter().map(|follows| name_of(*follows)).collect();
+        assert_eq!(names, ["Whole PC", "Radiator", "Board sign"]);
+
+        // The core sets no lights, so there is nothing to match.
+        let core = state.core.as_mut().unwrap();
+        core.lights.as_mut().unwrap().on = false;
+        core.devices.iter_mut().for_each(|device| device.follows = None);
+        assert_eq!((lamp(&state).can_match, lamp(&state).choices), (false, Vec::new()));
     }
 
     #[test]

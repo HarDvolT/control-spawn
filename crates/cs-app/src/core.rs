@@ -212,10 +212,11 @@ fn gather(waiting: &mut Vec<Ask>, ask: Ask) {
         *set = merged(set.get(), newer.get());
         return;
     }
-    // For the lights, each of these says all there is to say, so the newest is enough.
+    // For the lights, and for what a lamp matches, each of these says all there is to say, so the newest is enough.
     match (waiting.last_mut(), &ask) {
         (Some(last @ Ask::SetLights { .. }), Ask::SetLights { .. })
         | (Some(last @ Ask::SetEveryPart(_)), Ask::SetEveryPart(_)) => *last = ask,
+        (Some(Ask::MatchLamp(old)), Ask::MatchLamp(new)) if old.device == new.device => old.clone_from(new),
         (Some(Ask::SetPart(old)), Ask::SetPart(new)) if old.part == new.part => old.look.clone_from(&new.look),
         _ => waiting.push(ask),
     }

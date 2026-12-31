@@ -12,7 +12,7 @@ pub mod rules;
 pub mod text;
 pub mod zones;
 
-pub use capability::{CapabilityKind, Half, PartKind, Place};
+pub use capability::{CapabilityKind, Half, LightPart, PartKind, Place};
 pub use device::{DeviceId, PluginId};
 pub use gear::{Appliance, Battery, Network, Phase, Pointer, Switch};
 pub use light::{Brightness, Kelvin, LightSet, LightState, Rgb};

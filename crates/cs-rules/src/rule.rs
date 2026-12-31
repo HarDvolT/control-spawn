@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use cs_model::control::{Tone, Want};
+use cs_model::control::{Follows, Tone, Want};
 use cs_model::rules::TimeOfDay;
 use cs_model::{Brightness, DeviceId, Kelvin, Rgb};
 use serde::{Deserialize, Serialize};
@@ -204,7 +204,7 @@ impl SetDevice {
             (None, None, false) => None,
             (Some(c), None, false) => Some(Tone::Color(c)),
             (None, Some(k), false) => Some(Tone::White(k)),
-            (None, None, true) => Some(Tone::FollowPc),
+            (None, None, true) => Some(Tone::FollowPc(Follows::Pc)),
             _ => return Err(BadRule::TwoTones),
         };
         let want = Want { on: self.on, brightness: self.brightness, tone };

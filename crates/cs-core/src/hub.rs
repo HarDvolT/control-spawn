@@ -6,14 +6,19 @@
 //! A lamp that comes back after it wasn't reachable is believed: nothing that was waiting goes out before it has said
 //! what it shows. Its first words decide it, in `returns`. After a restart of the core, every lamp that `control.json`
 //! knows of counts as one that was away.
+//!
+//! A lamp that matches the PC gets its colour in steps, see [`Known::steps`]. Between two steps it is a lamp with an
+//! ordinary colour.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use cs_ipc::core::{self as wire, By, CanUndo, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
 use cs_ipc::rpc::RpcError;
-use cs_model::control::{Asked, Control, Moment, Source, Tier, Tone, Until, Want};
-use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};
+use cs_model::control::{Asked, Control, Follows, Moment, Source, Tier, Tone, Until, Want};
+use cs_model::{
+    Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Rgb, Switch, Zones,
+};
 use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::HealthState;
@@ -29,6 +34,13 @@ const TRY_AGAIN_AFTER: Duration = Duration::from_millis(250);
 /// A wish this young that the lamp hasn't confirmed still goes to it when it comes back: that was a short gap in the
 /// Wi-Fi. After longer, somebody may have switched the lamp at the wall, and what they see is right.
 const STILL_SENT: Duration = Duration::from_secs(60);
+/// How often a lamp that matches the PC gets a new colour at most. A Yeelight bulb takes 60 commands a minute, the least of
+/// all lamps we have, and its plugin holds back what is too much for it.
+const MATCHES_EVERY: Duration = Duration::from_secs(1);
+/// How long a lamp that didn't take such a colour is left alone with the next: a lamp that only knows white takes none.
+const MATCHES_AGAIN_AFTER: Duration = Duration::from_secs(10);
+/// Nobody sees a smaller step on a lamp.
+const SAME_COLOR: u8 = 8;
 
 #[derive(Debug, Default)]
 pub struct Hub {
@@ -38,6 +50,8 @@ pub struct Hub {
     /// Lamps that aren't known right now, from before a restart or a removal. Each counts as away when it is found.
     remembered: BTreeMap<DeviceId, Memory>,
     unused: Unused,
+    /// What the PC's lights show now, for the lamps that match them.
+    pc: BTreeMap<Follows, Rgb>,
     lights: Option<wire::Lights>,
     /// Part of `lights`, but it follows the devices, so it comes on its own.
     offered: Vec<wire::Connector>,
@@ -85,6 +99,12 @@ struct Known {
     /// A change is on its way.
     busy: bool,
     not_before: Moment,
+    /// The colour it has from the PC's lights, as long as it matches them.
+    step: Option<Rgb>,
+    /// When it may have the next one, if there is one.
+    next_step: Option<Moment>,
+    /// It didn't take the last one.
+    no_step_before: Moment,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -226,11 +246,42 @@ impl Hub {
 
     /// The user changes a light.
     pub fn set(&mut self, device: &DeviceId, set: &LightSet, now: Moment) -> Result<(), RpcError> {
+        self.ask_by_hand(device, want(set.get()), now)
+    }
+
+    /// What the user's choice for matching the PC asks for. With None the lamp keeps the colour it has.
+    pub fn matching(&self, device: &DeviceId, follows: Option<Follows>) -> Result<Want, RpcError> {
+        let Some(known) = self.devices.get(device) else { return Err(gone()) };
+        if !known.is_lamp() {
+            return Err(RpcError::new(code::NOT_ALLOWED, "Only a lamp can match the PC."));
+        }
+        let tone = match follows {
+            Some(follows) => Some(Tone::FollowPc(follows)),
+            None => known.step.map(Tone::Color).or(want(&known.shows).tone),
+        };
+        if tone.is_none() {
+            return Err(RpcError::new(code::NOT_ALLOWED, "This lamp hasn't said which colour it has. Pick one."));
+        }
+        Ok(Want { tone, ..Want::default() })
+    }
+
+    /// Whose colours the lamps need, for [`Hub::pc_shows`].
+    pub fn followed(&self) -> BTreeSet<Follows> {
+        let lamps = self.devices.iter().filter(|(_, known)| known.capabilities.contains(&CapabilityKind::Light));
+        lamps.filter_map(|(id, _)| follows(&wanted(&self.control, id))).collect()
+    }
+
+    /// What the PC's lights show now. A lamp that follows something that isn't in it keeps its colour.
+    pub fn pc_shows(&mut self, colors: BTreeMap<Follows, Rgb>) {
+        self.pc = colors;
+    }
+
+    /// The user changes a light, or has it match the PC.
+    pub fn ask_by_hand(&mut self, device: &DeviceId, new: Want, now: Moment) -> Result<(), RpcError> {
         let Some(known) = self.devices.get_mut(device) else { return Err(gone()) };
         if !known.capabilities.contains(&CapabilityKind::Light) {
             return Err(RpcError::new(code::NOT_ALLOWED, "This device has no light."));
         }
-        let new = want(set.get());
         known.asks(&new, now);
         self.control.ask(device.clone(), new, Source::App, Until::GiveBack);
         self.changed = true;
@@ -254,7 +305,12 @@ impl Hub {
         let known = self.devices.iter().filter(|(_, known)| known.capabilities.contains(&CapabilityKind::Light));
         let known = known.map(|(id, known)| (id, known.memory().kept()));
         let others = self.remembered.iter().map(|(id, memory)| (id, memory.kept()));
-        let lamps = known.chain(others).filter(|(_, lamp)| *lamp != Remembered::default());
+        let lamps = known.chain(others).map(|(id, lamp)| match follows(&wanted(&self.control, id)) {
+            // Its colour changes every second. An old one in the file would look like a change by somebody else later.
+            Some(_) => (id, lamp.without_tone()),
+            None => (id, lamp),
+        });
+        let lamps = lamps.filter(|(_, lamp)| *lamp != Remembered::default());
         standing::write(self.control.standing(), self.control.scene_rule(), lamps, &self.unused)
     }
 
@@ -399,7 +455,9 @@ impl Hub {
         if !(known.is_lamp() && known.heard && known.here() && known.left.is_none()) {
             return false;
         }
-        let (before, set) = (want(before), want(set));
+        let (before, mut set) = (want(before), want(set));
+        // A rule that had it match the PC set the last step.
+        set.tone = set.tone.or(known.step.map(Tone::Color));
         let (shows, told, above) = (want(&known.shows), want(&known.told), wanted(&self.control, device));
         let mut rests = Want {
             on: rests(before.on, set.on, shows.on, told.on, above.on),
@@ -603,7 +661,8 @@ impl Hub {
                 let Some(known) = self.devices.get_mut(&device) else { return };
                 known.heard = true;
                 if known.left.is_none() {
-                    let by_hand = known.hears(&state, &wanted(&self.control, &device), now);
+                    let wanted = known.now(wanted(&self.control, &device));
+                    let by_hand = known.hears(&state, &wanted, now);
                     if by_hand != Want::default() {
                         self.control.ask(device, by_hand, Source::Outside, Until::GiveBack);
                     }
@@ -654,7 +713,13 @@ impl Hub {
             if !ready {
                 continue;
             }
-            let Some(set) = known.missing(&wanted(&self.control, device)) else { continue };
+            let mut asked = wanted(&self.control, device);
+            known.steps(follows(&asked).map(|follows| self.pc.get(&follows).copied()), now);
+            // Nobody asked for it to be on, and a lamp that is off refuses a colour, or goes on.
+            if follows(&asked).is_some() && asked.on.is_none() && known.shows.on == Some(false) {
+                asked.tone = None;
+            }
+            let Some(set) = known.missing(&known.now(asked)) else { continue };
             known.sends(&set, now);
             return Some(Change { device: device.clone(), set });
         }
@@ -669,13 +734,16 @@ impl Hub {
             known.not_before = now + TRY_AGAIN_AFTER;
             known.forgets(change.set.get());
         }
+        if matches!(went, Went::Wrong(_)) && known.step.is_some() && change.set.get().color.is_some() {
+            known.no_step_before = now + MATCHES_AGAIN_AFTER;
+        }
         // After an error, the same change isn't sent again by itself: a lamp that says no would hear it forever. When
         // the lamp was only away, [`returns`] decides once it is back.
     }
 
     /// When [`Hub::next_change`] may have something new although nothing happened.
     pub fn wake_at(&self, now: Moment) -> Option<Moment> {
-        self.devices.values().map(|d| d.not_before).filter(|at| *at > now).min()
+        self.devices.values().flat_map(|d| [Some(d.not_before), d.next_step]).flatten().filter(|at| *at > now).min()
     }
 
     /// What the window shows, if it changed since the last time.
@@ -694,6 +762,7 @@ impl Hub {
         let devices = self.devices.iter().map(|(id, known)| {
             let outcome = self.control.outcome(id);
             let by = outcome.controlled_by();
+            let wants = wanted(&self.control, id);
             wire::Device {
                 id: id.clone(),
                 name: known.name.clone(),
@@ -703,7 +772,8 @@ impl Hub {
                 reason: known.reason.clone(),
                 // What is left from before a restart isn't what the lamp says now.
                 light: if known.heard { known.shows.clone() } else { LightState::default() },
-                wanted: shown(&wanted(&self.control, id)),
+                wanted: shown(&wants),
+                follows: follows(&wants),
                 by: by.map(By::from),
                 by_hand: by.is_some_and(|by| by.tier() == Tier::Hand),
                 battery: known.battery,
@@ -757,7 +827,34 @@ impl Known {
             left,
             busy: false,
             not_before: Moment::ZERO,
+            step: None,
+            next_step: None,
+            no_step_before: Moment::ZERO,
         }
+    }
+
+    /// Brings the colour of a lamp that matches the PC up to date, at most once every [`MATCHES_EVERY`]. The outer None
+    /// says that it doesn't match it, and the inner one that the PC shows no colour now: then it keeps the one it has.
+    fn steps(&mut self, follows: Option<Option<Rgb>>, now: Moment) {
+        self.next_step = None;
+        let Some(color) = follows else { return self.step = None };
+        let Some(color) = color.filter(|new| self.step.is_none_or(|old| !look_alike(old, *new))) else { return };
+        let spaced = self.sent.tone.filter(|_| self.step.is_some()).map_or(Moment::ZERO, |at| at + MATCHES_EVERY);
+        let due = spaced.max(self.no_step_before);
+        if due > now {
+            self.next_step = Some(due);
+        } else {
+            self.step = Some(color);
+        }
+    }
+
+    /// With the colour that a lamp which matches the PC has now.
+    fn now(&self, wanted: Want) -> Want {
+        let tone = match wanted.tone {
+            Some(Tone::FollowPc(_)) => self.step.map(Tone::Color),
+            other => other,
+        };
+        Want { tone, ..wanted }
     }
 
     /// Of one that is away, what it showed before is what its next words are compared with.
@@ -789,6 +886,7 @@ impl Known {
 
     /// Notes what a person or a scene has just asked for.
     fn asks(&mut self, new: &Want, now: Moment) {
+        let new = &self.now(*new);
         self.notes(new, now);
         let Some(fresh) = self.left.as_mut().and_then(|left| left.back.as_mut()) else { return };
         fresh.on |= new.on.is_some();
@@ -800,6 +898,7 @@ impl Known {
 
     /// Notes that this is on its way from now on. It still waits for the first words of a lamp that is back.
     fn notes(&mut self, new: &Want, now: Moment) {
+        let new = self.now(*new);
         let can_show = self.here() && self.left.is_none();
         let (shows, told) = (want(&self.shows), want(&self.told));
         self.asked.on = waits(new.on, shows.on, told.on, self.asked.on, can_show, now);
@@ -909,7 +1008,12 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
     let Some(left) = known.left.take() else { return };
     let fresh = left.back.unwrap_or_default();
     let (new, before, told) = (want(&state), want(&left.showed), want(&known.told));
-    let asked_for = wanted(control, device);
+    let matches_pc = follows(&wanted(control, device)).is_some();
+    if matches_pc {
+        // The next step starts from what it says now.
+        known.step = None;
+    }
+    let asked_for = known.now(wanted(control, device));
     let on = Heard {
         new: new.on,
         before: before.on,
@@ -940,6 +1044,9 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         quiet: known.quiet(known.sent.tone, now),
     }
     .verdict(now);
+    // While the PC's lights move, a lamp is a step behind with what it says. Only when it had said the last one before
+    // it left is another colour somebody else's.
+    let tone = if matches_pc && tone == Verdict::Changed && before.tone != told.tone { Verdict::Stays } else { tone };
     known.shows = state;
 
     // A dropped wish goes, and so does whatever is below it that the lamp doesn't show either.
@@ -948,7 +1055,8 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
         let unmet = Want {
             on: left_over.on.filter(|w| on == Verdict::Dropped && Some(*w) != new.on),
             brightness: left_over.brightness.filter(|w| brightness == Verdict::Dropped && Some(*w) != new.brightness),
-            tone: left_over.tone.filter(|w| tone == Verdict::Dropped && Some(*w) != new.tone),
+            // Matching the PC isn't a colour that could be missing.
+            tone: left_over.tone.filter(|w| tone == Verdict::Dropped && Some(*w) != new.tone && !matches!(w, Tone::FollowPc(_))),
         };
         if unmet == Want::default() {
             break;
@@ -962,7 +1070,7 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
     };
     control.ask(device.clone(), by_hand, Source::Outside, Until::GiveBack);
 
-    let wanted = wanted(control, device);
+    let wanted = known.now(wanted(control, device));
     let (told_on, asked_on) = settles(on, new.on, told.on, wanted.on, known.asked.on);
     let (told_brightness, asked_brightness) =
         settles(brightness, new.brightness, told.brightness, wanted.brightness, known.asked.brightness);
@@ -1085,12 +1193,24 @@ fn wanted(control: &Control, device: &DeviceId) -> Want {
     }
 }
 
+/// What it matches, when nobody stronger wants another colour.
+fn follows(wanted: &Want) -> Option<Follows> {
+    match wanted.tone {
+        Some(Tone::FollowPc(follows)) => Some(follows),
+        _ => None,
+    }
+}
+
+fn look_alike(a: Rgb, b: Rgb) -> bool {
+    a.r.abs_diff(b.r) <= SAME_COLOR && a.g.abs_diff(b.g) <= SAME_COLOR && a.b.abs_diff(b.b) <= SAME_COLOR
+}
+
 pub(crate) fn shown(want: &Want) -> LightState {
     let (color, kelvin) = match want.tone {
         Some(Tone::Color(color)) => (Some(color), None),
         Some(Tone::White(kelvin)) => (None, Some(kelvin)),
-        // Comes with the lights of the PC. Until then the lamp keeps its colour.
-        Some(Tone::FollowPc) | None => (None, None),
+        // No colour of its own: see [`Known::now`].
+        Some(Tone::FollowPc(_)) | None => (None, None),
     };
     LightState { on: want.on, brightness: want.brightness, color, kelvin }
 }
