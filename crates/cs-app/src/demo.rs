@@ -6,10 +6,106 @@ use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
 use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Switch, Zone as LightZone, Zones};
 use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
+use crate::health::{CoreLink, Service};
 use crate::history::{self, History, Reading, WEEK};
 use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
+
+/// What can go wrong, by the names `--state` takes.
+pub const STATES: [&str; 14] = [
+    "loading",
+    "empty",
+    "old",
+    "no-service",
+    "no-core",
+    "core-waits",
+    "no-guardian",
+    "bios-lost",
+    "limit",
+    "sensor-lost",
+    "read-only",
+    "versions",
+    "service-version",
+    "plugin-stopped",
+];
+
+/// The last minute of the made-up readings.
+const END: i64 = 1_800_000_000;
+
+/// The pretend PC with one thing wrong. None for a name it doesn't know.
+pub fn in_state(name: &str, scene: &str) -> Option<State> {
+    let mut pc = state(scene);
+    // Only what says that it is pretend.
+    let nothing = |service| State { service, health: Health { mock: true, ..Health::default() }, ..State::default() };
+    match name {
+        "loading" => return Some(nothing(Service::Loading)),
+        "no-service" => return Some(State { core_link: CoreLink::Gone, ..nothing(Service::Absent) }),
+        "no-guardian" => {
+            let mut alone = State { core: pc.core, ..nothing(Service::Absent) };
+            crate::lighting::use_core(&mut alone);
+            return Some(alone);
+        }
+        "service-version" => {
+            let mut alone = State { core: pc.core, ..nothing(Service::Differs) };
+            crate::lighting::use_core(&mut alone);
+            return Some(alone);
+        }
+        "empty" => {
+            pc.fans = Vec::new();
+            (pc.lamps, pc.appliances, pc.router) = (Some(Vec::new()), Some(Vec::new()), None);
+            (pc.scenes, pc.automations) = (Some(Vec::new()), None);
+            (pc.core, pc.rules) = (Some(Snapshot::default()), Some(RuleList::default()));
+            pc.history = Arc::new(readings(&pc, WEEK));
+        }
+        "old" => (pc.service, pc.timestamp) = (Service::Old, "2026-12-30T22:14:00+01:00".into()),
+        "no-core" => (pc.core, pc.core_link) = (None, CoreLink::Gone),
+        "core-waits" => (pc.core, pc.core_link) = (None, CoreLink::Waits),
+        "versions" => (pc.core, pc.core_link) = (None, CoreLink::Differs),
+        "read-only" => pc.read_only = Some("The service lets this window look, and change nothing.".into()),
+        "bios-lost" => {
+            pc.health.bios_lost = true;
+            full_speed(&mut pc);
+        }
+        "limit" => {
+            pc.system.cpu_temp = Some(91.0);
+            pc.health.fan_failsafe_active = true;
+            pc.health.last_failsafe_reason = Some("Processor reached 91 °C".into());
+            full_speed(&mut pc);
+        }
+        "sensor-lost" => {
+            pc.system.cpu_temp = None;
+            if let Some(fan) = pc.fans.first_mut() {
+                fan.rpm = None;
+            }
+            // One more minute without them, so the chart's line stops and doesn't end in an old number.
+            let now: Vec<_> = history::current(&pc).into_iter().map(|(reading, _, value)| (reading, value)).collect();
+            Arc::make_mut(&mut pc.history).add(END + 60, now);
+        }
+        "plugin-stopped" => stop_the_plug(&mut pc),
+        _ => return None,
+    }
+    Some(pc)
+}
+
+fn full_speed(pc: &mut State) {
+    for fan in &mut pc.fans {
+        fan.percent = Some(100.0);
+        fan.rpm = fan.rpm.map(|rpm| if fan.is_pump { rpm } else { rpm * 1.6 });
+    }
+}
+
+fn stop_the_plug(pc: &mut State) {
+    let Some(core) = &mut pc.core else { return };
+    for device in core.devices.iter_mut().filter(|d| d.switch.is_some()) {
+        device.health = core::Health::Offline;
+    }
+    if let Ok(id) = "com.example.plug".parse() {
+        let why = Some("It stopped answering.".into());
+        let plug = Plugin { id, name: "Pretend plug".into(), state: PluginState::GaveUp, why, setup: Vec::new() };
+        core.plugins.push(plug);
+    }
+}
 
 pub fn state(scene: &str) -> State {
     let (color, brightness, mode, rpm) = match scene {
@@ -50,7 +146,9 @@ pub fn state(scene: &str) -> State {
         device_id: None,
     };
     let mut pc = State {
-        alone: false,
+        service: Service::Live,
+        core_link: CoreLink::Fine,
+        read_only: None,
         timestamp: String::new(),
         samples: Vec::new(),
         history_is_delta: false,
@@ -85,7 +183,7 @@ pub fn state(scene: &str) -> State {
         }),
         scenes: Some(SCENES.iter().map(|name| Scene { name: (*name).into() }).collect()),
         automations: Some(Automations { scene: Some(scene.into()) }),
-        health: Health { mock: true, fan_failsafe_active: false, handback: Some("Armed".into()) },
+        health: Health { mock: true, handback: Some("Armed".into()), ..Health::default() },
         core: Some(plugins()),
         rules: Some(rules(PRETEND_RULES)),
     };
@@ -100,7 +198,6 @@ pub fn readings(pc: &State, keeps: i64) -> History {
     if keeps < WEEK {
         now.retain(|(reading, ..)| reading.in_service_history());
     }
-    let end = 1_800_000_000;
     let mut all = History::new(keeps, 90);
     for minute in (0..=keeps / 60).rev() {
         // The PC slept a few minutes ago, and was off every night.
@@ -116,17 +213,18 @@ pub fn readings(pc: &State, keeps: i64) -> History {
             let swing = if *reading == Reading::Board { 0.04 } else { 0.15 };
             (*reading, value.filter(|_| !lost).map(|v| v * (1.0 + swing * wave)))
         });
-        all.add(end - minute * 60, values);
+        all.add(END - minute * 60, values);
     }
     all
 }
 
-/// Another scene of the same pretend PC. A plug that was turned off stays off: no scene turns one on.
+/// Another scene of the same pretend PC. What plugins have stays as it is, so a plug that was turned off stays off,
+/// and what is wrong with the PC stays wrong.
 pub fn choose(before: &State, scene: &str) -> State {
     let mut after = state(scene);
-    let devices = before.core.iter().flat_map(|core| &core.devices);
-    for plug in devices.filter(|d| d.switch.is_some_and(|s| s.on == Some(false))) {
-        turn_off(&mut after, &plug.id);
+    (after.core, after.core_link) = (before.core.clone(), before.core_link);
+    if before.health != after.health {
+        (after.health, after.system, after.fans) = (before.health.clone(), before.system.clone(), before.fans.clone());
     }
     after
 }
