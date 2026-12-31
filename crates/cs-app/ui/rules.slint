@@ -3,7 +3,7 @@ import { Look } from "tokens.slint";
 import { Label, Glass, Button, Switch, Entry, Slider } from "parts.slint";
 import { EmptyRow } from "health.slint";
 
-export struct RuleRow { sentence: string, on: bool, last: string, note: string, can-change: bool, spoken: string }
+export struct RuleRow { sentence: string, on: bool, last: string, note: string, can-change: bool, spoken: string, asks: bool }
 // The numbers count the choices as they stand on the page, and -1 is none.
 export struct RuleFormRow {
     known: bool, // it is in the list already
@@ -22,6 +22,7 @@ export struct RuleFormRow {
     ends: int, // how many ends there are to choose from
     minutes: string,
     asks: bool, // "Delete this rule?"
+    waiting: bool, // sent, and the core hasn't answered
 }
 
 component Choice inherits Rectangle {
@@ -89,6 +90,8 @@ component RuleTile inherits Rectangle {
     in property <bool> locked;
     callback flipped(bool);
     callback change();
+    callback ask-delete();
+    callback delete(bool); // with false the question goes away
     border-radius: 18px;
     background: #FFFFFF0D;
     accessible-role: groupbox;
@@ -111,10 +114,21 @@ component RuleTile inherits Rectangle {
             }
             Label { text: root.rule.last; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             if root.rule.note != "": Label { text: root.rule.note; font-size: 14px; color: Look.soft; wrap: word-wrap; overflow: clip; }
+            if root.rule.asks && !root.locked: HorizontalLayout {
+                spacing: 10px;
+                Label { text: "Delete this rule? It can't be brought back."; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                Button { text: "Keep it"; clicked => { root.delete(false); } escaped => { root.delete(false); } }
+                Button { text: "Delete it"; main: true; clicked => { root.delete(true); } escaped => { root.delete(false); } }
+            }
         }
         if root.rule.can-change && !root.locked: VerticalLayout {
             alignment: center;
             Button { text: "Change"; clicked => { root.change(); } }
+        }
+        // One the form can't open can still be deleted.
+        if !root.rule.can-change && !root.rule.asks && !root.locked: VerticalLayout {
+            alignment: center;
+            Button { text: "Delete"; clicked => { root.ask-delete(); } }
         }
         if !root.locked: VerticalLayout {
             alignment: center;
@@ -130,6 +144,8 @@ component RuleList inherits Rectangle {
     in property <bool> locked;
     callback flipped(int, bool);
     callback change(int);
+    callback ask-delete(int);
+    callback delete(bool);
     min-height: 0px;
     preferred-height: list.preferred-height;
 
@@ -171,6 +187,8 @@ component RuleList inherits Rectangle {
                 locked: root.locked;
                 flipped(on) => { root.flipped(i, on); }
                 change => { root.change(i); }
+                ask-delete => { root.ask-delete(i); }
+                delete(yes) => { root.delete(yes); }
             }
         }
     }
@@ -311,7 +329,8 @@ component RuleForm inherits VerticalLayout {
         if root.form.known: Button { text: "Delete"; clicked => { root.ask-delete(); } escaped => { root.cancel(); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: "Cancel"; clicked => { root.cancel(); } escaped => { root.cancel(); } }
-        Button { text: "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
+        // A second press does nothing while it waits.
+        Button { text: root.form.waiting ? "Saving…" : "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
     }
     if root.form.asks: HorizontalLayout {
         spacing: 10px;
@@ -345,6 +364,8 @@ export component RulesPage inherits Rectangle {
     callback cancel();
     callback delete(bool);
     callback ask-delete();
+    callback ask-delete-row(int);
+    callback delete-row(bool);
 
     // Nothing behind the words should shine through them.
     Rectangle { background: #0C0E1680; }
@@ -374,6 +395,8 @@ export component RulesPage inherits Rectangle {
                 locked: root.locked;
                 flipped(i, on) => { root.flipped(i, on); }
                 change(i) => { root.change(i); }
+                ask-delete(i) => { root.ask-delete-row(i); }
+                delete(yes) => { root.delete-row(yes); }
             }
         }
     }

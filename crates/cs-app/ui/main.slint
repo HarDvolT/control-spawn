@@ -160,6 +160,8 @@ export component MainWindow inherits Window {
     callback cancel-rule();
     callback delete-rule(bool);
     callback ask-delete-rule();
+    callback ask-delete-row(int);
+    callback delete-row(bool);
     // Page 6, "Your PC", has no tab: it is opened from Overview and from the PC on the Devices page.
     in property <[ReadingRow]> readings;
     in property <int> reading;
@@ -306,6 +308,8 @@ export component MainWindow inherits Window {
         cancel => { root.cancel-rule(); root.rest-keys(); }
         delete(yes) => { root.delete-rule(yes); root.rest-keys(); }
         ask-delete => { root.ask-delete-rule(); root.rest-keys(); }
+        ask-delete-row(i) => { root.ask-delete-row(i); root.rest-keys(); }
+        delete-row(yes) => { root.delete-row(yes); root.rest-keys(); }
     }
 
     if root.page == 5 && root.known: PluginsPage {
