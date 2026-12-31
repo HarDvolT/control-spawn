@@ -1088,6 +1088,7 @@ dependencies = [
  "cs-core",
  "cs-ipc",
  "cs-model",
+ "cs-rules",
  "image",
  "serde",
  "serde_json",
@@ -1133,6 +1134,16 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "cs-guardian"
+version = "0.0.0"
+dependencies = [
+ "cs-fan-logic",
+ "cs-hw-nct67xx",
+ "cs-hw-sensors",
+ "proptest",
 ]
 
 [[package]]
@@ -3433,6 +3444,22 @@ dependencies = [
  "indexmap",
  "rustc-hash 1.1.0",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "nanoleaf"
+version = "0.1.0"
+dependencies = [
+ "cs-core",
+ "cs-ipc",
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "ureq",
 ]
 
 [[package]]

@@ -155,6 +155,15 @@ Snapshot changes fail by default on CI (insta). Scheduled: nightly `cargo deny c
 
 What the cloud can't test is listed in the [README](README.md#how-the-work-is-done).
 
+### Release build (releases nothing)
+
+`.github/workflows/rust-release-build.yml`, with `scripts/release-build.py`. It runs by hand, and on pull requests that change `Cargo.lock` or the workflow itself. It builds the window, the core and every plugin in the workspace with `cargo auditable`, and keeps the unsigned programs, licence texts, parts lists and sizes on the run's page for 14 days. It makes no tag, release or signature.
+
+- **Licences:** it fails if a text is missing. A crate without one may use its project's other crate, or the standard Apache-2.0 or MPL-2.0 text. Other texts go in `installer/licences/<crate>/`, and the list of libraries built into Skia in `installer/licences/skia-third-party.txt`. It doesn't check that a crate's own files cover every part of an `AND` expression. It doesn't use cargo-about, which puts a standard text where a crate has none.
+- **Parts list:** one CycloneDX file for each crate that makes a program we ship, and `not-crates.cdx.json` for Skia, the font and Rust's library. PawnIO and OpenRGB are not in this build, so not in the lists.
+- **Sizes:** [app.md](app.md#6-tests-and-budgets) has one size budget, the download. A zip stands in for it until the Rust app has an installer. Single programs are printed only.
+- **Pull requests from strangers:** their code runs on a fresh GitHub runner. A fork gets a read-only token and no secrets, the checkout keeps no token, nothing is cached, and their programs are not uploaded. They can edit the workflow in their pull request, so the protection that counts is GitHub's: require approval for all external contributors, send no write tokens or secrets to forks, and add no self-hosted runner.
+
 ### Supply chain
 - `deny.toml`: allow MIT, Apache-2.0 (and with LLVM exception), BSD-2, BSD-3, ISC, Zlib, 0BSD, BSL-1.0, MPL-2.0, Unicode-3.0, NCSA. Per-crate exception for Slint's `LicenseRef` (exact syntax not confirmed). No GPL. Unknown registries and git sources denied. Wildcard versions denied. Duplicate versions warn (`windows` 0.62 and 0.101 will show).
 - Optional later: [cargo-vet](https://crates.io/crates/cargo-vet) 0.10.5 (2026-12-11).
