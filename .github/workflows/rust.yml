@@ -6,6 +6,10 @@ on:
     paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**"]
 permissions:
   contents: read
+# A newer commit makes the older run pointless, and the machines are few.
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
 jobs:
@@ -82,12 +86,12 @@ jobs:
           dotnet-version: 10.0.x
       - run: rustup toolchain install
       - run: dotnet build src/ControlSpawn.Service -c Debug
-      - run: cargo build --release --locked -p cs-app -p cs-core -p logitech -p mihome -p openrgb -p shelly -p wled -p yeelight -p zlt
+      - run: cargo build --release --locked -p cs-app -p cs-core -p govee -p logitech -p mihome -p openrgb -p shelly -p wled -p yeelight -p zlt
       - name: show the pretend PC of today's service in the new window
         shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
-          foreach ($plugin in "logitech", "mihome", "openrgb", "shelly", "wled", "yeelight", "zlt") {
+          foreach ($plugin in "govee", "logitech", "mihome", "openrgb", "shelly", "wled", "yeelight", "zlt") {
             $folder = "out/plugins/com.controlspawn.$plugin"
             New-Item -ItemType Directory $folder | Out-Null
             Copy-Item "target/release/$plugin.exe", "plugins/$plugin/plugin.json" $folder

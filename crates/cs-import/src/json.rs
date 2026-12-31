@@ -4,7 +4,7 @@
 //! one value becomes [`Node::Broken`]. It also keeps names that appear twice, so they can be reported.
 
 /// More than this in one file isn't a settings file. Today's biggest ones hold a colour for each light, well under 1 MB.
-const MAX_BYTES: usize = 8 << 20;
+pub const MAX_BYTES: usize = 8 << 20;
 const MAX_NODES: usize = 1_000_000;
 /// The same depth as System.Text.Json.
 const MAX_DEPTH: usize = 64;
