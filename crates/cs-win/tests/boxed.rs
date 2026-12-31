@@ -238,10 +238,12 @@ fn cannot_open_the_guardians_pipe() {
     within(90, async {
         let setup = Setup::new("guardian");
         let name = format!(r"\\.\pipe\controlspawn-guardian-test-box-{}", std::process::id());
-        let _server = cs_win::guardian_pipe(&name, &cs_win::account().unwrap()).unwrap();
+        // We aren't SYSTEM, so we are the owner too. The list is the real one.
+        let us = cs_win::account().unwrap();
+        let _server = cs_win::guardian_pipe_as(&name, &us, &us).unwrap();
         let (_core, told) = setup.ask(json!({ "do": "pipe", "path": name })).await;
         assert_eq!(told["found"]["open"], ACCESS_DENIED, "a plugin got at the guardian's pipe");
-        assert!(ClientOptions::new().open(&name).is_ok(), "the pipe was there all the time, and we can open it");
+        assert!(cs_win::open_pipe(&name).is_ok(), "the pipe was there all the time, and we can open it");
     });
 }
 

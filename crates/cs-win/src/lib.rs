@@ -57,9 +57,9 @@ pub use boxed::{Boxed, Process};
 #[cfg(windows)]
 pub use container::forget;
 #[cfg(windows)]
-pub use pipe::{account, client_process, guardian_pipe, server_process};
-#[cfg(windows)]
 pub use pipe::window_pipe;
+#[cfg(windows)]
+pub use pipe::{account, client_process, guardian_pipe, guardian_pipe_as, server_process};
 #[cfg(windows)]
 pub use running::Running;
 #[cfg(windows)]

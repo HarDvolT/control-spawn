@@ -31,7 +31,8 @@ pub struct Picture {
     pub failsafe: bool,
     pub restart_needed: bool,
     pub earlier_speeds: bool,
-    /// The headers we drive. The others are the BIOS's, and the pump is always at 100%.
+    pub guard_keeps_failing: bool,
+    /// The confirmed headers. The others are the BIOS's, and the pump is always at 100%.
     pub headers: Vec<Header>,
 }
 
@@ -203,8 +204,9 @@ impl Connect for GuardianPipe {
     type Pipe = tokio::net::windows::named_pipe::NamedPipeClient;
 
     async fn connect(&mut self) -> io::Result<Self::Pipe> {
-        // Tokio's client lets the server see who we are, and not act as us.
-        let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(&self.name)?;
+        // Not Tokio's client, which asks for a right the guardian's pipe doesn't give. The guardian may see who we are,
+        // and not act as us.
+        let pipe = cs_win::open_pipe(&self.name)?;
         if (self.guardian)() != Some(cs_win::server_process(&pipe)?) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "that pipe isn't the guardian's"));
         }

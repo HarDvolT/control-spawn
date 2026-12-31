@@ -36,7 +36,8 @@ impl Connect for PretendGuardian {
                 let asked: Value = serde_json::from_str(&line).unwrap();
                 heard.lock().unwrap().push(asked["method"].as_str().unwrap().to_owned());
                 let picture = json!({
-                    "state": "driving", "failsafe": false, "restartNeeded": false, "earlierSpeeds": false, "headers": []
+                    "state": "driving", "failsafe": false, "restartNeeded": false, "earlierSpeeds": false,
+                    "guardKeepsFailing": false, "headers": []
                 });
                 let reply = json!({ "jsonrpc": "2.0", "id": asked["id"], "result": picture });
                 writer.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
@@ -69,10 +70,9 @@ impl Launcher for Rude {
             }
             // The same words inside what a plugin may send.
             let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "fans.setMode", "params": params }).to_string();
-            for (method, params) in [
-                ("event.emit", json!({ "event": "fans.setMode" })),
-                ("log", json!({ "level": "info", "text": line })),
-            ] {
+            for (method, params) in
+                [("event.emit", json!({ "event": "fans.setMode" })), ("log", json!({ "level": "info", "text": line }))]
+            {
                 send.push(json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string());
             }
             for line in send {

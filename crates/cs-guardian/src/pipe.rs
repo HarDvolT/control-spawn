@@ -1,5 +1,5 @@
-//! The guardian's end of its pipe: one core at a time, on a small thread of its own that the fan thread never waits
-//! for. See `docs/rust/core-and-plugins.md`, section 1.
+//! The guardian's end of its pipe: one core at a time. It belongs on a small thread of its own, and the fan thread
+//! never waits for it. See `docs/rust/core-and-plugins.md`, section 1.
 //!
 //! Nothing that comes in is trusted. A line that isn't a request ends the connection, and so does a first request that
 //! isn't a good hello.

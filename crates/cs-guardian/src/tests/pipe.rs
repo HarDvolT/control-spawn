@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use cs_core::guardian::{Connect, link as core_link};
-use cs_fan_logic::{CurveHeader, FanSettings, Point, Curve, Profile};
+use cs_fan_logic::{Curve, CurveHeader, FanSettings, Point, Profile};
 use cs_hw_nct67xx::HeaderRegs;
 use cs_ipc::guardian::{CAUSE_REFUSED, Cause, FanGroup, FanMode, NOT_VERIFIED, SetMode};
 use cs_ipc::line::LineDecoder;
@@ -19,7 +19,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::pretend::{FULL, World, bios, two_fans};
 use crate::pipe::{Pace, serve};
-use crate::{CoreService, FanSetting, FanSide, Groups, Guardian, Pipe, PipeSide, Shows, State, link, listen};
+use crate::{CoreService, FanSetting, FanSide, Groups, Guardian, Pipe, PipeSide, State, link, listen};
 
 const HELLO: &str = r#"{"protocol":1,"version":"0.0.0"}"#;
 
@@ -251,6 +251,20 @@ async fn an_unverified_board_and_a_guardian_that_only_looks_refuse() {
     assert_eq!(rig.fans(), two_fans().fans);
 }
 
+/// The report's two fields for the user, and the core reads them by the same names.
+#[tokio::test(start_paused = true)]
+async fn what_the_user_is_to_be_told_is_shown() {
+    let mut world = World::driving();
+    world.restart();
+    world.guard.refuses_start = true;
+    let mut rig = Rig::new(world, groups()).await;
+    rig.run(20);
+    let shown = rig.ask("fans.get", "{}").await.unwrap();
+    assert_eq!((&shown["earlierSpeeds"], &shown["guardKeepsFailing"]), (&json!(true), &json!(true)));
+    let read: cs_core::guardian::Picture = serde_json::from_value(shown).unwrap();
+    assert!(read.earlier_speeds && read.guard_keeps_failing);
+}
+
 #[tokio::test(start_paused = true)]
 async fn another_protocol_may_only_look() {
     let (mut fans, side) = link(groups());
@@ -268,7 +282,9 @@ async fn another_protocol_may_only_look() {
 #[tokio::test(start_paused = true)]
 async fn a_connection_that_does_not_start_right_is_ended() {
     let (_fans, side) = link(groups());
-    for (method, params) in [("fans.get", "{}"), ("hello", r#"{"protocol":1}"#), ("hello", r#"{"protocol":1,"version":"0","admin":true}"#)] {
+    for (method, params) in
+        [("fans.get", "{}"), ("hello", r#"{"protocol":1}"#), ("hello", r#"{"protocol":1,"version":"0","admin":true}"#)]
+    {
         let mut core = Raw::open(&side);
         core.request(method, params).await;
         assert!(core.reply().await.unwrap().is_err(), "{method} {params}");
@@ -293,7 +309,8 @@ async fn before_the_first_step_there_is_nothing_to_show_or_change() {
     let mut core = Raw::open(&side);
     core.request("hello", HELLO).await;
     core.reply().await.unwrap().unwrap();
-    for (method, params) in [("fans.get", "{}"), ("fans.setMode", r#"{"group":"Radiator","mode":"Full","cause":{"by":"user"}}"#)] {
+    for (method, params) in [("fans.get", "{}"), ("fans.setMode", r#"{"group":"Radiator","mode":"Full","cause":{"by":"user"}}"#)]
+    {
         core.request(method, params).await;
         assert_eq!(code_of(core.reply().await.unwrap()), code::INTERNAL, "{method}");
     }
@@ -492,10 +509,10 @@ async fn the_core_asks_and_shows() {
         picture.as_ref().is_some_and(|p| p.headers[0].mode == Some(FanMode::Turbo))
     };
     stepping(&mut world, &mut fans, async { shown.wait_for(turbo).await.map(drop) }).await.unwrap();
-    assert_eq!(world.guardian.settings().fans[CurveHeader::H2.index()], FanSetting::Curve(FanSettings {
-        curve: Profile::Turbo.curve(),
-        ..FanSettings::default()
-    }));
+    assert_eq!(
+        world.guardian.settings().fans[CurveHeader::H2.index()],
+        FanSetting::Curve(FanSettings { curve: Profile::Turbo.curve(), ..FanSettings::default() })
+    );
 
     drop(core);
     timeout(Duration::from_secs(60), running).await.unwrap().unwrap();
@@ -521,14 +538,17 @@ async fn without_a_guardian_the_core_says_so_at_once() {
     assert_eq!(*core.picture().borrow(), None);
 }
 
-/// Both real ends on a real pipe, on CI's Windows. We are both processes, and our account stands for the core's.
+/// Both real ends on a real pipe, on Windows. We are both processes, and our account stands for the core's and, as we
+/// aren't SYSTEM, for the owner.
 #[cfg(windows)]
 #[tokio::test]
 async fn both_ends_over_a_real_pipe() {
+    use crate::Shows;
     use cs_core::guardian::GuardianPipe;
 
     let name = format!(r"\\.\pipe\controlspawn-guardian-test-both-{}", std::process::id());
-    let pipe = cs_win::guardian_pipe(&name, &cs_win::account().unwrap()).unwrap();
+    let us = cs_win::account().unwrap();
+    let pipe = cs_win::guardian_pipe_as(&name, &us, &us).unwrap();
     let (mut fans, side) = link(groups());
     let mut world = World::driving();
     world.step_by(|guardian, input, ports| fans.step(guardian, input, ports));

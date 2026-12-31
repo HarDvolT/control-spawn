@@ -79,6 +79,7 @@ pub struct Picture {
     pub failsafe: bool,
     pub restart_needed: bool,
     pub earlier_speeds: bool,
+    pub guard_keeps_failing: bool,
     /// The confirmed headers. The others are the BIOS's, and the pump is always at 100%.
     pub headers: Vec<HeaderPicture>,
 }
@@ -186,6 +187,7 @@ impl FanSide {
             failsafe: report.safety.is_some_and(|safety| safety.failsafe.is_some()),
             restart_needed: report.restart_needed,
             earlier_speeds: report.earlier_speeds,
+            guard_keeps_failing: report.guard_keeps_failing,
             headers: headers.collect(),
         });
         // Never `lock`: if the pipe's thread has it, the next step shows a newer one anyway.

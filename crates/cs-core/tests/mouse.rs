@@ -119,8 +119,12 @@ impl Launcher for InMemory {
 async fn until(door: &Door, wanted: impl Fn(&Device) -> bool) -> Device {
     let found = |s: &Snapshot| s.devices.first().filter(|d| wanted(d)).cloned();
     let mut snapshots = door.snapshots();
-    let snapshot = timeout(Duration::from_secs(20), snapshots.wait_for(|s| found(s).is_some())).await.expect("too slow").unwrap();
-    found(&snapshot).unwrap()
+    let Ok(snapshot) = timeout(Duration::from_secs(20), snapshots.wait_for(|s| found(s).is_some())).await else {
+        // What was there instead tells which step never came, and why.
+        let last = door.snapshots().borrow().clone();
+        panic!("too slow. Devices: {:?}. Plugins: {:?}", last.devices, last.plugins);
+    };
+    found(&snapshot.unwrap()).unwrap()
 }
 
 #[tokio::test]

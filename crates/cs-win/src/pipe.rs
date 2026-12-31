@@ -34,9 +34,17 @@ pub fn make(account: &str, plugin: &Container) -> io::Result<(String, NamedPipeS
 /// The guardian's pipe. Only SYSTEM and `core`, the SID of the core's service in text form, can open it, only once, and
 /// only from this PC. Has to be called inside a Tokio runtime.
 pub fn guardian_pipe(name: &str, core: &str) -> io::Result<NamedPipeServer> {
+    guardian_pipe_as(name, "SY", core)
+}
+
+/// For tests, which don't run as SYSTEM and so can't name it as the owner. The list of who may open the pipe is the
+/// same.
+#[doc(hidden)]
+pub fn guardian_pipe_as(name: &str, owner: &str, core: &str) -> io::Result<NamedPipeServer> {
     let mut options = ServerOptions::new();
     options.first_pipe_instance(true).reject_remote_clients(true).max_instances(1);
-    create(name, &text::guardian_security(core), &options)
+    let list = text::guardian_security(core).replacen("O:SY", &format!("O:{owner}"), 1);
+    create(name, &list, &options)
 }
 
 /// One end of the core's pipe for the window, when the core is a service. Windows' own list would let only the service
@@ -122,6 +130,7 @@ pub fn account() -> io::Result<String> {
 mod tests {
     use super::*;
     use crate::container::forget;
+    use crate::window::open_pipe;
     use tokio::net::windows::named_pipe::ClientOptions;
 
     /// We are the account that made it, so we get in. Who else does is in the list's own test, in `text`.
@@ -155,18 +164,29 @@ mod tests {
         format!(r"\\.\pipe\controlspawn-guardian-test-{what}-{}", std::process::id())
     }
 
-    /// We stand in for the core: our account where its service's SID goes.
+    /// Windows' error number, which `open_pipe` may give as it is or wrapped in an HRESULT.
+    fn failed_with(error: &io::Error, number: u32) -> bool {
+        let text = error.to_string();
+        let wrapped = (0x8007_0000 | number) as i32;
+        text.contains(&format!("os error {number})")) || text.contains(&format!("os error {wrapped})"))
+    }
+
+    /// We stand in for the core: our account where its service's SID goes, and as the owner, which only SYSTEM could
+    /// make SYSTEM.
     #[tokio::test]
     async fn the_guardians_pipe_has_one_end_and_says_who_is_at_each() {
-        let name = test_name("one");
-        let pipe = guardian_pipe(&name, &account().unwrap()).unwrap();
-        assert!(guardian_pipe(&name, &account().unwrap()).is_err(), "the name is taken");
+        let (name, us) = (test_name("one"), account().unwrap());
+        let pipe = guardian_pipe_as(&name, &us, &us).unwrap();
+        assert!(guardian_pipe_as(&name, &us, &us).is_err(), "the name is taken");
         for _ in 0..2 {
-            let client = ClientOptions::new().open(&name).unwrap();
-            pipe.connect().await.unwrap();
+            // In this order: after a disconnect nobody gets in until the pipe waits again.
+            let (waited, client) = tokio::join!(pipe.connect(), async { open_pipe(&name) });
+            waited.unwrap();
+            let client = client.unwrap();
             assert_eq!(client_process(&pipe).unwrap(), std::process::id());
             assert_eq!(server_process(&client).unwrap(), std::process::id());
-            assert_eq!(ClientOptions::new().open(&name).unwrap_err().raw_os_error(), Some(231), "one at a time");
+            let second = open_pipe(&name).unwrap_err();
+            assert!(failed_with(&second, 231), "one at a time: {second}");
             drop(client);
             pipe.disconnect().unwrap();
         }
@@ -176,8 +196,8 @@ mod tests {
     #[tokio::test]
     async fn nobody_but_system_and_the_core_opens_the_guardians_pipe() {
         let name = test_name("other");
-        let _pipe = guardian_pipe(&name, "S-1-5-80-1-2-3-4-5").unwrap();
-        let error = ClientOptions::new().open(&name).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(5), "should be refused: {error}");
+        let _pipe = guardian_pipe_as(&name, &account().unwrap(), "S-1-5-80-1-2-3-4-5").unwrap();
+        let error = open_pipe(&name).unwrap_err();
+        assert!(failed_with(&error, 5), "should be refused: {error}");
     }
 }

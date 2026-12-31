@@ -1152,11 +1152,17 @@ dependencies = [
 name = "cs-guardian"
 version = "0.0.0"
 dependencies = [
+ "cs-core",
  "cs-fan-logic",
  "cs-fanguard",
  "cs-hw-nct67xx",
  "cs-hw-sensors",
+ "cs-ipc",
+ "cs-win",
  "proptest",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
