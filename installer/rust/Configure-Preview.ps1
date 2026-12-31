@@ -18,6 +18,12 @@ $current = Join-Path $InstallDir 'current'
 $previous = Join-Path $InstallDir 'previous'
 # Setup copies the new version here, and it is moved into place only when it is all there.
 $incoming = Join-Path $InstallDir 'incoming'
+# A version is renamed to this before it is deleted, so that "current" and "previous" are never half there.
+$dropped = Join-Path $InstallDir 'dropped'
+# A file in a version that hasn't passed its check. It moves with its folder.
+$unchecked = 'unchecked'
+# An unpacked preview's core has the pipe that the service needs. Exit code 3, so that setup can say it too.
+$closeOther = 'Close the other preview first.'
 $dataRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Control Spawn Preview'
 $data = Join-Path $dataRoot 'core'
 $serviceName = 'ControlSpawnCore'
@@ -67,6 +73,12 @@ function Stop-Core {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
         if (!$process.WaitForExit(30000)) { throw "$($process.Name) did not end." }
     }
+}
+
+# A core that doesn't run from our folders. Through WMI, which also tells where another account's program lies.
+function Assert-NoOtherCore {
+    $others = @(Get-CimInstance Win32_Process -Filter "Name='$coreExe'" | Where-Object { $_.ExecutablePath -and !$_.ExecutablePath.StartsWith("$current\", 'OrdinalIgnoreCase') -and !$_.ExecutablePath.StartsWith("$previous\", 'OrdinalIgnoreCase') })
+    if ($others.Count) { throw $closeOther }
 }
 
 # Why the last try to start a core did not count, for the message.
@@ -151,7 +163,6 @@ function Move-Folder([string]$From, [string]$To) {
 # A list of its own for the folder, with nothing from ProgramData, where every user may read and make files. SYSTEM and
 # admins have it all, and the core, when named, may change what is in it. By SID: Windows translates the names.
 function Protect-Folder([string]$Folder, [string]$Core = '') {
-    New-Item -ItemType Directory -Force -Path $Folder | Out-Null
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
     $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
@@ -161,6 +172,8 @@ function Protect-Folder([string]$Folder, [string]$Core = '') {
         $identity = New-Object Security.Principal.SecurityIdentifier($sid)
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($identity, $rights[$sid], 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
     }
+    # A new folder is made with the list at once: with ProgramData's, users could get in for a moment.
+    [IO.Directory]::CreateDirectory($Folder, $acl) | Out-Null
     Set-Acl -LiteralPath $Folder -AclObject $acl
 }
 
@@ -183,53 +196,123 @@ function Register-Core {
     Invoke-Sc @('failureflag', $serviceName, '1')
 }
 
-# A data folder from before we were installed isn't ours, and could hold anything. A user may have made it, so it is
-# locked before anybody looks inside: otherwise a link could be swapped in between the look and the deleting.
-function Remove-StrangeData {
-    if (!(Test-Path -LiteralPath $dataRoot)) { return }
-    Assert-NotLink $dataRoot
-    Protect-Folder $dataRoot
-    # Once more: it can't be swapped any longer, but it could have been before the lock.
-    Assert-NotLink $dataRoot
-    if (@(Get-ChildItem -LiteralPath $dataRoot -Force).Count) {
-        # What is inside may still belong to that user. /L: a link itself, never what it points at.
-        foreach ($change in @('/setowner', '*S-1-5-32-544'), @('/reset')) {
-            & "$env:SystemRoot\System32\icacls.exe" "$dataRoot\*" @change /T /L /Q | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "$dataRoot could not be locked ($LASTEXITCODE)." }
+# A file held open inside a folder: the folder can't be renamed then, nor turned into a link, which takes an empty one.
+# Not even by a program that opened the folder before it was locked. The file goes when it is closed.
+function Open-Pin([string]$Folder) {
+    $name = Join-Path $Folder "setup-$([Guid]::NewGuid().ToString('N')).lock"
+    New-Object IO.FileStream($name, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+}
+
+function Test-Link([string]$Path) {
+    [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Takes a folder from whoever made it: it belongs to admins and has its parent's list. /L: a link itself, never what it
+# points at.
+function Reset-Access([string]$Folder) {
+    foreach ($change in @('/setowner', '*S-1-5-32-544'), @('/reset')) {
+        & "$env:SystemRoot\System32\icacls.exe" $Folder @change /L /Q | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "$Folder could not be locked ($LASTEXITCODE)." }
+    }
+}
+
+# Deletes what is in a locked and pinned folder, all but $Keep. A link goes itself, and is never followed: not
+# Remove-Item -Recurse, which in Windows PowerShell can delete what a link points at.
+function Clear-Folder([string]$Folder, [string]$Keep) {
+    foreach ($item in @(Get-ChildItem -LiteralPath $Folder -Force)) {
+        if ($item.FullName -eq $Keep) { continue }
+        if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) { $item.Attributes = $item.Attributes -band -bnot [IO.FileAttributes]::ReadOnly }
+        if ($item.PSIsContainer -and !(Test-Link $item.FullName)) {
+            Reset-Access $item.FullName
+            $pin = Open-Pin $item.FullName
+            # Looked at again: it could have become a link before the pin was there.
+            try { if (!(Test-Link $item.FullName)) { Clear-Folder $item.FullName $pin.Name } } finally { $pin.Dispose() }
+        }
+        # A virus scanner can hold a file for a moment.
+        for ($try = 1; ; $try++) {
+            try {
+                if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName) } else { [IO.File]::Delete($item.FullName) }
+                break
+            } catch { if ($try -ge 15) { throw }; Start-Sleep -Seconds 1 }
         }
     }
-    Remove-Folder $dataRoot
+}
+
+# A data folder from before we were installed isn't ours. Anybody may make one in ProgramData, though nobody but Windows
+# and admins can move ProgramData itself. Ours is never deleted and made again: in between, somebody could plant a link
+# at its name, and the core would get rights where that points. It is locked and emptied where it stands. Gives back the
+# pin, to hold until the core is set up.
+function Clear-DataFolder {
+    if (Test-Path -LiteralPath $dataRoot) {
+        Assert-NotLink $dataRoot
+        Reset-Access $dataRoot
+    } else {
+        Protect-Folder $dataRoot
+    }
+    $pin = Open-Pin $dataRoot
+    # Only now: with the pin in it, it can't be swapped for a link any more.
+    Assert-NotLink $dataRoot
+    Protect-Folder $dataRoot
+    Clear-Folder $dataRoot $pin.Name
+    Assert-NoLinks $dataRoot
+    return $pin
+}
+
+# Deletes "current" or "previous". The rename is one step, so a power cut leaves the whole folder or none of it.
+function Remove-Version([string]$Folder) {
+    Remove-Folder $dropped
+    if (!(Test-Path -LiteralPath $Folder)) { return }
+    Move-Folder $Folder $dropped
+    Remove-Folder $dropped
 }
 
 function Install-Core {
     if (!(Test-Path -LiteralPath (Join-Path $incoming $coreExe))) { throw 'The new version is not there.' }
+    Assert-NoOtherCore
     $from = Get-ServiceFolder
-    # Where the version that ran until now lies. It moves on the way.
+    # "previous" stays as it is after "Go back", where it is what runs. So it does after a setup that broke off half way,
+    # as in a power cut: "current" is gone then, or never passed its check.
+    $unfinished = (Test-Path -LiteralPath (Join-Path $previous $coreExe)) -and
+        (!(Test-Path -LiteralPath (Join-Path $current $coreExe)) -or (Test-Path -LiteralPath (Join-Path $current $unchecked)))
+    $keep = $from -eq $previous -or $unfinished
+    # Where the version to fall back to lies. It moves on the way.
     $old = $from
+    if ($from -and $keep) { $old = $previous }
+    $pin = $null
     try {
         Stop-Core
-        # "previous" is the version that ran until now. After "Go back" that already is what lies there.
-        if ($from -eq $previous) {
-            Remove-Folder $current
+        if ($keep) {
+            Remove-Version $current
         } elseif (Test-Path -LiteralPath $current) {
-            Remove-Folder $previous
+            Remove-Version $previous
             Move-Folder $current $previous
             if ($from) { $old = $previous }
         }
-        Move-Folder $incoming $current
         # The core lets in the window beside it, and only with a hash listed here. Under Program Files, so only admins
-        # can change the list. It moves with its folder, so that "Go back" finds the matching one.
-        $hash = (Get-FileHash -LiteralPath (Join-Path $current $windowExe) -Algorithm SHA256).Hash
-        Set-Content -LiteralPath (Join-Path $current 'window-hashes.txt') -Value $hash
-        if ($null -eq $from) { Remove-StrangeData }
+        # can change the list. It moves with its folder, so that "Go back" finds the matching one. Both files are written
+        # before the move, so that "current" is whole as soon as it is there.
+        $hash = (Get-FileHash -LiteralPath (Join-Path $incoming $windowExe) -Algorithm SHA256).Hash
+        Set-Content -LiteralPath (Join-Path $incoming 'window-hashes.txt') -Value $hash
+        Set-Content -LiteralPath (Join-Path $incoming $unchecked) -Value 'This version has not passed its check.'
+        Move-Folder $incoming $current
+        if ($null -eq $from) { $pin = Clear-DataFolder } else { Assert-NoLinks $dataRoot }
         Register-Core
-        Assert-NoLinks $dataRoot
         $sid = Get-CoreSid
         Protect-Folder $dataRoot
+        # Again, now that only admins can put one there.
+        Assert-NoLinks $dataRoot
         Protect-Folder $data $sid
         Protect-Folder (Join-Path $data 'secrets') $sid
         Set-Shortcut $current
-        if (!(Start-Core $current)) { throw "The new version failed its check. $script:trouble See $(Join-Path $data 'core.log')." }
+        # On a first install the new window could be opened before there was a service, and start a core of its own.
+        Stop-Core
+        if (!(Start-Core $current)) {
+            # It can have been opened since we looked.
+            Assert-NoOtherCore
+            throw "The new version failed its check. $script:trouble See $(Join-Path $data 'core.log')."
+        }
+        # Should it stay, the next setup only keeps the older version instead of this one.
+        Remove-Item -LiteralPath (Join-Path $current $unchecked) -Force -ErrorAction SilentlyContinue
     } catch {
         $why = $_
         $runs = $false
@@ -243,8 +326,11 @@ function Install-Core {
         }
         if ($runs) { throw "$why The version from before runs again." }
         throw $why
+    } finally {
+        if ($pin) { $pin.Dispose() }
     }
 }
+
 function Restore-Previous {
     $from = Get-ServiceFolder
     if ($null -eq $from) { throw 'The preview is not installed.' }
@@ -252,11 +338,14 @@ function Restore-Previous {
     foreach ($needed in $coreExe, $windowExe) {
         if (!(Test-Path -LiteralPath (Join-Path $previous $needed))) { throw 'There is no earlier version to go back to.' }
     }
+    Assert-NoOtherCore
     Stop-Core
     if (!(Start-Core $previous)) {
         $earlier = $script:trouble
         Stop-Core
-        if (!(Start-Core $current)) { throw "Neither version passed its check. Earlier: $earlier Newer: $script:trouble" }
+        $runs = Start-Core $current
+        Assert-NoOtherCore
+        if (!$runs) { throw "Neither version passed its check. Earlier: $earlier Newer: $script:trouble" }
         throw "The earlier version failed its check, so the newer one runs again. $earlier"
     }
     Set-Shortcut $previous
@@ -320,15 +409,15 @@ $code = 0
 try { Start-Transcript -LiteralPath (Join-Path $env:TEMP 'ControlSpawnPreview-setup.log') -Append | Out-Null } catch { Write-Warning "No log: $_" }
 try {
     switch ($Mode) {
-        # Before setup copies anything: is the service name free or ours?
-        'Prepare' { Assert-InProgramFiles; Get-ServiceFolder | Out-Null; Remove-Folder $incoming }
+        # Before setup copies anything: is the service name free or ours, and its pipe not taken?
+        'Prepare' { Assert-InProgramFiles; Get-ServiceFolder | Out-Null; Assert-NoOtherCore; Remove-Folder $incoming; Remove-Folder $dropped }
         'Install' { Install-Core }
         'GoBack' { Restore-Previous }
         'Uninstall' { Uninstall-Core }
     }
 } catch {
     Write-Error -ErrorRecord $_ -ErrorAction Continue
-    $code = 1
+    $code = if ($_.Exception.Message.StartsWith($closeOther)) { 3 } else { 1 }
 }
 try { Stop-Transcript | Out-Null } catch { Write-Verbose 'No log to close.' }
 if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }

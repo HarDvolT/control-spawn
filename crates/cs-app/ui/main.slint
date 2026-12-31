@@ -85,6 +85,8 @@ export component MainWindow inherits Window {
     callback turn-off(bool);
     in property <[PluginRow]> plugins;
     in property <bool> core; // it answers
+    in property <bool> service; // it is one, so this window starts none
+    private property <string> waits-words: "Waiting for the preview's service, which runs the plugins. It lets in only the window that was installed with it.";
     callback turn-plugin(int, bool);
     callback find-devices();
     in-out property <int> form: -1; // the plugin that is being set up
@@ -201,6 +203,7 @@ export component MainWindow inherits Window {
         height: 100%;
         low: root.low;
         core: root.core;
+        gone-words: root.service ? root.waits-words : "The part that runs plugins isn't running. Your PC and today's app work without it.";
         plugins: root.plugins;
         turn(i, on) => { root.turn-plugin(i, on); }
         find() => { root.find-devices(); }
@@ -461,6 +464,13 @@ export component MainWindow inherits Window {
             }
             Label {
                 text: root.page < 0 ? root.about-words : root.link == Link.connecting ? "This takes a second." : "We can't check your fans from here. Start today's app, or look around with pretend numbers.";
+                font-size: 16px;
+                color: Look.soft;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+            if root.page >= 0 && root.link == Link.gone && root.service && !root.core: Label {
+                text: root.waits-words;
                 font-size: 16px;
                 color: Look.soft;
                 wrap: word-wrap;

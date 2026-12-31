@@ -386,7 +386,11 @@ The real one is in `plugins/yeelight`. Two things changed from the first sketch.
 **The service in the preview.** `installer/rust` installs the window, `ControlSpawnCore` and the plugins, unsigned, in `Program Files\Control Spawn Preview` and `ProgramData\Control Spawn Preview`, so today's folders aren't opened at all. CI installs, upgrades, goes back and uninstalls it on a `windows-2025` runner (`installer/rust/Test-Installer.ps1`). The same program still runs as a normal one.
 
 - Upgrade: the new version is copied to `incoming`. Then the service stops, `current` becomes `previous`, and `incoming` becomes `current`. If the core doesn't answer a `hello` within 60 s, the service is pointed back at `previous`.
+- A setup that lost power half way: the next one keeps `previous` when `current` is gone, or still carries the mark `unchecked`, which goes when a version passed its check. A version is renamed before it is deleted, so neither folder is ever half there.
 - "Go back" points the service and the Start menu at `previous`. The next upgrade keeps whichever version ran.
+- **An unpacked preview that is open** has the pipe the service needs. Setup says "Close the other preview first", before it changes anything, or after the new core failed its check if it was opened meanwhile. The window starts no core where the service is installed, and says that it waits for it.
+- A data folder that was there before is locked and emptied where it stands. No link in it is followed, and it is never deleted and made again.
+- The list of plugins is the workspace's (`python scripts/release-build.py plugins`), for the installer and for CI's check of the window.
 - **Only our window** (spike C1, [below](#who-is-on-the-services-pipe)). Before the hello, the service checks which program opened its pipe, and the window checks whose pipe it opened.
 - Plugin signatures aren't checked yet.
 - Uninstall removes the preview's data folder and the service account's profile.
