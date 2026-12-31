@@ -356,4 +356,13 @@ mod tests {
         assert_eq!(card.name, "Fan header 2");
         assert!(card.spoken.starts_with("Fan header 2, No reading"), "{}", card.spoken);
     }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        for state in crate::nothing::states() {
+            let cooling = cooling(&state);
+            assert!(cooling.fans.is_empty() && cooling.mode.is_empty(), "no fan that nobody found");
+            crate::nothing::nameless(&crate::nothing::said(&cooling));
+        }
+    }
 }

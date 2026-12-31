@@ -159,4 +159,11 @@ mod tests {
         assert_eq!(new("", "").into_iter().collect::<Vec<_>>(), [("address".to_owned(), String::new())]);
         assert_eq!(new("192.0.2.1", "x").into_keys().collect::<Vec<_>>(), ["password"]);
     }
+
+    #[test]
+    fn a_start_with_nothing_has_no_plugin_to_name() {
+        for state in crate::nothing::states() {
+            assert_eq!(rows(&state), []);
+        }
+    }
 }
