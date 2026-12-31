@@ -26,6 +26,12 @@ pub fn window_security(account: &str) -> String {
     format!("O:{account}D:P(A;;FA;;;{account})(A;;FA;;;SY)(A;;{CLIENT_ACCESS:#x};;;BA)(A;;{CLIENT_ACCESS:#x};;;IU)")
 }
 
+/// Who may open the guardian's pipe: SYSTEM, which makes it, and the core's service, which can't add an end of its own.
+/// SYSTEM is also named as the owner, which the core looks at.
+pub fn guardian_security(core: &str) -> String {
+    format!("O:SYD:P(A;;FA;;;SY)(A;;{CLIENT_ACCESS:#x};;;{core})")
+}
+
 pub fn pipe_name(random: [u8; 16]) -> String {
     let mut name = String::from(r"\\.\pipe\controlspawn-plugin-");
     for byte in random {
@@ -97,6 +103,7 @@ mod tests {
     #[test]
     fn only_two_may_open_the_pipe() {
         assert_eq!(pipe_security("S-1-5-21-1", "S-1-15-2-7"), "D:P(A;;FA;;;S-1-5-21-1)(A;;0x12019f;;;S-1-15-2-7)S:(ML;;NW;;;LW)");
+        assert_eq!(guardian_security("S-1-5-80-7"), "O:SYD:P(A;;FA;;;SY)(A;;0x12019b;;;S-1-5-80-7)");
     }
 
     #[test]

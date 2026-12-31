@@ -1,4 +1,5 @@
-//! The core: runs the plugins, knows every device, and decides who controls it. It has no fans and can't ask for one.
+//! The core: runs the plugins, knows every device, and decides who controls it. It drives no fan. [`guardian`] shows
+//! the fans and asks the guardian for a mode, and no plugin reaches it.
 //!
 //! [`hub`] makes every decision and does no I/O. [`core`] connects it to the running plugins and to time, [`serve`]
 //! talks to the window, [`plugins`] finds what is installed, and [`store`] keeps what the user typed in for it.
@@ -11,6 +12,7 @@ pub mod connectors;
 pub mod core;
 pub mod desk;
 pub mod guard;
+pub mod guardian;
 pub mod hub;
 pub mod lights;
 pub mod places;

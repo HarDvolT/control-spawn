@@ -138,7 +138,11 @@ impl Window {
                 }
                 return Some(message);
             }
-            match timeout(Duration::from_secs(20), self.pipe.read(&mut chunk)).await.expect("the core says nothing").unwrap() {
+            let Ok(read) = timeout(Duration::from_secs(20), self.pipe.read(&mut chunk)).await else {
+                // What it said last tells which step never came, and why.
+                panic!("the core says nothing. Devices: {:?}. Plugins: {:?}", self.newest.devices, self.newest.plugins);
+            };
+            match read.unwrap() {
                 0 => return None,
                 n => self.lines.push(&chunk[..n]),
             }

@@ -1,6 +1,6 @@
 [package]
 name = "cs-guardian"
-description = "Decides when the fans are driven and when they go back to the BIOS. No driver, thread, clock or files."
+description = "Decides when the fans are driven and when they go back to the BIOS, and serves the core. No driver or files."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,8 +15,19 @@ workspace = true
 cs-fan-logic.workspace = true
 cs-hw-nct67xx.workspace = true
 cs-hw-sensors.workspace = true
+cs-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+cs-win = { path = "../cs-win" }
+tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
+# The other end of the pipe, to try both together.
+cs-core = { path = "../cs-core" }
 # Only tests/long_run, which runs the two programs together.
 cs-fanguard = { path = "../cs-fanguard" }
 proptest.workspace = true
+tokio = { workspace = true, features = ["rt", "test-util"] }
