@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, By, Health, PluginState, Scene, SceneLamps, Skipped, Snapshot};
+use cs_ipc::core::{self as wire, By, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
 use cs_ipc::rpc::RpcError;
 use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
 use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};
@@ -18,6 +18,7 @@ use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::HealthState;
 
 use crate::connectors::Seen;
+use crate::rules::overlay;
 
 /// A lamp that shows something else this soon after our own change is still busy with ours: it fades, or it answers late.
 const SETTLES_WITHIN: Duration = Duration::from_secs(5);
@@ -36,6 +37,7 @@ pub struct Hub {
     /// Part of `lights`, but it follows the devices, so it comes on its own.
     offered: Vec<wire::Connector>,
     scenes: Vec<Scene>,
+    rules: Vec<SeenRule>,
     changed: bool,
     told: Snapshot,
 }
@@ -61,6 +63,8 @@ struct Known {
     appliance: Option<Appliance>,
     switch: Option<Switch>,
     zones: Option<Zones>,
+    /// It has said at least once what it shows.
+    heard: bool,
     /// What the lamp says it shows.
     shows: LightState,
     /// What it was told, or changed to by itself. Only the difference to what it should show is ever sent.
@@ -195,6 +199,66 @@ impl Hub {
         self.changed = true;
     }
 
+    /// The user's rules and what they do. The hub only passes them on.
+    pub fn rules(&mut self, rules: Vec<SeenRule>) {
+        if self.rules != rules {
+            self.rules = rules;
+            self.changed = true;
+        }
+    }
+
+    /// The lamps a rule may touch: never a plug or an appliance. One that is offline counts too. One that never said
+    /// what it shows doesn't yet, because then nobody could give that back to it.
+    pub fn rule_lamps(&self) -> impl Iterator<Item = &DeviceId> {
+        self.devices.iter().filter(|(_, known)| known.is_lamp() && known.heard).map(|(id, _)| id)
+    }
+
+    /// What a scene asks of the lamps that answer now.
+    pub fn scene_wants(&self, lamps: &SceneLamps) -> Vec<(DeviceId, Want)> {
+        let here = |known: &Known| known.is_lamp() && matches!(known.health, Health::Online | Health::Slow);
+        let wants = self.devices.iter().filter(|(_, known)| here(known)).filter_map(|(id, _)| {
+            let set = lamps.own.get(id).or(lamps.all.as_ref()).filter(|set| says_something(set))?;
+            Some((id.clone(), want(set.get())))
+        });
+        wants.collect()
+    }
+
+    /// What the lamp shows, or is about to, leaving the rules out.
+    pub fn stands(&self, device: &DeviceId) -> LightState {
+        let mut state = self.devices.get(device).map(|known| known.shows.clone()).unwrap_or_default();
+        let outcome = self.control.outcome(device);
+        let other = |by: &Source| !matches!(by, Source::Rule(_));
+        let want = Want {
+            on: outcome.on.filter(|won| other(won.by)).map(|won| won.value),
+            brightness: outcome.brightness.filter(|won| other(won.by)).map(|won| won.value),
+            tone: outcome.tone.filter(|won| other(won.by)).map(|won| won.value),
+        };
+        overlay(&mut state, &shown(&want));
+        state
+    }
+
+    /// The rules that set something on this lamp now, by their names in [`Control`].
+    pub fn rules_on(&self, device: &DeviceId) -> impl Iterator<Item = &str> {
+        let outcome = self.control.outcome(device);
+        let by = [outcome.on.map(|w| w.by), outcome.brightness.map(|w| w.by), outcome.tone.map(|w| w.by)];
+        by.into_iter().flatten().filter_map(|by| match by {
+            Source::Rule(name) => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The rules are done with this lamp. Under everything else it has what it had before them. False when it doesn't
+    /// answer, or is no lamp: then it has to wait.
+    pub fn rest_on(&mut self, device: &DeviceId, state: &LightState) -> bool {
+        let here = |known: &Known| matches!(known.health, Health::Online | Health::Slow);
+        if !self.devices.get(device).is_some_and(|known| known.is_lamp() && known.heard && here(known)) {
+            return false;
+        }
+        self.control.ask(device.clone(), want(state), Source::Default, Until::SourceEnds);
+        self.changed = true;
+        true
+    }
+
     /// The user picks a scene. Only lamps that are there now get its wishes, so none is changed by it later. A plug or
     /// an appliance is never touched, also when it has a light. Says what was left out.
     pub fn start_scene(&mut self, name: &str, lamps: &SceneLamps, now: Moment) -> Vec<Skipped> {
@@ -322,7 +386,8 @@ impl Hub {
     pub fn heard(&mut self, event: Event, now: Moment) {
         match event {
             Event::Added { device, name, model, capabilities } => {
-                let known = self.devices.entry(device).or_insert_with(|| Known {
+                let was_more = self.devices.get(&device).is_some_and(|known| !known.is_lamp());
+                let known = self.devices.entry(device.clone()).or_insert_with(|| Known {
                     name: String::new(),
                     model: None,
                     capabilities: Vec::new(),
@@ -334,6 +399,7 @@ impl Hub {
                     appliance: None,
                     switch: None,
                     zones: None,
+                    heard: false,
                     shows: LightState::default(),
                     told: LightState::default(),
                     sent: Times::default(),
@@ -343,6 +409,11 @@ impl Hub {
                     not_before: Moment::ZERO,
                 });
                 (known.name, known.model, known.capabilities) = (name, model, capabilities);
+                // An update of its plugin can tell us that a lamp is a plug or an appliance. What was asked of the lamp
+                // would go out once it answers again. What the user sets from now on stays.
+                if !known.is_lamp() && !was_more {
+                    self.control.forget(&device);
+                }
             }
             Event::Removed(device) => {
                 self.devices.remove(&device);
@@ -366,6 +437,7 @@ impl Hub {
             }
             Event::Light { device, state } => {
                 let Some(known) = self.devices.get_mut(&device) else { return };
+                known.heard = true;
                 if known.left.is_none() {
                     let by_hand = known.hears(&state, &wanted(&self.control, &device), now);
                     if by_hand != Want::default() {
@@ -485,7 +557,8 @@ impl Hub {
             setup: plugin.setup.clone(),
         });
         let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes: self.scenes.clone() }
+        let (scenes, rules) = (self.scenes.clone(), self.rules.clone());
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules }
     }
 }
 

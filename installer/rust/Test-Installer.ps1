@@ -211,6 +211,8 @@ function Assert-Running([string]$Folder, [string]$Version) {
     Assert ($service.State -eq 'Running') 'the service runs'
     Assert ($service.StartName -eq $account) "it runs as $account"
     Assert ($service.StartMode -eq 'Auto') 'it starts with Windows'
+    $delays = [regex]::Matches((& sc.exe qfailure ControlSpawnCore | Out-String), 'RESTART -- Delay = (\d+)') | ForEach-Object { $_.Groups[1].Value }
+    Assert ("$delays" -eq '5000 15000 60000') 'Windows starts it again when it fails, after 5, 15 and 60 seconds'
     Assert ($service.PathName.StartsWith("`"$app\$Folder\controlspawn-core.exe`"")) "it runs from $Folder"
     Assert ((Get-Content "$app\$Folder\version.txt") -eq $Version) "$Folder holds $Version"
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($service.ProcessId)" | Invoke-CimMethod -MethodName GetOwner
@@ -246,6 +248,38 @@ function Assert-Password {
     # The core opens the password when it builds the form: at its start and after set-up, not for every snapshot. Each
     # call of this comes after a new start.
     Assert ($field.filled.secret -eq $true) 'the core can still open the typed password'
+}
+
+# Ends a setup while it moves folders. A file held in the older version keeps it there.
+function Stop-SetupHalfway([string]$Version) {
+    $held = [IO.File]::Open("$app\previous\version.txt", 'Open', 'Read', 'None')
+    try {
+        $setup = Start-Process -FilePath (Join-Path $Setups "ControlSpawnPreviewSetup-$Version.exe") -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+        (Get-Service ControlSpawnCore).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(3))
+        & taskkill.exe /PID $setup.Id /T /F | Out-Host
+        Assert ($setup.WaitForExit(30000)) 'setup was cut off'
+    } finally { $held.Dispose() }
+    Assert ((Get-CimInstance Win32_Service -Filter "Name='ControlSpawnCore'").StartMode -eq 'Disabled') 'it had stopped the service, and nothing starts it by itself'
+}
+
+# The core fails, and Windows is about to start it again after one second instead of 5, 15 or 60. Setup puts those back.
+function Stop-CoreByFailure([int]$Wait) {
+    & sc.exe failure ControlSpawnCore reset= 86400 actions= restart/1000/restart/1000/restart/1000 | Out-Host
+    if ($LASTEXITCODE) { throw 'sc.exe failure' }
+    Stop-Process -Name controlspawn-core -Force
+    Start-Sleep -Milliseconds $Wait
+}
+
+# The step of setup that stops the core, and nothing else. Taken out of the installed script, so that it can be run at a
+# chosen moment, and setup itself needs no place to wait.
+function Invoke-StopCore {
+    $serviceName = 'ControlSpawnCore'
+    $current = "$app\current"; $previous = "$app\previous"
+    $script = [Management.Automation.Language.Parser]::ParseFile("$app\Configure-Preview.ps1", [ref]$null, [ref]$null)
+    $steps = @($script.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Invoke-Sc', 'Stop-Core' }, $false))
+    Assert ($steps.Count -eq 2) 'the step was found'
+    foreach ($step in $steps) { . ([scriptblock]::Create($step.Extent.Text)) }
+    Stop-Core
 }
 
 # A core as an unpacked preview's window starts it: a normal program, from a folder of its own, with the core's pipe.
@@ -420,10 +454,56 @@ try {
     Assert ((Invoke-Setup '0.0.1') -eq 0) 'and another'
     Assert-Running 'current' '0.0.1'
 
+    Write-Host '== Windows starts a core that failed again, while setup works'
+    # Its restart comes after 5, 15 or 60 seconds, and setup must not trip over it.
+    foreach ($wait in 0, 3, 10) {
+        Stop-Process -Name controlspawn-core -Force
+        Start-Sleep -Seconds $wait
+        Assert ((Invoke-Setup '0.0.2') -eq 0) "a good setup works $wait seconds after the core failed"
+        Assert-Running 'current' '0.0.2'
+    }
+
+    Write-Host '== Windows starts a failed core again at the moment when setup stops it'
+    $slipped = 0
+    foreach ($wait in 0, 500, 1000, 1500) {
+        # A plain stop first, as setup had it once. It has to go wrong, or this test misses the moment.
+        Stop-CoreByFailure $wait
+        try {
+            if ((Get-Service ControlSpawnCore).Status -ne 'Stopped') { Stop-Service ControlSpawnCore }
+            Start-Sleep -Seconds 4
+            $came = (Get-Service ControlSpawnCore).Status -ne 'Stopped'
+        } catch { Write-Host "$_"; $came = $true }
+        Write-Host "A plain stop $wait ms after the core failed: $(if ($came) { 'it came back' } else { 'it held' })."
+        if ($came) { $slipped++ }
+
+        if ((Get-Service ControlSpawnCore).Status -eq 'Stopped') { Start-Service ControlSpawnCore }
+        (Get-Service ControlSpawnCore).WaitForStatus('Running', [TimeSpan]::FromMinutes(1))
+        Stop-CoreByFailure $wait
+        Invoke-StopCore
+        Start-Sleep -Seconds 4
+        Assert ((Get-Service ControlSpawnCore).Status -eq 'Stopped') "stopped by setup $wait ms after it failed, the core stays down"
+        Assert ((Invoke-Setup '0.0.2') -eq 0) 'and setup works'
+        Assert-Running 'current' '0.0.2'
+    }
+    Assert ($slipped -gt 0) "a plain stop goes wrong at that moment ($slipped of 4 times)"
+
+    Write-Host '== a setup that is cut off while it works'
+    Stop-SetupHalfway '0.0.1'
+    Assert ((Invoke-Setup '0.0.2') -eq 0) 'the next setup works'
+    Assert-Running 'current' '0.0.2'
+    Stop-SetupHalfway '0.0.1'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$app\Configure-Preview.ps1" -Mode GoBack -InstallDir $app | Out-Host
+    Assert ($LASTEXITCODE -eq 0) 'and so does "Go back"'
+    Assert-Running 'previous' '0.0.2'
+    Assert ((Invoke-Setup '0.0.1') -eq 0) 'a good setup works afterwards'
+    Assert-Running 'current' '0.0.1'
+
     Write-Host '== the power goes between the two moves'
     # "current" is now "previous", and the new one is still "incoming". The service points at what isn't there.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     Stop-Service ControlSpawnCore
     Get-Process -Name controlspawn-core -ErrorAction SilentlyContinue | Wait-Process -Timeout 30
+    Write-Host "The core and its plugins took $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s to stop."
     Remove-Item -LiteralPath "$app\previous" -Recurse -Force
     Move-Item -LiteralPath "$app\current" -Destination "$app\previous"
     New-Item -ItemType Directory -Path "$app\incoming" | Out-Null
@@ -501,6 +581,21 @@ try {
         Write-Host 'NOT TESTED: the restart itself. This runner cannot be restarted.'
     }
 
+    Write-Host '== a second uninstall while Windows still holds the service'
+    # An open Services window does that. The service is made by hand, because the real one is gone by now.
+    & sc.exe create ControlSpawnCore binPath= "$app\current\controlspawn-core.exe" obj= $account start= demand | Out-Host
+    Assert ($LASTEXITCODE -eq 0) 'the service was made'
+    $handle = (Get-Service ControlSpawnCore).ServiceHandle
+    try {
+        foreach ($time in 'first', 'second') {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\Configure-Preview.ps1" -Mode Uninstall -InstallDir $app | Out-Host
+            Assert ($LASTEXITCODE -eq 0) "the $time uninstall works"
+            Assert (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\ControlSpawnCore') 'Windows still holds the service'
+        }
+    } finally { $handle.Dispose() }
+    for ($try = 0; $try -lt 20 -and (Get-Service ControlSpawnCore -ErrorAction SilentlyContinue); $try++) { Start-Sleep -Seconds 1 }
+    Assert (!(Get-Service ControlSpawnCore -ErrorAction SilentlyContinue)) 'it goes when nothing holds it any more'
+
     Write-Host '== today''s app'
     $after = @(Get-StandIn)
     $changes = @(Compare-Object $before $after)
@@ -508,6 +603,10 @@ try {
     Assert ($changes.Count -eq 0) 'the ControlSpawn service and its files are as they were'
 } finally {
     if ($other -and !$other.HasExited) { Stop-Process -Id $other.Id -Force }
+    Write-Host '== what Windows wrote down about the service'
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 400 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -like '*Control Spawn Core*' } | Sort-Object TimeCreated | Select-Object -Last 80 |
+        ForEach-Object { Write-Host "$($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id) $($_.Message -replace '\s+', ' ')" }
     foreach ($log in "$env:TEMP\ControlSpawnPreview-setup.log", "$data\core.log") {
         if (Test-Path $log) { Write-Host "== $log"; Get-Content $log -Tail 60 }
     }

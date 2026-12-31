@@ -1,13 +1,17 @@
 import { Look } from "tokens.slint";
 import { Label, Glass, Button, Switch, Entry } from "parts.slint";
 
-export struct PluginRow { name: string, words: string, on: bool, trouble: bool, asks: bool, waits: bool }
+export struct PluginRow { name: string, words: string, on: bool, trouble: bool, asks: bool, waits: bool, retry: bool }
 export struct FieldRow { label: string, hint: string, secret: bool, kept: bool, text: string }
 
 export component PluginsPage inherits Rectangle {
     in property <bool> low;
+    in property <length> top;
+    in property <bool> locked; // this window may only look
+    in property <string> intro;
+    in property <string> hint; // under the list, or empty
+    private property <length> start-at: max(root.top, root.low ? 84px : 144px);
     in property <bool> core; // the program that runs them answers
-    in property <string> gone-words; // and what to say while it doesn't
     in property <[PluginRow]> plugins;
     callback turn(int, bool);
     callback find();
@@ -24,7 +28,7 @@ export component PluginsPage inherits Rectangle {
     Rectangle { background: #0C0E1680; }
     if !root.form: Glass {
         x: (root.width - self.width) / 2;
-        y: root.low ? 84px : 144px;
+        y: root.start-at;
         width: 640px;
         // In a low window the list scrolls.
         height: min(page.preferred-height, root.height - self.y - 28px);
@@ -42,14 +46,14 @@ export component PluginsPage inherits Rectangle {
                         spacing: 4px;
                         Label { text: "Plugins"; font-size: 24px; font-weight: 500; }
                         Label {
-                            text: root.core ? "Each one brings a kind of device. They run in a box of their own, away from your files." : root.gone-words;
+                            text: root.intro;
                             font-size: 16px;
                             color: Look.soft;
                             wrap: word-wrap;
                             overflow: clip;
                         }
                     }
-                    if root.core: VerticalLayout {
+                    if root.core && !root.locked: VerticalLayout {
                         alignment: start;
                         Button { text: "Find devices"; clicked => { root.find(); } }
                     }
@@ -75,19 +79,24 @@ export component PluginsPage inherits Rectangle {
                                 overflow: clip;
                             }
                         }
-                        if plugin.asks: VerticalLayout {
+                        if plugin.asks && !root.locked: VerticalLayout {
                             alignment: center;
                             Button { text: "Set up"; main: plugin.waits; clicked => { root.set-up(i); } }
                         }
-                        VerticalLayout {
+                        if plugin.retry && !root.locked: VerticalLayout {
+                            alignment: center;
+                            Button { text: "Retry"; main: true; clicked => { root.turn(i, true); } }
+                        }
+                        if !root.locked: VerticalLayout {
                             alignment: center;
                             Switch { name: plugin.name; on: plugin.on; flipped(on) => { root.turn(i, on); } }
                         }
+                        if root.locked: Label { text: plugin.on ? "On" : "Off"; color: Look.muted; vertical-alignment: center; }
                     }
                 }
                 if root.core && root.plugins.length == 0: Label { text: "No plugins are installed."; color: Look.muted; }
-                Label {
-                    text: "Lighting has a switch that lets this app set the colours of the PC's lights.";
+                if root.hint != "": Label {
+                    text: root.hint;
                     font-size: 14px;
                     color: Look.muted;
                     wrap: word-wrap;
@@ -98,7 +107,7 @@ export component PluginsPage inherits Rectangle {
     }
     if root.form: Glass {
         x: (root.width - self.width) / 2;
-        y: root.low ? 84px : 144px;
+        y: root.start-at;
         width: 520px;
         height: form.preferred-height;
         form := VerticalLayout {

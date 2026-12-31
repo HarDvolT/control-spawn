@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 use cs_ipc::core::{Asked, FromScene, LightPart, LightsLook};
 use cs_model::{DeviceId, MOST_LIGHTS, MOST_ZONES, PluginId};
 pub use cs_plugin_protocol::limits::LONGEST_SECRET;
+use cs_rules::{MAX_TEXT, NotLoaded};
 use serde_json::{Map, Value, json};
 
 use crate::lights::Lights;
+use crate::rules::{Journal, SavedRules};
 use crate::scenes::{SavedScenes, check_name};
 
 /// Far more than [`SavedScenes`] can hold of its own.
@@ -64,7 +66,15 @@ impl SavedLights {
         }
     }
 
-    fn read(file: Value) -> Self {
+    /// Takes over what the lights show, and nothing else.
+    pub fn looks_from(&mut self, other: &SavedLights) {
+        self.look.clone_from(&other.look);
+        self.own.clone_from(&other.own);
+        self.other_parts.clone_from(&other.other_parts);
+        self.from_scene.clone_from(&other.from_scene);
+    }
+
+    pub(crate) fn read(file: Value) -> Self {
         let mut file = match file {
             Value::Object(file) => file,
             // How the first version wrote it: `[on, look]`.
@@ -111,7 +121,7 @@ impl SavedLights {
         saved
     }
 
-    fn write(&self) -> Value {
+    pub(crate) fn write(&self) -> Value {
         let mut file = self.other.clone();
         file.insert("on".into(), self.on.into());
         file.insert("look".into(), json!(self.look));
@@ -210,6 +220,37 @@ impl Store {
         replace(&self.folder.join("scenes.json"), &bytes)
     }
 
+    /// No file is no rules. One that is damaged as a whole is set aside as `rules.damaged`. One from another version
+    /// stays where it is, and then, as when it can't be read, this is an error and it mustn't be written.
+    pub fn rules(&self) -> io::Result<SavedRules> {
+        let file = self.folder.join("rules.json");
+        let Some(text) = read_up_to(&file, MAX_TEXT as u64)? else { return Ok(SavedRules::default()) };
+        // Too big is told by the reader itself. Bytes that aren't text are damage.
+        match String::from_utf8(text).map_err(|_| NotLoaded::Broken).and_then(|text| SavedRules::read(&text)) {
+            Ok(rules) => Ok(rules),
+            Err(why @ NotLoaded::OtherVersion(_)) => Err(io::Error::other(why)),
+            Err(_) => {
+                fs::rename(&file, file.with_extension("damaged"))?;
+                Ok(SavedRules::default())
+            }
+        }
+    }
+
+    pub fn save_rules(&self, rules: &SavedRules) -> io::Result<()> {
+        let text = rules.write().map_err(io::Error::other)?;
+        replace(&self.folder.join("rules.json"), text.as_bytes())
+    }
+
+    /// What was running. No file, or one that can't be used, is nothing.
+    pub fn rule_state(&self) -> Journal {
+        let text = read_up_to(&self.folder.join("rules-state.json"), MAX_TEXT as u64).ok().flatten();
+        Journal::read(text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default())
+    }
+
+    pub fn save_rule_state(&self, state: &Value) -> io::Result<()> {
+        replace(&self.folder.join("rules-state.json"), &serde_json::to_vec_pretty(state)?)
+    }
+
     /// None when there is none.
     pub fn secret(&self, plugin: &PluginId, name: &str) -> io::Result<Option<String>> {
         let sealed = match fs::read(self.secret_file(plugin, name)) {
@@ -245,6 +286,18 @@ impl Store {
 
 fn purpose(plugin: &PluginId, name: &str) -> String {
     format!("controlspawn/{plugin}/{name}")
+}
+
+/// None when there is no file. Never takes more than one byte beyond `longest`.
+fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
+    let open = match File::open(file) {
+        Ok(open) => open,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut text = Vec::new();
+    open.take(longest + 1).read_to_end(&mut text)?;
+    Ok(Some(text))
 }
 
 /// The old file stays whole until the new one is, also when the power goes.

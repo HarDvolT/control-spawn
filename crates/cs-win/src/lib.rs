@@ -11,6 +11,8 @@
 //! [`tcp`], [`Running`] and [`protected`] tell it which program is behind a port, and who could have changed that
 //! program.
 //!
+//! [`session`] reads what the user's rules go by: the programs, the lock and the time.
+//!
 //! On other systems the crate is empty.
 
 #[cfg(windows)]
@@ -40,6 +42,8 @@ mod running;
 pub mod secret;
 #[cfg(windows)]
 pub mod service;
+#[cfg(windows)]
+pub mod session;
 #[cfg(windows)]
 pub mod tcp;
 #[cfg(any(windows, test))]

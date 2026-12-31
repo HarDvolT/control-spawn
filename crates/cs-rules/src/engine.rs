@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use cs_model::DeviceId;
 use cs_model::control::{Control, Moment, Source, Until, Want};
+use serde::{Deserialize, Serialize};
 
-use crate::rule::{BadRule, DeviceEvent, Do, Rule, RuleId, WhenOver};
+use crate::rule::{BadRule, DeviceEvent, Do, Rule, RuleId, WhenOver, same_name};
 use crate::saved::fits;
 use crate::watch::{LocalClock, Signal, Watch};
 
@@ -32,7 +33,8 @@ pub struct Scene {
 pub struct Facts<'a> {
     pub now: Moment,
     pub clock: LocalClock,
-    pub locked: bool,
+    /// `None` when nobody could tell: then "the PC is locked" neither starts nor ends.
+    pub locked: Option<bool>,
     /// Paths of the running programs. `None` when nobody could list them: then no game starts and none ends.
     pub programs: Option<&'a [String]>,
     /// Programs the user counts as games.
@@ -49,7 +51,8 @@ pub struct Facts<'a> {
     pub allowed: &'a BTreeSet<DeviceId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Why {
     /// The trigger is over.
     Over,
@@ -79,6 +82,24 @@ pub enum Happened {
     },
     /// The rule's scene is gone, and the one below shows again.
     WentBack(RuleId),
+}
+
+/// What has to outlive a restart of one rule, so that nothing runs twice and a running rule still ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub rule: RuleId,
+    pub run: Option<KeptRun>,
+    /// Its trigger was true. It has to end before it can start anew.
+    pub was_true: bool,
+    /// The day a daily time last came.
+    pub done_on: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptRun {
+    /// Which rule started last.
+    pub order: u64,
+    pub until: Option<Moment>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,6 +183,63 @@ impl Engine {
         }
         self.entries = kept;
         (happened, refused)
+    }
+
+    /// The scene has a new name. A rule that shows it runs on. Call it before [`Engine::set_rules`] with the renamed
+    /// rules, which would end that rule as a changed one, and beside `Control::rename_scene`.
+    pub fn rename_scene(&mut self, from: &str, to: &str) {
+        for e in &mut self.entries {
+            e.rule.rename_scene(from, to);
+        }
+        if let Some(held) = self.held.as_mut().filter(|held| same_name(&held.scene, from)) {
+            held.scene = to.to_owned();
+        }
+        for asked in self.asked.iter_mut().chain(&mut self.later) {
+            if let Source::Scene(name) = &mut asked.source
+                && same_name(name, from)
+            {
+                *name = to.to_owned();
+            }
+        }
+    }
+
+    /// What to keep for [`Engine::restore`].
+    pub fn keeps(&self) -> Vec<Kept> {
+        let kept = self.entries.iter().map(|e| Kept {
+            rule: e.rule.id.clone(),
+            run: e.run.map(|run| KeptRun { order: run.order, until: run.until }),
+            was_true: e.watch.was == Some(true),
+            done_on: e.watch.done_on,
+        });
+        kept.filter(|k| k.run.is_some() || k.was_true || k.done_on.is_some()).collect()
+    }
+
+    /// After a restart, between [`Engine::set_rules`] and the first tick. A rule that was running runs on, and asks for
+    /// nothing again: the lamps still show what it did. Giving them back what they had before is the core's business,
+    /// because `Control` starts empty.
+    pub fn restore(&mut self, kept: &[Kept], now: Moment) {
+        for kept in kept {
+            let Some(e) = self.entries.iter_mut().find(|e| e.rule.id == kept.rule) else { continue };
+            e.watch.done_on = kept.done_on;
+            if kept.was_true && e.rule.when.lasts() {
+                e.watch.was = Some(true);
+            }
+            let Some(run) = kept.run.filter(|_| e.rule.enabled) else { continue };
+            let until = match e.rule.then {
+                WhenOver::Stay => continue,
+                WhenOver::GoBackWhenItEnds => None,
+                // A clock that was set back must not make it longer.
+                WhenOver::GoBackAfterMinutes(m) => {
+                    let longest = now.saturating_add(Duration::from_secs(u64::from(m) * 60));
+                    Some(run.until.map_or(longest, |until| until.min(longest)))
+                }
+            };
+            e.run = Some(Run { order: run.order, until });
+            self.order = self.order.max(run.order);
+        }
+        let scenes = self.entries.iter().filter(|e| matches!(e.rule.action, Do::Scene(_)));
+        let newest = scenes.filter_map(|e| Some((e.run?.order, e.rule.id.clone()))).max_by_key(|(order, _)| *order);
+        self.showing = newest.map(|(order, id)| (id, order));
     }
 
     /// Call this right after `Control::pick_scene`, which drops what every rule asked for. A rule whose trigger is
@@ -395,8 +473,7 @@ fn by(id: &RuleId) -> Source {
 }
 
 fn find<'a>(scenes: &'a [Scene], name: &str) -> Option<&'a Scene> {
-    let name = name.to_lowercase();
-    scenes.iter().find(|s| s.name.to_lowercase() == name)
+    scenes.iter().find(|s| same_name(&s.name, name))
 }
 
 #[cfg(test)]
@@ -503,7 +580,7 @@ mod tests {
             let facts = Facts {
                 now: Duration::from_secs(self.seconds),
                 clock: LocalClock::new((minutes / 1440) as u32, hour, minute).unwrap(),
-                locked: self.locked,
+                locked: Some(self.locked),
                 programs: self.programs.as_deref(),
                 extra_games: &[],
                 events: &std::mem::take(&mut self.events),
@@ -709,6 +786,28 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_rule_runs_on_without_asking_again_and_still_ends() {
+        let rules = [
+            rule("s", When::PcLocked, to("Night"), GoBackWhenItEnds),
+            rule("m", When::Device(done()), set(2, 70), GoBackAfterMinutes(5)),
+        ];
+        let mut pc = Pc::new(rules.to_vec());
+        pc.locked = true;
+        pc.events = vec![done()];
+        pc.tick();
+        let kept = pc.engine.keeps();
+
+        let mut again = Pc::new(rules.to_vec());
+        again.engine.restore(&kept, Duration::from_secs(1));
+        again.locked = true;
+        assert_eq!(again.tick(), [], "nothing runs twice");
+        assert_eq!((again.shows(1), again.shows(2)), (80, 80), "and nothing is asked for again");
+        again.locked = false;
+        assert!(again.tick().contains(&Happened::Ended("s".parse().unwrap(), Why::Over)));
+        assert_eq!(again.after(300), [Happened::Ended("m".parse().unwrap(), Why::TimeUp)]);
+    }
+
+    #[test]
     fn unknown_programs_neither_start_nor_end_a_rule() {
         let mut pc = Pc::new(vec![rule("r", program("demo"), to("Night"), GoBackWhenItEnds)]);
         pc.run(&["demo"]);
@@ -815,6 +914,27 @@ mod tests {
             pc.locked = false;
             pc.tick();
             assert_eq!(pc.shows(1), if then == Stay { 10 } else { 80 });
+        }
+    }
+
+    #[test]
+    fn a_renamed_scene_goes_on_and_still_lets_go_of_a_device() {
+        for then in [GoBackWhenItEnds, Stay] {
+            let mut pc = ends_by(then, to("Night"));
+            pc.tick();
+            pc.engine.rename_scene("night", "Dark");
+            pc.control.rename_scene("Night", "Dark");
+            pc.scenes.iter_mut().filter(|s| s.name == "Night").for_each(|s| s.name = "Dark".into());
+            let mut renamed: Vec<Rule> = pc.engine.entries.iter().map(|e| e.rule.clone()).collect();
+            assert!(renamed.iter().any(|rule| rule.action == to("Dark")));
+            renamed.iter_mut().for_each(|rule| assert!(!rule.rename_scene("Night", "Dark"), "nothing has the old name"));
+            assert_eq!(pc.engine.set_rules(&mut pc.control, renamed), (vec![], vec![]));
+            assert_eq!(pc.tick(), [], "{then:?}: nothing starts or ends");
+            assert_eq!((pc.shows(1), pc.shows(2)), (10, 10));
+            pc.allowed.remove(&lamp(2));
+            pc.tick();
+            assert_eq!(pc.shows(1), 10);
+            assert_ne!(pc.shows(2), 10, "{then:?}");
         }
     }
 

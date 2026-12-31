@@ -185,7 +185,7 @@ C:\ProgramData\Control Spawn\
   settings.json, secrets\     today's files, left untouched for rollback
   guardian\fans.json          SYSTEM and admins only
   fans\fan-baseline.json      SYSTEM and admins only, shared with the C# version (fans.md)
-  core\settings.json, scenes.json, rules.json, devices.json, home.json, history.db
+  core\settings.json, scenes.json, rules.json, rules-state.json, devices.json, home.json, history.db
   core\secrets\               core's service SID, SYSTEM and admins
   core\plugins\<id>\          settings and data of one plugin
   core\local-plugins\<id>\    program files of plugins loaded from a folder, after stage 4
@@ -394,13 +394,14 @@ The real one is in `plugins/yeelight`. Two things changed from the first sketch.
 
 - Upgrade: the new version is copied to `incoming`. Then the service stops, `current` becomes `previous`, and `incoming` becomes `current`. If the core doesn't answer a `hello` within 60 s, the service is pointed back at `previous`.
 - A setup that lost power half way: the next one keeps `previous` when `current` is gone, or still carries the mark `unchecked`, which goes when a version passed its check. A version is renamed before it is deleted, so neither folder is ever half there.
+- **While setup works, the service is disabled.** Windows starts a core that failed again after 5, 15 or 60 s, and that must not fall between the steps. A setup, "Go back" or uninstall that ends with an error puts it back on automatic. After a power cut, a killed setup or a closed "Go back" window it stays disabled until setup or "Go back" runs again. The window has to say "Run setup again" then, before other people get the installer.
 - "Go back" points the service and the Start menu at `previous`. The next upgrade keeps whichever version ran.
 - **An unpacked preview that is open** has the pipe the service needs. Setup says "Close the other preview first", before it changes anything, or after the new core failed its check if it was opened meanwhile. The window starts no core where the service is installed, and says that it waits for it.
 - A data folder that was there before is locked and emptied where it stands. No link in it is followed, and it is never deleted and made again.
 - The list of plugins is the workspace's (`python scripts/release-build.py plugins`), for the installer and for CI's check of the window.
 - **Only our window** (spike C1, [below](#who-is-on-the-services-pipe)). Before the hello, the service checks which program opened its pipe, and the window checks whose pipe it opened.
 - Plugin signatures aren't checked yet.
-- Uninstall removes the preview's data folder and the service account's profile. Windows can hold on to the account's registry after the service is gone. What is left then goes on Windows' list for the next restart, and Setup asks for that restart before it installs again. Before that, every program under the service's account is ended and the account loses its rights in the folder: the list holds plain paths, and a link swapped in later would make Windows delete something else. CI doesn't restart, so the deletion at the restart is untested.
+- Uninstall removes the preview's data folder and the service account's profile. Windows can hold on to the account's registry after the service is gone. What is left then goes on Windows' list for the next restart, and Setup asks for that restart before it installs again. Before that, every program under the service's account is ended, one that hides its owner stops this step, and the account loses its rights in the folder: the list holds plain paths, and a link swapped in later would make Windows delete something else. CI doesn't restart, so the deletion at the restart is untested.
 
 ### Who is on the service's pipe
 

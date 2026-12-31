@@ -19,9 +19,9 @@ pub mod saved;
 mod watch;
 mod words;
 
-pub use engine::{Engine, Facts, Happened, Scene, Why};
-pub use rule::{BadRule, DeviceEvent, Do, Rule, RuleId, SetDevice, TimeText, When, WhenOver};
-pub use saved::{Loaded, NotLoaded, NotSaved, Refused, load, save};
+pub use engine::{Engine, Facts, Happened, Kept, KeptRun, Scene, Why};
+pub use rule::{BadRule, DeviceEvent, Do, MAX_RULES, Rule, RuleId, SetDevice, TimeText, When, WhenOver};
+pub use saved::{Loaded, MAX_TEXT, NotLoaded, NotSaved, Refused, VERSION, load, save};
 pub use watch::LocalClock;
 pub use words::Name;
 

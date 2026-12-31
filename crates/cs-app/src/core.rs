@@ -19,6 +19,8 @@ pub enum News {
     /// It said no, in words for the user.
     Refused(String),
     Gone,
+    /// It said no to the hello: it speaks another version.
+    Differs,
 }
 
 /// The core's service, where installer/rust set one up.
@@ -48,19 +50,32 @@ pub fn own_core(service: bool, window: &Path) -> Option<PathBuf> {
 }
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// So many tries without a pipe, and nobody is there. A core that was just started needs a moment.
+const PATIENCE: u32 = 5;
 /// A mouse can move a slider a thousand times a second. The core gets one change in this time.
 const GATHER: Duration = Duration::from_millis(20);
 
 /// Runs until `tell` returns false or nobody can ask any more.
 pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut(News) -> bool) {
+    let mut missed: u32 = 0;
     loop {
-        if let Ok(pipe) = open().await {
-            if let Ok(End::NobodyLeft) = talk(pipe, &mut asks, &mut tell).await {
-                return;
+        let news = match open().await {
+            Ok(pipe) => {
+                missed = 0;
+                match talk(pipe, &mut asks, &mut tell).await {
+                    Ok(End::NobodyLeft) => return,
+                    Ok(End::Differs) => Some(News::Differs),
+                    Ok(End::Closed) | Err(_) => Some(News::Gone),
+                }
             }
-            if !tell(News::Gone) {
-                return;
+            Err(_) => {
+                // Said once, when it gets there.
+                missed = missed.saturating_add(1);
+                (missed == PATIENCE).then_some(News::Gone)
             }
+        };
+        if news.is_some_and(|news| !tell(news)) {
+            return;
         }
         sleep(TRY_AGAIN).await;
         // What was asked while nobody was there would come as a surprise later.
@@ -75,6 +90,7 @@ pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut
 pub enum End {
     Closed,
     NobodyLeft,
+    Differs,
 }
 
 /// One connection, from hello to its end.
@@ -98,6 +114,8 @@ where
                 while let Some(line) = lines.next_line().map_err(io::Error::other)? {
                     let news = match Message::parse(&line).map_err(io::Error::other)? {
                         Message::Notification { params, .. } => News::Snapshot(Box::new(serde_json::from_value(params)?)),
+                        // The hello is always the first request.
+                        Message::Reply { id: 1, result: Err(_) } => return Ok(End::Differs),
                         Message::Reply { result: Err(error), .. } => News::Refused(error.message),
                         // A newer core may say more than we know.
                         Message::Reply { .. } | Message::Request { .. } => continue,
@@ -198,6 +216,15 @@ mod tests {
             gather(&mut waiting, ask);
         }
         assert_eq!(waiting[4..], [part(LightPart::Pump, 0.2), part(LightPart::Board, 0.3), every(0.5)]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_hello_means_another_version() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let no = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"No.\"}}\n";
+        theirs.write_all(no).await.unwrap();
+        let (_ask, mut asks) = mpsc::unbounded_channel();
+        assert_eq!(talk(ours, &mut asks, |_| true).await.unwrap(), End::Differs);
     }
 
     #[test]

@@ -4,10 +4,14 @@
 use cs_ipc::core::{Ask, Asked, ConnectorLights, EveryPart, Health, LightPart, Lights, LightsLook, PartLook, Tried};
 use cs_model::{DeviceId, PartKind, Place};
 
+use crate::health::Service;
 use crate::scene::{Colours, LIGHTS, Light, Rgb};
 use crate::state::{LightDevice, Lighting, Look, State};
 
 pub const PARTS: [Light; LIGHTS] = [Light::CaseFans, Light::Radiator, Light::Pump, Light::Memory, Light::Card, Light::Board];
+
+/// What the parts are called, in the order of [`PARTS`].
+pub const PART_NAMES: [&str; LIGHTS] = ["Case fans", "Radiator", "Pump", "Memory", "Graphics card", "Board sign"];
 
 pub struct Effect {
     /// Its name in the service.
@@ -84,7 +88,7 @@ pub fn named(part: Light) -> LightPart {
 /// The looks the core has, when this is what the PC shows. With only the core there is no other.
 pub fn of_core(state: &State) -> Option<&Lights> {
     let lights = state.core.as_ref()?.lights.as_ref()?;
-    (state.alone || (lights.on && lights.waits.is_none())).then_some(lights)
+    (state.service == Service::Absent || (lights.on && lights.waits.is_none())).then_some(lights)
 }
 
 /// Whether the core has found no lights for this part.
@@ -162,6 +166,8 @@ pub fn own(lighting: &Lighting, part: Light) -> Option<&Look> {
 pub fn colours(state: &State) -> Colours {
     let lighting = &state.lighting;
     let whole = whole(lighting);
+    // Colours nobody has heard of lately glow faintly: the picture shouldn't pass them off as now.
+    let fresh = if state.service == Service::Old && of_core(state).is_none() { 0.35 } else { 1.0 };
     PARTS.map(|part| {
         let look = own(lighting, part).unwrap_or(&whole);
         let shown = match effect(&look.effect).map(|i| &EFFECTS[i]) {
@@ -172,7 +178,7 @@ pub fn colours(state: &State) -> Colours {
             Some(effect) if !effect.picks_colour => effect.colours[part as usize % effect.colours.len()],
             _ => Rgb::parse(&look.color).unwrap_or(Rgb::WARM),
         };
-        shown.dimmed(look.brightness)
+        shown.dimmed(look.brightness * fresh)
     })
 }
 
@@ -285,7 +291,7 @@ pub struct Change {
 }
 
 impl Change {
-    fn on(&self, mut look: Look) -> Look {
+    pub(crate) fn on(&self, mut look: Look) -> Look {
         look.effect = self.effect.clone().unwrap_or(look.effect);
         look.color = self.color.clone().unwrap_or(look.color);
         look.brightness = self.brightness.unwrap_or(look.brightness);

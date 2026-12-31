@@ -9,7 +9,7 @@ use cs_guardian::{FanSetting, Guardian, Input, Ports, Settings, State};
 use cs_hw_nct67xx::{BootIdentity, HeaderRegs, UnixMillis};
 
 use crate::hardware::{Chip, ChipPort, Disk, DiskPort, FULL, Ms, Sensors};
-use crate::processes::{BOARD, ClockPort, Guards, Link, OwnerPort, ParentPort, PipePort, Service, Slot};
+use crate::processes::{BOARD, ClockPort, Guards, Link, NoOldService, OwnerPort, ParentPort, PipePort, Service, Slot};
 use crate::rng::Rng;
 
 const WALL_START: i64 = 1_798_618_140_000;
@@ -28,6 +28,8 @@ pub struct Stats {
     pub events: u64,
     pub sleeps: u64,
     pub reboots: u64,
+    /// The longest that a fan was wrong, for each limit in `check.rs`, in their order.
+    pub longest: [Ms; 4],
 }
 
 pub struct Pc {
@@ -135,6 +137,15 @@ impl Pc {
         Duration::from_millis((CLOCK_START + self.now as i64 + self.guardian_skew) as u64)
     }
 
+    fn clocks(&self) -> ClockPort {
+        let ms = |value: i64| Duration::from_millis(value as u64);
+        ClockPort {
+            awake: ms(CLOCK_START + (self.now - self.slept + self.awake_skew) as i64),
+            total: ms(CLOCK_START + (self.now + self.total_skew) as i64),
+            wall: UnixMillis(WALL_START + self.now as i64 + self.wall_skew),
+        }
+    }
+
     fn pass(&mut self, ms: Ms) {
         self.now += ms;
         (self.chip.now, self.disk.now, self.guards.now) = (self.now, self.now, self.now);
@@ -187,6 +198,7 @@ impl Pc {
         let Some(mut service) = self.slot.service.take() else { return false };
         self.chip.flush();
         let boot = self.boot();
+        let mut clock = self.clocks();
         {
             let mut chip = ChipPort { chip: &mut self.chip, fuse: &service.fuse, deaf: false };
             let mut store = DiskPort { disk: &mut self.disk, fuse: &service.fuse };
@@ -198,7 +210,8 @@ impl Pc {
                 boot,
                 fuse: &service.fuse,
             };
-            what(&mut service.guardian, &mut Ports { chip: &mut chip, store: &mut store, guard: &mut link });
+            let mut ports = Ports { chip: &mut chip, store: &mut store, guard: &mut link, clock: &mut clock };
+            what(&mut service.guardian, &mut ports);
         }
         self.settings = *service.guardian.settings();
         let state = service.guardian.state();
@@ -260,6 +273,7 @@ impl Pc {
             self.chip.flush();
             let parent_gone = self.slot.service.as_ref().is_none_or(|s| s.id != guard.parent);
             let arrival = self.guards.arrival();
+            let mut clock = self.clocks();
             let mut chip = ChipPort { chip: &mut self.chip, fuse: &guard.fuse, deaf: self.deaf_guard };
             let mut store = DiskPort { disk: &mut self.disk, fuse: &guard.fuse };
             let mut owner = OwnerPort {
@@ -277,16 +291,11 @@ impl Pc {
                 unkillable: self.guards.unkillable > now,
                 fuse: &guard.fuse,
             };
-            let ms = |value: i64| Duration::from_millis(value as u64);
-            let mut clock = ClockPort {
-                awake: ms(CLOCK_START + (now - self.slept + self.awake_skew) as i64),
-                total: ms(CLOCK_START + (now + self.total_skew) as i64),
-                wall: UnixMillis(WALL_START + now as i64 + self.wall_skew),
-            };
             let report = guard.watchdog.step(&mut cs_fanguard::Ports {
                 chip: &mut chip,
                 store: &mut store,
                 owner: &mut owner,
+                old_service: &mut NoOldService,
                 pipe: &mut pipe,
                 guardian: &mut parent,
                 clock: &mut clock,

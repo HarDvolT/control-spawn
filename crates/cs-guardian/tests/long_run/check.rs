@@ -13,10 +13,16 @@ use crate::pc::Pc;
 
 /// A guardian that drives or hands back, or a FanGuard whose job it is: fans.md, 5 s at the worst.
 const SOON: Ms = 5_000;
-/// A guardian that starts over: up to 30 s of waiting after an error, and then its new FanGuard must get ready.
-const LATER: Ms = 45_000;
-/// Late lines push every one of those back.
-const LAG: Ms = 5_000;
+/// A guardian that starts over, from when the chip takes writes again: 5 s of waiting while a fan is left wrong, and
+/// maybe 5 s more to find that a FanGuard hangs and another 5 s before the next.
+const LATER: Ms = 15_000;
+/// The same while FanGuard is slow to start, as `slow_start` makes it: 5 s of waiting, 2 s for a baseline that can't be
+/// read, 5 s without a word, 5 s of waiting, 8 s to start, since the next one has 10 s for its first word, and the steps.
+/// Before it says `ready`, FanGuard hands back by itself, so no line has to come through first.
+const LATER_AND_SLOW: Ms = 28_000;
+/// And its lines are up to 4 s late too, so its first word can miss those 10 s, just when it has waited 2 s for the file
+/// itself: 27 s until that one is ended, 5 s of waiting, 8 s for the third to start, 2 s for its file, and the steps.
+const LATER_SLOW_AND_LATE: Ms = 46_000;
 /// A step of the guardian is this old at most while it runs.
 const FRESH: Ms = 1_500;
 
@@ -40,9 +46,8 @@ impl Pc {
             self.since = [None; 7];
             return Ok(());
         }
-        // Until D5: the last late line can still be on its way when the lag ends, and only its arrival starts the 5 s.
-        let lagging = now < self.guards.lag_until + LAG + SOON;
-        let allowed = if soon { SOON } else { LATER } + if lagging { LAG } else { 0 };
+        // Late lines alone get no allowance: each says when it was sent.
+        let (slow, late) = (self.guards.slow_start, self.guards.lag_until);
         let driving = state == Some(State::Driving);
         let wrong: [bool; 7] = std::array::from_fn(|header| {
             // What the chip changed by itself is nobody's to answer for, but a guardian that drives watches the pump.
@@ -57,7 +62,17 @@ impl Pc {
         for (header, (since, wrong)) in self.since.iter_mut().zip(wrong).enumerate() {
             if !wrong {
                 *since = None;
-            } else if now - *since.get_or_insert(now) > allowed {
+                continue;
+            }
+            let from = *since.get_or_insert(now);
+            let (kind, allowed) = match (soon, from < slow) {
+                (true, _) => (0, SOON),
+                (false, true) if from < late => (3, LATER_SLOW_AND_LATE),
+                (false, true) => (2, LATER_AND_SLOW),
+                (false, false) => (1, LATER),
+            };
+            self.stats.longest[kind] = self.stats.longest[kind].max(now - from);
+            if now - from > allowed {
                 return Err(format!(
                     "header {} has been wrong for more than {allowed} ms: {:?}, the BIOS has {:?}; guardian {state:?}, \
                      FanGuard {:?}",

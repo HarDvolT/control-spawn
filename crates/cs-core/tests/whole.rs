@@ -250,6 +250,33 @@ async fn a_window_makes_a_scene_and_starts_it() {
 }
 
 #[tokio::test]
+async fn a_window_keeps_rules_over_the_pipe() {
+    let (core, door) = Core::new();
+    tokio::spawn(core.run(std::future::pending()));
+    let mut window = Window::hello(&door).await;
+    let rule = |action: Value| json!({ "rule": { "id": "r1", "enabled": true, "when": "pcLocked", "do": action, "then": "goBackWhenItEnds" } });
+    let save = Ask::from_request("rule.save", rule(json!({ "scene": "Night" }))).unwrap();
+    assert_eq!(window.ask(save).await, Ok(json!({})));
+    let told = window.until(|s| !s.rules.is_empty()).await;
+    assert_eq!((told.rules[0].rule.id.as_str(), told.rules[0].ran), ("r1", None));
+
+    // What a window can't even say as an `Ask` is sent as it is.
+    let params = rule(json!({ "scene": "Night", "fans": "Silent" }));
+    let line = json!({ "jsonrpc": "2.0", "id": 99, "method": "rule.save", "params": params }).to_string();
+    window.pipe.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+    loop {
+        if let Message::Reply { id: 99, result } = window.message().await.expect("no answer") {
+            assert!(result.is_err());
+            break;
+        }
+    }
+
+    let delete = Ask::from_request("rule.delete", json!({ "id": "r1" })).unwrap();
+    assert_eq!(window.ask(delete).await, Ok(json!({})));
+    window.until(|s| s.rules.is_empty()).await;
+}
+
+#[tokio::test]
 async fn whoever_does_not_say_hello_gets_nothing() {
     let (core, door) = Core::new();
     tokio::spawn(core.run(std::future::pending()));
