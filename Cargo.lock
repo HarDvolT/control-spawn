@@ -1088,6 +1088,7 @@ dependencies = [
  "cs-core",
  "cs-ipc",
  "cs-model",
+ "cs-rules",
  "image",
  "serde",
  "serde_json",
@@ -3455,6 +3456,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanoleaf"
+version = "0.1.0"
+dependencies = [
+ "cs-core",
+ "cs-ipc",
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "native-tls"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4952,6 +4969,23 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "shelly"
+version = "0.1.0"
+dependencies = [
+ "cs-core",
+ "cs-ipc",
+ "cs-model",
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "ureq",
 ]
 
 [[package]]

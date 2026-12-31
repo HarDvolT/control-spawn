@@ -1,6 +1,6 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form` and `--size` choose what that is, and `--check` says in
-//! words if today's service answers, and if the plugins beside this program run.
+//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>` and `--size` choose
+//! what that is, and `--check` says in words if today's service answers, and if the plugins beside this program run.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -15,6 +15,7 @@ use cs_app::devices::{self, Device, LampChange, Which};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
+use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
 use cs_app::state::{Lighting, State};
@@ -30,8 +31,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage,
-    TempRow,
+    DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, RuleRow,
+    Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -48,14 +49,17 @@ fn main() -> ExitCode {
     let done = if has("--check") {
         check()
     } else {
+        let pretend = has("--pretend").then(|| Pretend {
+            form: after("--form").and_then(|p| p.parse().ok()),
+            rules: after("--rules").and_then(|p| p.parse().ok()),
+        });
         open(
-            has("--pretend"),
+            pretend,
             after("--picture"),
             after("--size"),
             after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
             after("--scene"),
             has("--desk"),
-            after("--form").and_then(|p| p.parse().ok()),
         )
     };
     match done {
@@ -98,14 +102,19 @@ fn check() -> Result<(), Failed> {
     Ok(())
 }
 
+/// What only the pretend PC can be asked to show.
+struct Pretend {
+    form: Option<i32>,
+    rules: Option<usize>,
+}
+
 fn open(
-    pretend: bool,
+    pretend: Option<Pretend>,
     picture: Option<String>,
     size: Option<String>,
     page: i32,
     scene: Option<String>,
     desk: bool,
-    form: Option<i32>,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
     window.set_page(page);
@@ -137,11 +146,16 @@ fn open(
     listen_to_plugins(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let mut core = None;
-    if pretend {
+    if let Some(Pretend { form, rules: count }) = pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
         if let Some(plugin) = form {
             window.invoke_set_up_plugin(plugin);
+        }
+        if let Some(count) = count {
+            let mut state = shown.state().clone();
+            state.rules = Some(demo::rules(count));
+            shown.show(&window, state);
         }
     } else {
         core = start_core();
@@ -234,6 +248,7 @@ impl Shown {
         put_plugins(window, &state);
         put(window, view::home(&state));
         put_cooling(window, cooling::cooling(&state));
+        put_rules(window, rules::page(&state));
         put_look(window, &state.lighting);
         self.draw(window, &state);
         *self.state() = state;
@@ -586,6 +601,21 @@ fn put_cooling(window: &MainWindow, cooling: Cooling) {
     });
     window.set_fans(ModelRc::new(fans.collect::<VecModel<_>>()));
     window.set_cooling_mode(cooling.mode.into());
+}
+
+/// The Rules page. It has no callbacks: nothing on it can be changed.
+fn put_rules(window: &MainWindow, page: rules::Page) {
+    let rows = page.rows.into_iter().map(|row| RuleRow {
+        sentence: row.sentence.into(),
+        on: row.on,
+        last: row.last.into(),
+        note: row.note.into(),
+        spoken: row.spoken.into(),
+    });
+    window.set_rules(ModelRc::new(rows.collect::<VecModel<_>>()));
+    window.set_rules_words(page.words.into());
+    window.set_rules_count(page.count.into());
+    window.set_rules_empty(page.empty.into());
 }
 
 /// The half of the Devices page that is open.
