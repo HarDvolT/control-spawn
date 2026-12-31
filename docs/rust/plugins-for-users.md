@@ -19,7 +19,7 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 ## Good to know
 
 - Each plugin runs in a box of its own, away from your files. The plugins' files aren't checked for a signature yet, so only use a preview from our own page.
-- Keys and passwords stay on this PC, locked with your Windows account. Another program that runs as you could still open them. Addresses aren't secret and are kept as plain text.
+- Keys and passwords stay on this PC, locked for the account that runs the plugins: yours, or the preview service's own if you installed it. Another program that runs as you could still open them. Addresses aren't secret and are kept as plain text.
 - **Find devices** on the Plugins page looks again at once. **Set up** is there only when a plugin needs something from you.
 - An address has to be the numbers of your home network, such as `192.168.0.20`. Your router's list of devices shows it. A router can give a device a new number after a while. Then type that one in, or give the device a fixed address in the router.
 - If nothing is ever found, a VPN, a second network or a network that Windows calls "Public" can be the cause. Set only your own home network to "Private" in Windows, never one in a café or hotel.
@@ -127,6 +127,7 @@ It was also tried with the real OpenRGB program, but only on Linux and with pret
 | "It didn't answer." | **Go there and check by hand** |
 | "Another device answers at its address now, so nothing was sent to it." | **Go there and check by hand** |
 | "It isn't connected right now, so nothing was sent." | **Go there and check by hand** |
+| "Nothing was sent to it." and a reason | **Go there and check by hand** |
 
 ## WLED
 
