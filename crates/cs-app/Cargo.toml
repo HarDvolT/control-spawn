@@ -25,6 +25,7 @@ path = "src/main.rs"
 [dependencies]
 cs-ipc.workspace = true
 cs-model.workspace = true
+cs-rules.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 serde.workspace = true
 serde_json.workspace = true
