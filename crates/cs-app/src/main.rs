@@ -102,9 +102,10 @@ fn check() -> Result<(), Failed> {
         }
         News::Gone => true,
     });
+    // Its first start on a busy CI machine can take long.
     runtime
-        .block_on(async { tokio::time::timeout(Duration::from_secs(20), follow).await })
-        .map_err(|_| "no service in 20 seconds")?;
+        .block_on(async { tokio::time::timeout(Duration::from_secs(60), follow).await })
+        .map_err(|_| "no service in 60 seconds")?;
     println!("{:#?}", view::home(&*seen.ok_or("no state")?));
     // Ours, when the core is no service. Kept until the end: it ends with us.
     let started = start_core();
