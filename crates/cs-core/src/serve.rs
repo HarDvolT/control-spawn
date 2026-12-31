@@ -37,7 +37,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, door: Door) -> io
     let mut limit = RateLimit::new(REQUESTS_PER_SECOND);
     let first = snapshots.borrow_and_update().clone();
     tell(&mut writer, &first).await?;
-    // Answers that wait for a plugin. Waiting for them here would hold up the news and every other request.
+    // Answers that wait for a plugin or the disk. Waiting for them here would hold up the news and every other request.
     let mut later = JoinSet::new();
     loop {
         // Both can be dropped halfway without losing anything: the decoder keeps the bytes it has.
@@ -49,7 +49,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, door: Door) -> io
                     Ok(Message::Request { id, method, params }) => {
                         let ask = limit.allow(start.elapsed()).and_then(|()| Ask::from_request(&method, params));
                         let result = match ask {
-                            Ok(ask @ Ask::SwitchOff(_)) => {
+                            Ok(ask) if matches!(ask, Ask::SwitchOff(_)) || ask.is_about_history() => {
                                 let door = door.clone();
                                 later.spawn(async move { (id, door.reply(ask).await) });
                                 continue;

@@ -98,6 +98,8 @@ pub struct History {
     clock_bytes: Vec<u8>,
     /// Every stored block except the clock, with its size.
     stored: BTreeMap<BlockId, u64>,
+    /// The series in each stored block, so that listing them reads no block.
+    names: BTreeMap<BlockId, Vec<String>>,
     pub(crate) open: BTreeMap<BlockId, Open>,
     /// Damaged blocks, deleted at the next save.
     broken: BTreeSet<BlockId>,
@@ -111,6 +113,7 @@ impl History {
             clock: None,
             clock_bytes: Vec::new(),
             stored: BTreeMap::new(),
+            names: BTreeMap::new(),
             open: BTreeMap::new(),
             broken: BTreeSet::new(),
             newest: None,
@@ -152,7 +155,8 @@ impl History {
             self.clock = Some(decode_clock(bytes)?);
             return Ok(!std::mem::replace(&mut self.clock_bytes, bytes.to_vec()).is_empty());
         }
-        Block::decode(id, bytes, |_| false)?;
+        let block = Block::decode(id, bytes, |_| true)?;
+        self.names.insert(id, block.series.into_keys().collect());
         Ok(self.stored.insert(id, bytes.len() as u64).is_some())
     }
 
@@ -176,6 +180,20 @@ impl History {
         self.newest = Some(id);
         self.clock.get_or_insert(Clock::at(now)).tick(now);
         Ok(())
+    }
+
+    /// The time, when there is no reading to bring it. Without this, nothing would age while nothing is recorded.
+    pub fn tick(&mut self, now: Seconds) {
+        if let Some(clock) = self.clock.as_mut().filter(|_| now <= LATEST) {
+            clock.tick(now);
+        }
+    }
+
+    /// Every series there is something of. A newer version's blocks can't be read, so theirs aren't known.
+    pub fn series(&self) -> BTreeSet<&str> {
+        let stored = self.names.iter().filter(|(id, _)| self.stored.contains_key(id)).flat_map(|(_, names)| names);
+        let open = self.open.values().flat_map(|open| open.block.series.keys());
+        stored.chain(open).map(String::as_str).collect()
     }
 
     /// Everything that must change in the store: new readings, blocks that get coarser, and blocks past a limit.
@@ -203,6 +221,7 @@ impl History {
         // Older blocks can be fetched again when they are needed. Ones that couldn't be completed must wait here.
         let newest = self.newest;
         self.open.retain(|id, open| Some(*id) == newest || !open.whole);
+        self.names.retain(|id, _| self.stored.contains_key(id));
         changes
     }
 
@@ -292,6 +311,7 @@ impl History {
         for (id, open) in self.open.iter_mut().filter(|(_, o)| o.dirty && o.whole) {
             let bytes = open.block.encode();
             self.stored.insert(*id, bytes.len() as u64);
+            self.names.insert(*id, open.block.series.keys().cloned().collect());
             open.dirty = false;
             fresh.insert(*id, bytes);
         }
@@ -429,6 +449,26 @@ pub(crate) mod tests {
         let often = run(5);
         assert_eq!(levels(&often), Level::ALL.into());
         assert!(often == run(700) && often == run(u64::MAX));
+    }
+
+    #[test]
+    fn the_series_are_known_after_a_restart_and_age_without_new_readings() {
+        let (mut h, mut store) = (history(), Store::new());
+        h.tick(T0);
+        assert!(save(&mut h, &mut store).is_empty(), "the time alone writes nothing");
+        h.add(T0, "cpu", Some(1.0)).unwrap();
+        h.add(T0 + 600, "gpu", Some(2.0)).unwrap();
+        assert_eq!(h.series(), ["cpu", "gpu"].into());
+        save(&mut h, &mut store);
+        let (mut h, _) = load(Limits::default(), &store);
+        assert_eq!(h.series(), ["cpu", "gpu"].into());
+        // Weekly steps, so the clock is believed.
+        for week in 1..=14 {
+            h.tick(T0 + week * 7 * DAY);
+            save(&mut h, &mut store);
+        }
+        assert!(h.series().is_empty());
+        assert!(store.keys().all(|id| *id == CLOCK_ID));
     }
 
     #[test]

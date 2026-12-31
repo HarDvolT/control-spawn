@@ -1,10 +1,15 @@
 //! The readings of the PC over time, and what the Your PC page says about them.
 //!
 //! Today's service sends one hour. Where nothing was read there is no point, and never a line.
+//!
+//! The core keeps up to 90 days of what devices say, see [`Kept`]. The window asks it for one series and range at a
+//! time, and gets no more points than the chart can draw.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use cs_ipc::core::{Ask, Health};
+use cs_ipc::history::{DeviceReading, HistoryList, HistoryRange, Nothing, RangeAsk, Series};
 use serde::Deserialize;
 
 use crate::health;
@@ -53,14 +58,62 @@ pub enum Reading {
     Fan(i32),
     Download,
     Upload,
+    /// One the core keeps, by its place in [`Kept::seen`].
+    Kept(usize, Unit),
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Unit {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unit {
     Degrees,
     Percent,
     Rpm,
     Rate,
+    Watts,
+    /// Degrees of a thing that may stand in the cold, so 0 and below are readings.
+    Warmth,
+    /// Without a unit.
+    Number,
+}
+
+/// What the core said about its history.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Kept {
+    /// It records.
+    pub on: bool,
+    /// Every series heard of, so that a picked one keeps its number.
+    pub seen: Vec<Series>,
+    /// Those it has something of now.
+    pub listed: Vec<Series>,
+    /// The newest answer to a question for a range. Shared, because every new state takes a copy.
+    pub range: Option<Arc<HistoryRange>>,
+}
+
+impl Kept {
+    pub fn listed(&mut self, list: HistoryList) {
+        for series in &list.series {
+            if !self.seen.contains(series) {
+                self.seen.push(series.clone());
+            }
+        }
+        (self.on, self.listed) = (list.on, list.series);
+        // Deleted, or past its age.
+        self.range = self.range.take().filter(|range| self.listed.contains(&range.series));
+    }
+}
+
+/// As many as the chart has places for.
+const POINTS: u16 = COLUMNS as u16;
+
+/// Asks the core what it keeps, and for the picked line if that is one of its. `now` is in seconds since 1970.
+pub fn asks(state: &State, reading: Reading, range: Range, now: u64) -> Vec<Ask> {
+    let mut asks = vec![Ask::HistoryList(Nothing {})];
+    if let Reading::Kept(at, _) = reading
+        && let Some(series) = state.kept.as_ref().and_then(|kept| kept.seen.get(at))
+        && let Ok(ask) = RangeAsk::new(series.clone(), now.saturating_sub(range.seconds() as u64), now, POINTS)
+    {
+        asks.push(Ask::HistoryRange(ask));
+    }
+    asks
 }
 
 impl Unit {
@@ -69,7 +122,8 @@ impl Unit {
         value.filter(|v| match self {
             Unit::Degrees => v.is_finite() && *v > 0.0,
             Unit::Percent => (0.0..=100.0).contains(v),
-            Unit::Rpm | Unit::Rate => v.is_finite() && *v >= 0.0,
+            Unit::Rpm | Unit::Rate | Unit::Watts | Unit::Number => v.is_finite() && *v >= 0.0,
+            Unit::Warmth => v.is_finite(),
         })
     }
 
@@ -81,6 +135,9 @@ impl Unit {
             // A quiet network still shows that something moves.
             Unit::Rate if value < 10.0 => format!("{value:.1} Mb/s"),
             Unit::Rate => format!("{value:.0} Mb/s"),
+            Unit::Watts => format!("{value:.0} W"),
+            Unit::Warmth => format!("{value:.0} °C"),
+            Unit::Number => format!("{value:.0}"),
         }
     }
 
@@ -90,7 +147,7 @@ impl Unit {
             Unit::Degrees => 10.0,
             Unit::Percent => 20.0,
             Unit::Rpm => 200.0,
-            Unit::Rate => 10.0,
+            Unit::Rate | Unit::Watts | Unit::Warmth | Unit::Number => 10.0,
         }
     }
 }
@@ -108,6 +165,7 @@ impl Reading {
             Reading::CpuLoad | Reading::GpuLoad => Unit::Percent,
             Reading::Fan(_) => Unit::Rpm,
             Reading::Download | Reading::Upload => Unit::Rate,
+            Reading::Kept(_, unit) => unit,
         }
     }
 
@@ -309,9 +367,11 @@ pub enum Range {
     HalfHour,
     Day,
     Week,
+    /// All the core keeps.
+    NinetyDays,
 }
 
-pub const RANGES: [Range; 3] = [Range::HalfHour, Range::Day, Range::Week];
+pub const RANGES: [Range; 4] = [Range::HalfHour, Range::Day, Range::Week, Range::NinetyDays];
 
 impl Range {
     pub fn seconds(self) -> i64 {
@@ -319,6 +379,7 @@ impl Range {
             Range::HalfHour => HOUR / 2,
             Range::Day => DAY,
             Range::Week => WEEK,
+            Range::NinetyDays => 90 * DAY,
         }
     }
 
@@ -328,6 +389,7 @@ impl Range {
             "30m" => Some(Range::HalfHour),
             "24h" => Some(Range::Day),
             "7d" => Some(Range::Week),
+            "90d" => Some(Range::NinetyDays),
             _ => None,
         }
     }
@@ -337,6 +399,7 @@ impl Range {
             Range::HalfHour => "30 minutes",
             Range::Day => "24 hours",
             Range::Week => "7 days",
+            Range::NinetyDays => "90 days",
         }
     }
 
@@ -346,6 +409,7 @@ impl Range {
             Range::HalfHour => ("30 min earlier", "15 min earlier"),
             Range::Day => ("24 hours earlier", "12 hours earlier"),
             Range::Week => ("7 days earlier", "3½ days earlier"),
+            Range::NinetyDays => ("90 days earlier", "45 days earlier"),
         }
     }
 
@@ -355,6 +419,7 @@ impl Range {
             Range::HalfHour => ("30 min ago", "15 min ago"),
             Range::Day => ("24 hours ago", "12 hours ago"),
             Range::Week => ("7 days ago", "3½ days ago"),
+            Range::NinetyDays => ("90 days ago", "45 days ago"),
         }
     }
 }
@@ -448,7 +513,38 @@ pub fn current(state: &State) -> Vec<(Reading, String, Option<f64>)> {
             add(reading, name, value);
         }
     }
+    if let Some(kept) = &state.kept {
+        for (at, series) in kept.seen.iter().enumerate().filter(|(_, series)| kept.listed.contains(series)) {
+            let (name, unit, value) = of_series(state, series);
+            add(Reading::Kept(at, unit), &name, value);
+        }
+    }
     all
+}
+
+/// The name of a kept line, its unit, and what the device says now.
+fn of_series(state: &State, series: &Series) -> (String, Unit, Option<f64>) {
+    let (device, reading) = match series {
+        Series::Device { device, reading } => (device, reading),
+        // Core reads no sensors yet, so there is no better name for one and no value now.
+        Series::Pc { name } => return (name.as_str().to_owned(), Unit::Number, None),
+    };
+    let found = state.core.iter().flat_map(|core| &core.devices).find(|d| d.id == *device);
+    let name = found.map_or("A device that is gone", |d| d.name.as_str());
+    let here = found.filter(|d| matches!(d.health, Health::Online | Health::Slow));
+    let (what, unit, value) = match reading {
+        DeviceReading::Battery => {
+            let value = here.and_then(|d| d.battery?.percent()).map(f64::from);
+            ("battery", Unit::Percent, value)
+        }
+        DeviceReading::Watts => ("power", Unit::Watts, here.and_then(|d| d.switch?.watts()).map(f64::from)),
+        DeviceReading::PlugCelsius => ("temperature", Unit::Warmth, here.and_then(|d| d.switch?.celsius()).map(f64::from)),
+        DeviceReading::Signal => ("signal", Unit::Number, here.and_then(|d| d.network.as_ref()?.score()).map(f64::from)),
+        DeviceReading::Clients => {
+            ("connected devices", Unit::Number, here.and_then(|d| d.network.as_ref()?.devices).map(f64::from))
+        }
+    };
+    (format!("{name} {what}"), unit, value)
 }
 
 pub fn page(state: &State, wanted: Reading, range: Range) -> Page {
@@ -457,10 +553,15 @@ pub fn page(state: &State, wanted: Reading, range: Range) -> Page {
     let picked = all.iter().position(|(reading, ..)| *reading == wanted).unwrap_or(0);
     let seen = health::seen_at(state);
     let old = seen.map(|at| (at, state.timestamp.as_str()));
-    let chart = all.get(picked).map(|(reading, name, now)| chart(&state.history, *reading, name, *now, range, old));
+    let chart = all.get(picked).map(|(reading, name, now)| match reading {
+        // The core's news isn't old when the service's is.
+        Reading::Kept(at, _) => chart(kept_line(state, *at, range), *reading, name, *now, range, None),
+        _ => chart(service_line(&state.history, *reading, range), *reading, name, *now, range, old),
+    });
     let choices = all.into_iter().map(|(reading, name, value)| {
         let value = value.map_or(NO_READING.into(), |v| {
             let words = reading.unit().words(v);
+            let seen = seen.filter(|_| !matches!(reading, Reading::Kept(..)));
             seen.map_or_else(|| words.clone(), |at| format!("{words} at {at}"))
         });
         Choice { reading, name, value }
@@ -477,9 +578,80 @@ fn clock_before(timestamp: &str, back: i64) -> Option<String> {
     Some(format!("{:02}:{:02}", then / HOUR, then / 60 % 60))
 }
 
+/// What a chart is drawn from.
+struct Line {
+    /// The stretches that were read without a break.
+    stretches: Vec<Vec<(i64, f64)>>,
+    /// The right end.
+    end: i64,
+    /// A longer silence than this at an end, or between stretches, counts as missing.
+    quiet: i64,
+    /// Something is missing inside the stretches too.
+    holes: bool,
+    /// There is enough to answer for the whole range.
+    reaches: bool,
+    /// Said when there is no line.
+    empty: String,
+}
+
+fn service_line(history: &History, reading: Reading, range: Range) -> Line {
+    Line {
+        stretches: history.stretches(reading, range.seconds()),
+        end: history.now,
+        quiet: history.quiet,
+        holes: false,
+        // An hour drawn on a week's width would be a dot at the edge, so a range that can't be answered has no line.
+        reaches: range.seconds() <= history.keeps,
+        empty: nothing(history, reading, range),
+    }
+}
+
+fn kept_line(state: &State, at: usize, range: Range) -> Line {
+    let kept = state.kept.as_ref();
+    let series = kept.and_then(|kept| kept.seen.get(at));
+    // The answer to an earlier question, such as for another range, is not drawn.
+    let answer = kept
+        .and_then(|kept| kept.range.as_deref())
+        .filter(|answer| Some(&answer.series) == series && answer.to - answer.from == range.seconds() as u64);
+    let mut line = Line {
+        stretches: Vec::new(),
+        end: 0,
+        // A point is one of 250 places of the range, so less than two of those is no silence.
+        quiet: (range.seconds() / COLUMNS * 2).max(2 * QUIET),
+        holes: false,
+        reaches: true,
+        empty: "Looking it up.".into(),
+    };
+    let Some(answer) = answer else { return line };
+    line.empty = format!("Nothing was read in the last {}.", range.name());
+    line.end = answer.to as i64;
+    let mut broken = true;
+    for point in &answer.points {
+        line.holes |= point.gap_inside;
+        let Some(values) = point.values else {
+            broken = true;
+            continue;
+        };
+        if broken || point.gap_before {
+            line.stretches.push(Vec::new());
+        }
+        broken = false;
+        let (start, end) = (point.start.max(answer.from) as i64, point.end as i64);
+        let Some(stretch) = line.stretches.last_mut() else { continue };
+        if values.min == values.max {
+            stretch.push((start, f64::from(values.mean)));
+        } else {
+            // Both ends of what was read in this time, so that no short peak is lost.
+            stretch.push((start, f64::from(values.min)));
+            stretch.push((start + (end - start) / 2, f64::from(values.max)));
+        }
+    }
+    line
+}
+
 /// `old` is when the last message came, as words and as the service wrote it, if that was a while ago. The chart then
 /// ends there and not now.
-fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, range: Range, old: Option<(&str, &str)>) -> Chart {
+fn chart(line: Line, reading: Reading, name: &str, now: Option<f64>, range: Range, old: Option<(&str, &str)>) -> Chart {
     let unit = reading.unit();
     let seen = old.map(|(at, _)| at);
     let (from, middle) = match seen {
@@ -507,27 +679,27 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
         ..Chart::default()
     };
     let length = range.seconds();
-    let stretches = history.stretches(reading, length);
+    let stretches = &line.stretches;
     let every = stretches.iter().flatten().copied();
     // Of equal values the latest one, which is the one somebody remembers.
     let high = every.clone().max_by(|a, b| a.1.total_cmp(&b.1));
     let low = every.rev().min_by(|a, b| a.1.total_cmp(&b.1));
     let title = format!("{name}, last {}. {said}.", range.name());
-    // An hour drawn on a week's width would be a dot at the edge, so a range that can't be answered has no line.
-    let (Some((high_time, high)), Some((low_time, low)), true) = (high, low, length <= history.keeps) else {
-        chart.empty = nothing(history, reading, range);
+    let (Some((high_time, high)), Some((low_time, low)), true) = (high, low, line.reaches) else {
+        chart.empty = line.empty;
         chart.spoken = format!("{title} {}", chart.empty);
         return chart;
     };
 
     let span = (high - low).max(unit.span());
-    // Nothing here goes below zero.
-    let top = ((high + low) / 2.0 + span / 2.0).max(span);
+    // Only a temperature goes below zero.
+    let middle = (high + low) / 2.0 + span / 2.0;
+    let top = if low < 0.0 { middle } else { middle.max(span) };
     let level = |value: f64| (top - value) / span;
-    let start = history.now - length;
+    let start = line.end - length;
     let x = |at: i64| (at - start) as f64 / length as f64 * WIDTH;
     let width = (length / COLUMNS).max(1);
-    for stretch in &stretches {
+    for stretch in stretches {
         for (i, (at, value)) in thinned(stretch, width).into_iter().enumerate() {
             let command = if i == 0 { 'M' } else { 'L' };
             chart.path.push_str(&format!("{command} {:.1} {:.1} ", x(at), level(value) * HEIGHT));
@@ -546,13 +718,13 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
     if low_mark != chart.high_mark {
         chart.low_mark = low_mark.clone();
     }
-    let (high_back, low_back) = (history.now - high_time, history.now - low_time);
+    let (high_back, low_back) = (line.end - high_time, line.end - low_time);
     let highest = format!("Highest {}, {}", chart.high_mark, since(high_back));
     let lowest = format!("Lowest {low_mark}, {}", since(low_back));
     // On the screen an old chart gives the time of day, which is shorter. A week needs the day, so it counts days.
     let short = |what: &str, value: &str, back: i64, long: &str| match old {
         None => long.to_owned(),
-        Some((_, timestamp)) if range != Range::Week => match clock_before(timestamp, back) {
+        Some((_, timestamp)) if range.seconds() <= DAY => match clock_before(timestamp, back) {
             Some(clock) => format!("{what} {value} at {clock}"),
             None => format!("{what} {value}"),
         },
@@ -562,9 +734,9 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
     chart.highest = short("Highest", &chart.high_mark, high_back, &highest);
     chart.lowest = short("Lowest", &low_mark, low_back, &lowest);
 
-    let missing = missing(history, &stretches, start);
+    let missing = missing(&line, start);
     let mut spoken = format!("{title} {highest}. {lowest}.");
-    if missing > 0 || stretches.len() > 1 {
+    if missing > 0 || stretches.len() > 1 || line.holes {
         chart.note = "Nothing was read where there is no line.";
         if missing >= 60 {
             spoken.push_str(&format!(" Nothing was read for {} of this time.", duration(missing)));
@@ -580,6 +752,9 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
 fn nothing(history: &History, reading: Reading, range: Range) -> String {
     if !reading.in_service_history() && !history.has(reading) {
         "Today's service keeps no history of this reading. That comes later.".into()
+    } else if range.seconds() > history.keeps && history.keeps > HOUR {
+        // Only the pretend PC keeps more.
+        format!("The pretend PC has no readings for {}.", range.name())
     } else if range.seconds() > history.keeps {
         format!("Today's service keeps one hour, so {} can't be shown yet. That comes later.", range.name())
     } else {
@@ -588,19 +763,19 @@ fn nothing(history: &History, reading: Reading, range: Range) -> String {
 }
 
 /// Seconds of the chart without a reading.
-fn missing(history: &History, stretches: &[Vec<(i64, f64)>], start: i64) -> i64 {
+fn missing(line: &Line, start: i64) -> i64 {
     let mut end = start;
     let mut missing = 0;
-    for (i, stretch) in stretches.iter().enumerate() {
+    for (i, stretch) in line.stretches.iter().enumerate() {
         let (Some(&(first, _)), Some(&(last, _))) = (stretch.first(), stretch.last()) else { continue };
         // Between two stretches something is always missing. At the left end only a real silence counts.
-        if i > 0 || first - end > history.quiet {
+        if i > 0 || first - end > line.quiet {
             missing += first - end;
         }
         end = last;
     }
-    if history.now - end > history.quiet {
-        missing += history.now - end;
+    if line.end - end > line.quiet {
+        missing += line.end - end;
     }
     missing
 }
@@ -811,6 +986,53 @@ mod tests {
             assert_eq!(Reading::parse(key), Some(reading));
         }
         assert_eq!((Reading::parse("fan-x"), Reading::parse("nothing"), Range::parse("1h")), (None, None, None));
-        assert_eq!(RANGES.map(Range::name), ["30 minutes", "24 hours", "7 days"]);
+        assert_eq!(RANGES.map(Range::name), ["30 minutes", "24 hours", "7 days", "90 days"]);
+    }
+
+    fn watts() -> Series {
+        Series::Device { device: "com.example.plug:1".parse().unwrap(), reading: DeviceReading::Watts }
+    }
+
+    fn kept_pc(answer: serde_json::Value) -> State {
+        let mut kept = Kept::default();
+        kept.listed(HistoryList { on: true, bytes: 1, series: vec![watts()] });
+        kept.range = serde_json::from_value(answer).ok().map(Arc::new);
+        assert!(kept.range.is_some());
+        State { kept: Some(kept), ..State::default() }
+    }
+
+    #[test]
+    fn a_kept_line_is_drawn_from_what_the_core_answered() {
+        let point = |start: u64, min: f64, max: f64, gap: bool| {
+            let values = json!({ "min": min, "max": max, "mean": min });
+            json!({ "start": start, "end": start + 1, "values": values, "gapBefore": gap, "gapInside": false })
+        };
+        let series = json!({ "of": "device", "device": "com.example.plug:1", "reading": "watts" });
+        let points = [point(99_000, 40.0, 40.0, false), point(99_001, 40.0, 90.0, false), point(99_900, 41.0, 41.0, true)];
+        let state = kept_pc(json!({ "series": series, "from": 98_200, "to": 100_000, "points": points }));
+        let reading = Reading::Kept(0, Unit::Watts);
+        let shown = page(&state, reading, Range::HalfHour);
+        assert_eq!(shown.choices[shown.picked].name, "A device that is gone power");
+        let chart = shown.chart;
+        assert_eq!((chart.high_mark.as_str(), chart.low_mark.as_str()), ("90 W", "40 W"));
+        assert_eq!(chart.path.matches('M').count(), 2, "a gap: {}", chart.path);
+        // The answer is for half an hour, so it isn't drawn as a day.
+        assert_eq!(page(&state, reading, Range::Day).chart.empty, "Looking it up.");
+
+        // What the core no longer has is not drawn.
+        let mut kept = state.kept.clone().unwrap();
+        kept.listed(HistoryList::default());
+        assert!(kept.range.is_none() && kept.seen == [watts()]);
+    }
+
+    #[test]
+    fn asks_only_for_the_picked_line_and_no_more_points_than_it_draws() {
+        let mut kept = Kept::default();
+        kept.listed(HistoryList { on: true, bytes: 1, series: vec![watts()] });
+        let state = State { kept: Some(kept), ..State::default() };
+        assert_eq!(asks(&state, Reading::CpuTemp, Range::Day, 1_000_000), [Ask::HistoryList(Nothing {})]);
+        let asked = asks(&state, Reading::Kept(0, Unit::Watts), Range::NinetyDays, 10_000_000);
+        let range = RangeAsk::new(watts(), 10_000_000 - 7_776_000, 10_000_000, 250).unwrap();
+        assert_eq!(asked, [Ask::HistoryList(Nothing {}), Ask::HistoryRange(range)]);
     }
 }

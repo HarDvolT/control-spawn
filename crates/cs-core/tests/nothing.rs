@@ -354,6 +354,10 @@ async fn what_is_asked_of_nothing_is_refused_in_plain_words() {
         assert_eq!(error.message, why, "{method}");
         names_nothing(&error.message);
     }
+    let history = window.says("history.list", json!({})).await.unwrap();
+    assert_eq!(history, json!({ "on": true, "bytes": 0, "series": [] }));
+    let wrong = window.says("history.range", json!({ "from": 1 })).await.unwrap_err();
+    assert_eq!(wrong.code, cs_ipc::rpc::code::INVALID_PARAMS);
     // The core still answers, and nothing of the above changed anything.
     window.says("devices.find", json!({})).await.unwrap();
     assert!(chosen(&window.newest) && window.newest.devices.is_empty() && window.newest.plugins.is_empty());

@@ -11,6 +11,7 @@ use cs_ipc::core::{
     self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightPart, LightsLook, PartLook, Plug, SceneLights, SceneSave,
     Skipped, Snapshot, Started, Tried,
 };
+use cs_ipc::history::Series;
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::control::{Moment, Source};
 use cs_model::{DeviceId, MOST_LIGHTS, PluginId, Rgb};
@@ -29,6 +30,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::connectors::{At, Step, Tries};
 use crate::desk::Question;
 use crate::guard::Resize;
+use crate::history::{self, Recorder};
 use crate::hub::{Change, Hub, Went};
 use crate::keeper::Keeper;
 use crate::lights::Lights;
@@ -56,6 +58,8 @@ const KEEPS_EVERY: Duration = Duration::from_secs(2);
 const LOOKS_AROUND_EVERY: Duration = Duration::from_secs(2);
 /// While our colours go out. Until we notice the other one, both set them.
 const LOOKS_CLOSELY_EVERY: Duration = Duration::from_millis(250);
+/// How often a reading goes into the history.
+const RECORDS_EVERY: Duration = Duration::from_secs(1);
 
 /// Says why somebody else has the lights now, for the user, or None.
 pub type OthersLight = Box<dyn Fn() -> Option<String> + Send>;
@@ -134,6 +138,9 @@ pub struct Core {
     ticker: Ticker,
     coloured: JoinSet<(DeviceId, bool)>,
     store: Option<Store>,
+    /// The readings over time. None without a store.
+    history: Option<Recorder>,
+    records_at: Moment,
     forms: BTreeMap<PluginId, Vec<manifest::Field>>,
     runners: JoinSet<()>,
     reports: mpsc::Receiver<(PluginId, Report)>,
@@ -174,6 +181,8 @@ impl Core {
             ticker: Ticker::start(),
             coloured: JoinSet::new(),
             store: None,
+            history: None,
+            records_at: Moment::ZERO,
             forms: BTreeMap::new(),
             runners: JoinSet::new(),
             reports,
@@ -213,6 +222,8 @@ impl Core {
         self.scenes = store.scenes().ok();
         self.load_rules(&store);
         self.load_control(&store);
+        // Read here, so that a note about it goes out with the others.
+        self.history = Recorder::start(store.folder().to_owned(), store.keeps_history().ok());
         self.store = Some(store);
     }
 
@@ -293,7 +304,8 @@ impl Core {
         }
     }
 
-    /// Runs until `stop` is done. The plugins' processes are gone when this returns.
+    /// Runs until `stop` is done. The plugins' processes are gone when this returns, and the history and `control.json`
+    /// are on disk: dropping the core waits for both threads.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         self.tell_lights();
@@ -319,9 +331,12 @@ impl Core {
             }
             self.send_colours();
             self.ticker.run(self.lights.moves());
+            self.record();
             let now = self.now();
             let looks_around = self.chosen.on.then_some(self.looks_around_at);
-            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around, self.rules_wake(), self.undo_wakes()];
+            let records = self.history.is_some().then_some(self.records_at);
+            let (hub, lights) = (self.hub.wake_at(now), self.lights.wake_at(now));
+            let wake = [hub, lights, looks_around, records, self.rules_wake(), self.undo_wakes()];
             let wake = wake.into_iter().flatten().min().map(|at| self.since + at);
             tokio::select! {
                 () = &mut stop => break,
@@ -343,6 +358,27 @@ impl Core {
 
     fn now(&self) -> Moment {
         self.since.elapsed()
+    }
+
+    /// Hands what can be read now to the history.
+    fn record(&mut self) {
+        let now = self.now();
+        if self.history.is_none() || now < self.records_at {
+            return;
+        }
+        self.records_at = now + RECORDS_EVERY;
+        let devices = self.hub.readings().map(|(series, value)| (history::name_of(&series), value));
+        let mut values: Vec<(String, f64)> = devices.collect();
+        for (name, value) in self.pc_readings() {
+            if let Ok(name) = name.try_into()
+                && value.is_finite()
+            {
+                values.push((history::name_of(&Series::Pc { name }), value));
+            }
+        }
+        if let Some(history) = self.history.as_ref().filter(|_| !values.is_empty()) {
+            history.add(values);
+        }
     }
 
     fn note_devices(&mut self, devices: &[wire::Device]) {
@@ -761,6 +797,13 @@ impl Core {
     fn asked(&mut self, ask: Ask, answer: Answer) {
         let result = match ask {
             Ask::SwitchOff(Plug { device }) => return self.switch_off(device, answer),
+            // The history's own thread answers these.
+            ask @ (Ask::HistoryList(_) | Ask::HistoryRange(_) | Ask::KeepHistory(_) | Ask::DeleteHistory(_)) => {
+                return match &self.history {
+                    Some(history) => history.ask(ask, answer),
+                    None => drop(answer.send(Err(cannot()))),
+                };
+            }
             Ask::StartScene(scene) => {
                 return drop(answer.send(self.pick_scene(&scene.name, self.now()).map(|started| json!(started))));
             }
@@ -1193,6 +1236,30 @@ mod tests {
             assert_eq!(door.snapshots.borrow().notes, [note]);
         })
         .await;
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_a_device_reads_goes_into_the_history_while_it_answers() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-core-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (mut core, _) = Core::new();
+        core.use_store(Store::new(folder.clone(), NoVault));
+        let mouse: DeviceId = "com.example.mouse:1".parse().unwrap();
+        let (name, capabilities) = ("Mouse".to_owned(), vec![CapabilityKind::Battery]);
+        let now = core.now();
+        core.hub.heard(Event::Added { device: mouse.clone(), name, model: None, capabilities }, now);
+        let state = cs_model::Battery::new(Some(80), None).unwrap();
+        core.hub.heard(Event::Battery { device: mouse.clone(), state }, now);
+        assert_eq!(core.hub.readings().count(), 0, "it doesn't answer yet");
+        core.hub.heard(Event::Health { device: mouse, state: HealthState::Online, reason: None }, now);
+        core.record();
+
+        let (answer, answered) = oneshot::channel();
+        core.asked(Ask::HistoryList(Default::default()), answer);
+        let list = answered.blocking_recv().unwrap().unwrap();
+        assert_eq!(list["series"], json!([{ "of": "device", "device": "com.example.mouse:1", "reading": "battery" }]));
+        drop(core);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

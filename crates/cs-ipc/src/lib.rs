@@ -6,5 +6,6 @@
 pub mod app;
 pub mod core;
 pub mod guardian;
+pub mod history;
 pub mod line;
 pub mod rpc;

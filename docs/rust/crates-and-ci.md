@@ -55,7 +55,7 @@ The Cargo workspace sits at the repo root, beside `ControlSpawn.sln`, until the 
 | JSON | [serde](https://crates.io/crates/serde), [serde_json](https://crates.io/crates/serde_json) | 1.0.230, 2026-12-08; 1.0.157, 2026-12-07 | MIT/Apache-2.0 | Active | Standard. |
 | JSON-RPC types | Own | n/a | n/a | n/a | [jsonrpsee](https://crates.io/crates/jsonrpsee) 0.26.2 (2026-11-18, MIT) is a whole HTTP/WebSocket framework. `jsonrpc-core` is from 2021. The envelope is about 50 lines. |
 | Stop signals | [tokio-util](https://crates.io/crates/tokio-util) | 0.7.20, 2026-10-09 | MIT | Active | `CancellationToken`. |
-| History database | [rusqlite](https://crates.io/crates/rusqlite) | 0.44.0, 2026-12-10 | MIT | Active | With `bundled`, it builds SQLite from C. Core only. |
+| History database | [rusqlite](https://crates.io/crates/rusqlite) | 0.44.0, 2026-12-10 | MIT | Active | With `bundled`, it builds SQLite from C. Not used: the history is plain files ([why](core-and-plugins.md)). |
 | File hashes | [sha2](https://crates.io/crates/sha2) | 0.11.3, 2026-11-30 | MIT/Apache-2.0 | Active | Plugin files, app hashes, PawnIO modules. |
 | JSON Schema to Rust | [typify](https://crates.io/crates/typify) | 0.11.0, 2026-12-11 | Apache-2.0 | Active | Pre-1.0: check in the generated code and diff it in CI. |
 | Schema validation | [jsonschema](https://crates.io/crates/jsonschema) | 0.68.0, 2026-12-27 | MIT | Active | Set `default-features = false`, or it pulls an HTTP client to resolve remote `$ref`s. |

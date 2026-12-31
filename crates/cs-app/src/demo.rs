@@ -7,7 +7,7 @@ use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind,
 use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
 use crate::health::{CoreLink, Service};
-use crate::history::{self, History, Reading, WEEK};
+use crate::history::{self, History, Kept, Reading, WEEK};
 use crate::scenes;
 use crate::state::*;
 
@@ -64,10 +64,11 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             pc.history = Arc::new(readings(&pc, WEEK));
         }
         "old" => (pc.service, pc.timestamp) = (Service::Old, "2026-12-30T22:14:00+01:00".into()),
-        "no-core" => (pc.core, pc.core_link) = (None, CoreLink::Gone),
-        "core-waits" => (pc.core, pc.core_link) = (None, CoreLink::Waits),
-        "setup-cut-off" => (pc.core, pc.core_link) = (None, CoreLink::Disabled),
-        "versions" => (pc.core, pc.core_link) = (None, CoreLink::Differs),
+        // Without the core there is no history to switch either.
+        "no-core" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Gone, None),
+        "core-waits" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Waits, None),
+        "setup-cut-off" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Disabled, None),
+        "versions" => (pc.core, pc.core_link, pc.kept) = (None, CoreLink::Differs, None),
         "read-only" => pc.read_only = Some("The service lets this window look, and change nothing.".into()),
         "bios-lost" => {
             pc.health.bios_lost = true;
@@ -215,6 +216,8 @@ pub fn state(scene: &str) -> State {
         samples: Vec::new(),
         history_is_delta: false,
         history: Default::default(),
+        // The pretend PC has the switch, and no lines of its own.
+        kept: Some(Kept { on: true, ..Kept::default() }),
         system: System {
             cpu_temp: Some(48.0),
             cpu_load: Some(22.0),
@@ -291,6 +294,7 @@ pub fn choose(before: &State, scene: &str) -> State {
     }
     let mut after = state(scene);
     (after.core, after.core_link) = (before.core.clone(), before.core_link);
+    after.kept.clone_from(&before.kept);
     if before.health != after.health {
         (after.health, after.system, after.fans) = (before.health.clone(), before.system.clone(), before.fans.clone());
     }
@@ -617,7 +621,8 @@ mod tests {
     #[test]
     fn the_pretend_pc_draws_every_range_with_its_gaps() {
         let pc = state("Gaming");
-        for range in history::RANGES {
+        // Its readings go back a week.
+        for &range in &history::RANGES[..3] {
             for reading in [Reading::CpuTemp, Reading::Hotspot, Reading::Fan(7), Reading::Download] {
                 let chart = history::page(&pc, reading, range).chart;
                 assert!(chart.empty.is_empty() && chart.path.matches('M').count() > 1, "{reading:?} {range:?}");

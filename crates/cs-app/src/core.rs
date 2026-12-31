@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Scene, Snapshot, Started};
+use cs_ipc::history::{HistoryList, HistoryRange};
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::Message;
 use cs_model::{LightSet, LightState};
@@ -19,6 +20,10 @@ use crate::health::CoreLink;
 pub enum News {
     /// Boxed: it is far larger than the other news.
     Snapshot(Box<Snapshot>),
+    /// What it keeps of the past.
+    Kept(HistoryList),
+    /// The line that was asked for.
+    Range(Box<HistoryRange>),
     /// It said no, in words for the user.
     Refused(String),
     /// Its answer to a rule that was sent to be saved: the yes, or the words of the no.
@@ -131,6 +136,29 @@ enum Waits {
     Rule(Rule),
     Scene(Scene),
     Start,
+    /// `history.list`, `history.keep` and `history.deleteAll`: what is kept.
+    List,
+    /// `history.range`: one line.
+    Range,
+}
+
+/// More questions than this aren't waited for: one that never gets its answer makes way for the newer ones.
+const MOST_WAITS: usize = 64;
+
+/// Notes what the request with this number asked, if its answer says more than yes.
+fn note(waits: &mut Vec<(u64, Waits)>, number: u64, ask: &Ask) {
+    let asked = match ask {
+        Ask::SaveRule(save) => Waits::Rule(save.rule.clone()),
+        Ask::SaveScene(save) => Waits::Scene(save.scene.clone()),
+        Ask::StartScene(_) => Waits::Start,
+        Ask::HistoryList(_) | Ask::KeepHistory(_) | Ask::DeleteHistory(_) => Waits::List,
+        Ask::HistoryRange(_) => Waits::Range,
+        _ => return,
+    };
+    if waits.len() >= MOST_WAITS {
+        waits.remove(0);
+    }
+    waits.push((number, asked));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -166,12 +194,22 @@ where
                         // The hello is always the first request.
                         Message::Reply { id: 1, result: Err(_) } => return Ok(End::Differs),
                         Message::Reply { id, result } => {
-                            let asked = waits.iter().position(|(number, _)| *number == id).map(|at| waits.swap_remove(at).1);
+                            // Kept oldest first, for [`note`].
+                            let asked = waits.iter().position(|(number, _)| *number == id).map(|at| waits.remove(at).1);
                             match (asked, result.map_err(|error| error.message)) {
                                 (Some(Waits::Rule(rule)), result) => News::Saved { rule, refused: result.err() },
                                 (Some(Waits::Scene(scene)), result) => News::SavedScene { scene, refused: result.err() },
                                 (_, Err(why)) => News::Refused(why),
                                 (Some(Waits::Start), Ok(started)) => News::Started(serde_json::from_value(started)?),
+                                // What breaks a limit of the history says nothing.
+                                (Some(Waits::List), Ok(list)) => match serde_json::from_value(list) {
+                                    Ok(list) => News::Kept(list),
+                                    Err(_) => continue,
+                                },
+                                (Some(Waits::Range), Ok(range)) => match serde_json::from_value(range) {
+                                    Ok(range) => News::Range(Box::new(range)),
+                                    Err(_) => continue,
+                                },
                                 (None, Ok(_)) => continue,
                             }
                         }
@@ -190,12 +228,7 @@ where
             () = sleep_until(send_at), if !waiting.is_empty() => {
                 for ask in waiting.drain(..) {
                     number += 1;
-                    match &ask {
-                        Ask::SaveRule(save) => waits.push((number, Waits::Rule(save.rule.clone()))),
-                        Ask::SaveScene(save) => waits.push((number, Waits::Scene(save.scene.clone()))),
-                        Ask::StartScene(_) => waits.push((number, Waits::Start)),
-                        _ => {}
-                    }
+                    note(&mut waits, number, &ask);
                     writer.write_all(&line::encode(&ask.into_request(number)).map_err(io::Error::other)?).await?;
                 }
                 send_at = Instant::now() + GATHER;
@@ -247,6 +280,7 @@ async fn open() -> io::Result<tokio::io::DuplexStream> {
 #[cfg(test)]
 mod tests {
     use cs_ipc::core::{EveryPart, LightPart, Lights, LightsLook, PartLook, SceneName, Skipped};
+    use cs_ipc::history::{Keep, Nothing, RangeAsk, Series};
     use serde_json::json;
 
     use super::*;
@@ -280,6 +314,70 @@ mod tests {
             gather(&mut waiting, ask);
         }
         assert_eq!(waiting[4..], [part(LightPart::Pump, 0.2), part(LightPart::Board, 0.3), every(0.5)]);
+    }
+
+    #[tokio::test]
+    async fn answers_about_the_past_are_known_by_their_numbers_and_only_sound_ones_are_news() {
+        let (ours, theirs) = tokio::io::duplex(4096);
+        let (ask, mut asks) = mpsc::unbounded_channel();
+        let series = Series::Pc { name: "cpu".to_owned().try_into().unwrap() };
+        let range = || Ask::HistoryRange(RangeAsk::new(series.clone(), 1, 2, 10).unwrap());
+        for question in [
+            Ask::HistoryList(Nothing {}),
+            Ask::FindDevices {},
+            range(),
+            Ask::KeepHistory(Keep { on: true }),
+            Ask::DeleteHistory(Nothing {}),
+            range(),
+        ] {
+            ask.send(question).unwrap();
+        }
+        let core = async move {
+            let (reader, mut writer) = tokio::io::split(theirs);
+            let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(reader));
+            for _ in 0..7 {
+                lines.next_line().await.unwrap().unwrap();
+            }
+            let list = r#""result":{"on":true,"bytes":0,"series":[]}"#;
+            let line = r#""result":{"series":{"of":"pc","name":"cpu"},"from":1,"to":2,"points":[]}"#;
+            let broken = r#""result":{"series":{"of":"pc","name":"cpu"},"from":2,"to":1,"points":[]}"#;
+            for (id, answer) in [
+                (1, r#""result":{}"#),
+                // Looks like a list, but nobody asked about the past with this one.
+                (3, list),
+                (4, broken),
+                (2, list),
+                (5, r#""error":{"code":1,"message":"No."}"#),
+                (6, r#""result":{"series":7}"#),
+                (7, line),
+            ] {
+                writer.write_all(format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},{answer}}}\n").as_bytes()).await.unwrap();
+            }
+            std::future::pending::<()>().await;
+        };
+        let mut heard = Vec::new();
+        let window = talk(ours, &mut asks, |news| {
+            heard.push(news);
+            heard.len() < 3
+        });
+        tokio::select! {
+            end = window => assert_eq!(end.unwrap(), End::NobodyLeft),
+            () = core => {}
+        }
+        let kept = News::Kept(HistoryList { on: true, ..HistoryList::default() });
+        assert_eq!(heard[..2], [kept, News::Refused("No.".into())]);
+        assert!(matches!(&heard[2], News::Range(range) if range.to == 2), "{heard:?}");
+    }
+
+    #[test]
+    fn questions_without_an_answer_don_t_pile_up() {
+        let mut waits = Vec::new();
+        for number in 1..=1000 {
+            note(&mut waits, number, &Ask::HistoryList(Nothing {}));
+            note(&mut waits, number, &Ask::FindDevices {});
+        }
+        let numbers: Vec<u64> = waits.iter().map(|(number, _)| *number).collect();
+        assert_eq!(numbers, (1001 - MOST_WAITS as u64..=1000).collect::<Vec<_>>(), "the oldest made way");
     }
 
     #[tokio::test]

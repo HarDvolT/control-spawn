@@ -198,6 +198,11 @@ impl Core {
         self.tell_rules();
     }
 
+    /// The PC's own readings, for the history.
+    pub(super) fn pc_readings(&mut self) -> BTreeMap<String, f64> {
+        self.rules.around.as_mut().map(|around| around.readings()).unwrap_or_default()
+    }
+
     /// When the rules want to be looked at next.
     pub(super) fn rules_wake(&self) -> Option<Moment> {
         let rules = &self.rules;

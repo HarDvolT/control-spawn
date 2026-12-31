@@ -193,6 +193,11 @@ impl Store {
         Self { folder, vault: Box::new(vault), notes: Mutex::default(), unread: Arc::default() }
     }
 
+    /// Where all of it lies.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// What the user should know about files that couldn't be used, until they close it.
     pub fn notes(&self) -> Vec<String> {
         self.all_notes().iter().filter(|note| !note.closed).map(|note| note.text.clone()).collect()
@@ -275,6 +280,24 @@ impl Store {
 
     pub fn save_lights(&self, lights: &SavedLights) -> io::Result<()> {
         self.save(&self.folder.join("lights.json"), &serde_json::to_vec_pretty(&lights.write())?)
+    }
+
+    /// Whether readings over time are recorded: yes, unless the user switched it off. A damaged file is off too, as they
+    /// may have. With an error it is off, and the file mustn't be written.
+    pub fn keeps_history(&self) -> io::Result<bool> {
+        let file = self.folder.join("history.json");
+        let there = file.exists();
+        let now = "Nothing new is recorded until you switch it on again on the page Your PC.";
+        let on = self.load(&file, "Your choice whether to keep history", now, |text| {
+            Ok(serde_json::from_slice::<Value>(text).ok().and_then(|file| file.get("on")?.as_bool()))
+        })?;
+        let on = on.unwrap_or(!there);
+        // The damaged one was set aside, and no file would be on again after a restart.
+        if !on && !file.exists() {
+            // If this fails, the note has said it all the same.
+            let _ = save_keeps_history(&self.folder, false);
+        }
+        Ok(on)
     }
 
     /// No file gives the six to begin with.
@@ -379,7 +402,7 @@ fn purpose(plugin: &PluginId, name: &str) -> String {
 }
 
 /// None when there is no file. Never takes more than one byte beyond `longest`.
-fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     let mut open = File::open(file);
     for _ in 0..5 {
         // Windows' words for a file that another program has open, such as a virus scanner: 32 and 33.
@@ -397,6 +420,13 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     let mut text = Vec::new();
     open.take(longest + 1).read_to_end(&mut text)?;
     Ok(Some(text))
+}
+
+/// Read by [`Store::keeps_history`], and written from the history's own thread. Only for a caller that could read the
+/// file: [`Store::keeps_history`] stops at an error, and [`crate::history::Keeper`] refuses after one. What is written
+/// is far below [`LONGEST`].
+pub(crate) fn save_keeps_history(folder: &Path, on: bool) -> io::Result<()> {
+    replace(&folder.join("history.json"), &serde_json::to_vec(&json!({ "on": on }))?)
 }
 
 fn locked(unread: &Mutex<BTreeSet<PathBuf>>) -> MutexGuard<'_, BTreeSet<PathBuf>> {
@@ -430,7 +460,7 @@ fn set_aside(file: &Path) -> io::Result<String> {
 }
 
 /// The old file stays whole until the new one is, also when the power goes.
-fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -591,6 +621,37 @@ mod tests {
         store.close_note(&notes[0]);
         store.note(notes[0].clone());
         assert_eq!(store.notes(), notes[1..]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_choice_about_history_stays_off_after_a_restart() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-keeps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let file = folder.join("history.json");
+        let store = || Store::new(folder.clone(), Pretend);
+        assert!(store().keeps_history().unwrap() && !file.exists(), "no file is on, and reading writes nothing");
+
+        for damaged in ["{", "[]", r#"{"on":"yes"}"#, ""] {
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(&file, damaged).unwrap();
+            let first = store();
+            assert!(!first.keeps_history().unwrap(), "{damaged}");
+            let note = "Your choice whether to keep history couldn't be read. Nothing new is recorded until you switch \
+                        it on again on the page Your PC. The old file is kept as history.damaged.";
+            assert_eq!(first.notes(), [note]);
+            assert_eq!(fs::read_to_string(folder.join("history.damaged")).unwrap(), damaged);
+            let again = store();
+            assert_eq!((again.keeps_history().unwrap(), again.notes()), (false, vec![]), "{damaged}");
+        }
+
+        // A folder can't be read as a file, and stays.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let unread = store();
+        assert!(unread.keeps_history().is_err() && file.is_dir());
+        assert!(unread.notes()[0].contains("can't be read. "));
         fs::remove_dir_all(folder).unwrap();
     }
 

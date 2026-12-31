@@ -5,8 +5,8 @@
 //! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
 //! `no-core`, `core-waits`, `setup-cut-off`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`,
 //! `service-version`, `plugin-stopped` or `damaged-files`.
-//! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
-//! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
+//! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h`, `7d`
+//! or `90d`, and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
 //! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
 //! that row of the Rules page, or with `-1` for a new one. `--page 7` is "Your scenes", and `--edit-scene` opens its form in
@@ -27,7 +27,7 @@ use cs_app::core;
 use cs_app::demo;
 use cs_app::devices::{self, Device, LampChange, Which};
 use cs_app::health::{self, Action, CoreLink, DEVICES, LIGHTING, Service, YOUR_PC};
-use cs_app::history::{self, History, RANGES, Range, Reading};
+use cs_app::history::{self, History, Kept, RANGES, Range, Reading};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PART_NAMES, PARTS};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
@@ -43,6 +43,7 @@ use cs_app::state::{Clock, State};
 use cs_app::undo::{self, Undo};
 use cs_app::view::{self, Home, Icon, Mood};
 use cs_ipc::core::{Ask, ClosedNote, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
+use cs_ipc::history::{Keep, Nothing};
 use cs_model::DeviceId;
 use cs_rules::{Rule, RuleId};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
@@ -204,6 +205,7 @@ fn open(
         pretends: AtomicBool::default(),
         asking: Mutex::default(),
         chart: Mutex::new(chart),
+        asked_past: Mutex::default(),
         lights: lights(window.as_weak())?,
         hits: Mutex::default(),
         undo: Mutex::default(),
@@ -288,6 +290,16 @@ fn open(
         follow(window.as_weak(), shown.clone(), asked)?;
     }
     listen_to_trouble(&window, &shown, &core);
+    // Also while nothing else happens.
+    let past = slint::Timer::default();
+    past.start(slint::TimerMode::Repeated, Duration::from_secs(5), {
+        let (window, shown) = (window.as_weak(), shown.clone());
+        move || {
+            if let Some(window) = window.upgrade() {
+                shown.ask_past(&window);
+            }
+        }
+    });
     window.on_pretend({
         let (window, shown) = (window.as_weak(), shown.clone());
         move || {
@@ -351,6 +363,8 @@ struct Shown {
     asking: Mutex<Option<DeviceId>>,
     /// What the chart on "Your PC" is about, and how far back it goes.
     chart: Mutex<(Reading, Range)>,
+    /// When the core was last asked for the past, and about which chart.
+    asked_past: Mutex<Option<(Instant, (Reading, Range))>>,
     lights: mpsc::Sender<Wish>,
     /// The rows of the open search.
     hits: Mutex<Vec<search::Entry>>,
@@ -380,6 +394,8 @@ impl Shown {
         if !self.pretends() {
             state.core = self.core().clone();
             state.core_link = *self.core_link();
+            // It comes in answers of its own, so what was heard stays.
+            state.kept = self.state().kept.clone().filter(|_| state.core.is_some());
             state.clock = Some(Clock::now());
             lighting::use_core(&mut state);
         }
@@ -565,6 +581,8 @@ impl Shown {
             return;
         }
         let (reading, range) = *self.chart();
+        window.set_can_keep(state.kept.is_some());
+        window.set_keeping(state.kept.as_ref().is_some_and(|kept| kept.on));
         let page = history::page(state, reading, range);
         let rows = page.choices.into_iter().map(|c| ReadingRow { name: c.name.into(), value: c.value.into() });
         // The same list is filled again, so the keyboard keeps its place in it.
@@ -593,6 +611,36 @@ impl Shown {
         });
     }
 
+    /// Asks the core for the past while "Your PC" is open: the picked line at once when it changes, and then only as
+    /// often as it can look different.
+    fn ask_past(&self, window: &MainWindow) {
+        if self.pretends() || window.get_page() != YOUR_PC {
+            return;
+        }
+        let chart = *self.chart();
+        let every = Duration::from_secs(if chart.1 == Range::HalfHour { 4 } else { 55 });
+        let asked = *self.asked_past();
+        if asked.is_some_and(|(at, about)| about == chart && at.elapsed() < every) {
+            return;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let asks = history::asks(&self.state(), chart.0, chart.1, now);
+        for ask in asks {
+            self.ask(ask);
+        }
+        *self.asked_past() = Some((Instant::now(), chart));
+    }
+
+    /// The core answered about the past.
+    fn heard_past(&self, window: &MainWindow, change: impl FnOnce(&mut Kept)) {
+        if self.pretends() {
+            return;
+        }
+        let mut state = self.state();
+        change(state.kept.get_or_insert_default());
+        self.put_your_pc(window, &state);
+    }
+
     /// The question stays only while the picked thing is still that plug, and can still be turned off.
     fn put_devices(&self, window: &MainWindow, all: &[Device]) {
         let picked = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i));
@@ -617,6 +665,10 @@ impl Shown {
 
     /// The core has its own news. The rest stays as it is.
     fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>, link: CoreLink) {
+        if core.is_none() {
+            // And ask anew when it is back.
+            *self.asked_past() = None;
+        }
         *self.core() = core;
         *self.core_link() = link;
         self.put_undo(window);
@@ -668,6 +720,10 @@ impl Shown {
 
     fn chart(&self) -> MutexGuard<'_, (Reading, Range)> {
         self.chart.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn asked_past(&self) -> MutexGuard<'_, Option<(Instant, (Reading, Range))>> {
+        self.asked_past.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn hits(&self) -> MutexGuard<'_, Vec<search::Entry>> {
@@ -948,18 +1004,38 @@ fn refill<T: Clone + PartialEq + 'static>(model: &ModelRc<T>, rows: Vec<T>) -> O
 
 fn listen_to_your_pc(window: &MainWindow, shown: &Arc<Shown>) {
     on_window(window, MainWindow::on_choose_reading, shown, |window, shown, chosen: i32| {
-        let state = shown.state();
-        let picked = usize::try_from(chosen).ok().and_then(|i| history::current(&state).into_iter().nth(i));
+        let picked = usize::try_from(chosen).ok().and_then(|i| history::current(&shown.state()).into_iter().nth(i));
         if let Some((reading, ..)) = picked {
             shown.chart().0 = reading;
-            shown.put_your_pc(window, &state);
+            shown.put_your_pc(window, &shown.state());
+            shown.ask_past(window);
         }
     });
     on_window(window, MainWindow::on_choose_range, shown, |window, shown, chosen: i32| {
         if let Some(range) = usize::try_from(chosen).ok().and_then(|i| RANGES.get(i)) {
             shown.chart().1 = *range;
             shown.put_your_pc(window, &shown.state());
+            shown.ask_past(window);
         }
+    });
+    on_window(window, MainWindow::on_keep_history, shown, |window, shown, on: bool| {
+        if !shown.pretends() {
+            return shown.ask(Ask::KeepHistory(Keep { on }));
+        }
+        let mut state = shown.state().clone();
+        if let Some(kept) = &mut state.kept {
+            kept.on = on;
+        }
+        shown.show(window, state);
+        window.set_hint("This is a pretend PC.".into());
+    });
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_delete_history(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if shown.pretends() {
+            return window.set_hint("This is a pretend PC: nothing was deleted.".into());
+        }
+        shown.ask(Ask::DeleteHistory(Nothing {}));
     });
 }
 
@@ -1121,6 +1197,7 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
                 // A question that was left open is not asked any more.
                 *shown.asking() = None;
                 shown.draw(&window, &shown.state());
+                shown.ask_past(&window);
             }
         }
     });
@@ -1744,6 +1821,8 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
             for_core
                 .upgrade_in_event_loop(move |window| match news {
                     core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot), CoreLink::Fine),
+                    core::News::Kept(list) => shown.heard_past(&window, |kept| kept.listed(list)),
+                    core::News::Range(range) => shown.heard_past(&window, |kept| kept.range = Some(Arc::new(*range))),
                     core::News::Gone => shown.heard_core(&window, None, gone),
                     core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
                     core::News::Refused(why) => window.set_hint(why.into()),

@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Look } from "tokens.slint";
-import { Label, Glass, Tab } from "parts.slint";
+import { Label, Glass, Tab, Button, Switch } from "parts.slint";
 
 export struct ReadingRow { name: string, value: string }
 export struct ChartRow {
@@ -106,9 +106,14 @@ export component YourPcPage inherits Rectangle {
     in property <[ReadingRow]> readings;
     in property <int> picked;
     in property <ChartRow> chart;
-    in property <int> range; // 0 half an hour, 1 a day, 2 a week
+    in property <int> range; // 0 half an hour, 1 a day, 2 a week, 3 ninety days
+    in property <bool> can-keep;
+    in property <bool> keeping;
     callback pick(int);
     callback choose-range(int);
+    callback keep(bool);
+    callback delete-all();
+    private property <bool> sure; // "Delete all" was pressed, and asks first
 
     private property <length> side: root.narrow ? 260px : 320px;
 
@@ -156,6 +161,19 @@ export component YourPcPage inherits Rectangle {
                     }
                 }
             }
+            // The history's settings.
+            if root.can-keep: HorizontalLayout {
+                spacing: 12px;
+                Label { text: "Keep history of devices"; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; overflow: clip; }
+                Switch { name: "Keep history of devices"; on: root.keeping; flipped(on) => { root.keep(on); } }
+            }
+            if root.can-keep && !root.sure: Button { text: "Delete all history"; clicked => { root.sure = true; } }
+            if root.can-keep && root.sure: Label { text: "Delete all of it? It can't be brought back."; font-size: 14px; wrap: word-wrap; overflow: clip; }
+            if root.can-keep && root.sure: HorizontalLayout {
+                spacing: 10px;
+                Button { text: "Delete"; clicked => { root.sure = false; root.delete-all(); } escaped => { root.sure = false; } }
+                Button { text: "Cancel"; main: true; clicked => { root.sure = false; } escaped => { root.sure = false; } }
+            }
         }
     }
 
@@ -180,7 +198,7 @@ export component YourPcPage inherits Rectangle {
                     wrap: word-wrap;
                     overflow: clip;
                 }
-                for name[i] in ["30 minutes", "24 hours", "7 days"]: Tab {
+                for name[i] in ["30 minutes", "24 hours", "7 days", "90 days"]: Tab {
                     text: name;
                     current: root.range == i;
                     chosen => { root.choose-range(i); }

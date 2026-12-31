@@ -16,6 +16,7 @@ name = "controlspawn-core"
 path = "src/main.rs"
 
 [dependencies]
+cs-history.workspace = true
 cs-ipc.workspace = true
 cs-lighting.workspace = true
 cs-model.workspace = true
