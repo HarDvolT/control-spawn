@@ -64,8 +64,8 @@ Version 6 gives each device a fixed number, so a device can't be mixed up when t
 2. If nothing comes within `reply_timeout`, call `no_answer`. `NoGreeting` means: new connection, then `connect_oldest`.
 3. After `Event::ListChanged`: `refresh`, at most once a second. Don't reconnect, that makes the lights flash.
 4. An error from `receive` or `no_answer`, or `NoAnswer` from `refresh`, ends the connection. Wait 5 s, as today, and start over.
-5. For colours, after `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`.
-6. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses. Don't try again and again: each try sets the device up again.
+5. For colours, after `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`. A device with a mode that saves is asked again first, with `check`, when its last answer is 2 s old.
+6. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses, and nothing when it needs longer, so look a few times. Don't try again and again: each try sets the device up again.
 
 Names and serial numbers come from the server as they are. The plugin makes a device's name from them that stays the same after a restart, and never passes on a serial number.
 
