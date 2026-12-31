@@ -6,6 +6,7 @@ use crate::devices::{self, Device};
 use crate::health::{self, COOLING, DEVICES, LIGHTING, OVERVIEW, PLUGINS, RULES, Service, YOUR_PC};
 use crate::lighting::{self, EFFECTS, PART_NAMES, PARTS};
 use crate::scene::Light;
+use crate::scenes;
 use crate::state::State;
 use crate::view::Icon;
 
@@ -107,15 +108,16 @@ pub fn entries(state: &State, pretend: bool) -> Vec<Entry> {
     found.dedup();
     all.extend(found.into_iter().map(|name| entry(name, "Lighting", "lights", Go::Page(LIGHTING))));
 
-    for scene in state.scenes.iter().flatten() {
-        let title = format!("{} scene", scene.name);
+    let scenes = scenes::list(state);
+    for scene in scenes.names {
+        let title = format!("{scene} scene");
         let opens = |note| entry(title.clone(), "Opens Overview", "mode", Go::Page(OVERVIEW)).noted(note);
         all.push(if health::scenes_locked(state) {
             opens(OFF_HERE)
-        } else if !pretend {
+        } else if !pretend && !scenes.of_core {
             opens(ONLY_LOOKS_SCENES)
         } else {
-            entry(title.clone(), "Scene", "mode", Go::Scene(scene.name.clone()))
+            entry(title.clone(), "Scene", "mode", Go::Scene(scene.to_owned()))
         });
     }
 
@@ -399,6 +401,15 @@ mod tests {
         assert_eq!((night.go, night.note), (Go::Page(OVERVIEW), ONLY_LOOKS_SCENES));
         let off = find(all, "lights off").remove(0);
         assert_eq!((off.go, off.note), (Go::Page(LIGHTING), ONLY_LOOKS_LIGHTS));
+    }
+
+    #[test]
+    fn the_cores_scenes_are_started_also_on_the_real_pc() {
+        let mut state = demo::in_state("no-guardian", "Gaming").unwrap();
+        let night = |state: &State| find(entries(state, false), "night scene").remove(0).go;
+        assert_eq!(night(&state), Go::Scene("Night".into()));
+        state.read_only = Some("Only looking.".into());
+        assert_eq!(night(&state), Go::Page(OVERVIEW));
     }
 
     #[test]

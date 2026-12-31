@@ -6,6 +6,7 @@ use cs_ipc::core::PluginState;
 
 use crate::devices;
 use crate::lighting;
+use crate::scenes;
 use crate::state::State;
 
 /// The pages, as the window numbers them.
@@ -96,9 +97,9 @@ pub fn fans_forced(state: &State) -> bool {
     state.service == Service::Live && (state.health.bios_lost || state.health.fan_failsafe_active)
 }
 
-/// Scenes are today's service's.
+/// Old numbers are of today's service only: the core's own scenes still work.
 pub fn scenes_locked(state: &State) -> bool {
-    state.read_only.is_some() || state.service == Service::Old
+    state.read_only.is_some() || (state.service == Service::Old && !scenes::list(state).of_core)
 }
 
 /// Why the lights of the PC can't be changed. Empty when they can.

@@ -46,7 +46,7 @@ pub struct Snapshot {
     pub undo: Option<CanUndo>,
 }
 
-/// The user's last change of a lamp or of the PC's lights, as long as it can be taken back.
+/// The user's last change of a lamp or of the PC's lights, or the scene they picked, as long as it can be taken back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanUndo {
     /// For [`Ask::Undo`]. Each change has another one.
@@ -69,6 +69,10 @@ pub enum Changed {
         /// The parts had looks of their own, and the change of the whole PC threw them away.
         #[serde(rename = "partsLostTheirs", default)]
         parts_lost_theirs: bool,
+    },
+    /// The scene that was started, as the list writes it.
+    Scene {
+        name: String,
     },
 }
 

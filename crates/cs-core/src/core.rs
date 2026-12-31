@@ -727,7 +727,9 @@ impl Core {
     fn asked(&mut self, ask: Ask, answer: Answer) {
         let result = match ask {
             Ask::SwitchOff(Plug { device }) => return self.switch_off(device, answer),
-            Ask::StartScene(scene) => return drop(answer.send(self.start_scene(&scene.name).map(|started| json!(started)))),
+            Ask::StartScene(scene) => {
+                return drop(answer.send(self.pick_scene(&scene.name, self.now()).map(|started| json!(started))));
+            }
             Ask::SaveScene(save) => self.save_scene(save.scene),
             Ask::RenameScene(scene) => self.rename_scene(&scene.name, &scene.to),
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),

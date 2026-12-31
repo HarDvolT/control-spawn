@@ -33,13 +33,14 @@ use cs_app::room::{self, Place, Thing};
 use cs_app::rule_form::{ACTS, DOES, Draft, ENDS, TRIGGERS};
 use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
+use cs_app::scenes;
 use cs_app::search::{self, Go};
 use cs_app::service::{self, News};
 use cs_app::start;
 use cs_app::state::{Clock, State};
 use cs_app::undo::{self, Undo};
 use cs_app::view::{self, Home, Icon, Mood};
-use cs_ipc::core::{Ask, Filled, Plug, PluginState, RuleName, RuleSave, Snapshot, UndoStep};
+use cs_ipc::core::{Ask, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
 use cs_model::DeviceId;
 use cs_rules::{Rule, RuleId};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
@@ -775,7 +776,14 @@ fn make_a_change(window: &MainWindow, shown: &Shown, what: &str) -> Result<(), F
 
 fn choose_scene(window: &MainWindow, shown: &Shown, name: &str) {
     if !shown.pretends() {
-        return only_looks(window, "scenes");
+        let state = shown.state();
+        if !scenes::list(&state).of_core {
+            return only_looks(window, "scenes");
+        }
+        if !health::scenes_locked(&state) {
+            shown.ask(Ask::StartScene(SceneName { name: name.into() }));
+        }
+        return;
     }
     let Some(scene) = demo::SCENES.into_iter().find(|scene| *scene == name) else { return };
     let before = shown.state().clone();
@@ -1517,6 +1525,7 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
                     core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
                     core::News::Refused(why) => window.set_hint(why.into()),
                     core::News::Saved { rule, refused } => shown.heard_saved(&window, &rule, refused),
+                    core::News::Started(started) => window.set_hint(scenes::left(&started).into()),
                 })
                 .is_ok()
         });

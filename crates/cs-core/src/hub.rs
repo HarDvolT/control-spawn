@@ -221,6 +221,11 @@ impl Hub {
         self.devices.get(device).is_some_and(Known::is_lamp)
     }
 
+    /// Everything that is nothing but a lamp, also one that is away.
+    pub fn lamps(&self) -> impl Iterator<Item = &DeviceId> {
+        self.devices.iter().filter(|(_, known)| known.is_lamp()).map(|(id, _)| id)
+    }
+
     /// What the device should show, and what it says it shows.
     pub fn values(&self, device: &DeviceId) -> (Want, Want) {
         let shows = self.devices.get(device).map(|known| want(&known.shows)).unwrap_or_default();

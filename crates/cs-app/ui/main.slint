@@ -16,6 +16,27 @@ export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow,
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
 
+component SceneButtons inherits HorizontalLayout {
+    in property <[string]> names;
+    in property <int> on: -1;
+    in property <bool> locked;
+    in property <bool> narrow;
+    callback chosen(int);
+
+    spacing: 6px;
+    for name[i] in root.names: Option {
+        horizontal-stretch: 1;
+        min-width: root.narrow ? 100px : 120px;
+        preferred-width: 0px;
+        text: name;
+        on: root.on == i;
+        off: root.locked;
+        icon: name == "Gaming" ? @image-url("icons/game.svg") : name == "Work" ? @image-url("icons/work.svg") : name == "Movie" ? @image-url("icons/film.svg") : name == "Night" ? @image-url("icons/moon.svg") : @image-url("icons/light.svg");
+        chosen => { root.chosen(i); }
+    }
+    if root.names.length == 0: Label { text: "No scenes yet"; color: Look.muted; vertical-alignment: center; }
+}
+
 export component MainWindow inherits Window {
     title: "Control Spawn preview";
     icon: @image-url("icons/logo.svg");
@@ -492,20 +513,13 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 padding: 16px;
                 spacing: root.narrow ? 14px : 24px;
-                HorizontalLayout {
+                SceneButtons {
                     horizontal-stretch: 1;
-                    spacing: 6px;
-                    for name[i] in root.scenes: Option {
-                        horizontal-stretch: 1;
-                        min-width: root.narrow ? 100px : 120px;
-                        preferred-width: 0px;
-                        text: name;
-                        on: root.current-scene == i;
-                        off: root.scenes-locked;
-                        icon: name == "Gaming" ? @image-url("icons/game.svg") : name == "Work" ? @image-url("icons/work.svg") : name == "Movie" ? @image-url("icons/film.svg") : name == "Night" ? @image-url("icons/moon.svg") : @image-url("icons/light.svg");
-                        chosen => { root.choose-scene(i); }
-                    }
-                    if root.scenes.length == 0: Label { text: "No scenes yet"; color: Look.muted; vertical-alignment: center; }
+                    names: root.scenes;
+                    on: root.current-scene;
+                    locked: root.scenes-locked;
+                    narrow: root.narrow;
+                    chosen(i) => { root.choose-scene(i); }
                 }
                 VerticalLayout { alignment: center; Rectangle { width: 1px; height: 48px; background: Look.line; } }
                 HorizontalLayout {
@@ -536,6 +550,25 @@ export component MainWindow inherits Window {
                         Label { text: root.safety-words; font-size: 14px; color: Look.muted; }
                     }
                 }
+            }
+        }
+    }
+
+    // Without today's service the core still has its scenes. They make room for the card's details.
+    if root.page == 0 && !root.known && root.core && root.scenes.length > 0 && !root.details: Glass {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 28px;
+        width: min(620px, root.width - 64px);
+        height: 96px;
+        HorizontalLayout {
+            padding: 16px;
+            SceneButtons {
+                horizontal-stretch: 1;
+                names: root.scenes;
+                on: root.current-scene;
+                locked: root.scenes-locked;
+                narrow: root.narrow;
+                chosen(i) => { root.choose-scene(i); }
             }
         }
     }
@@ -705,8 +738,9 @@ export component MainWindow inherits Window {
 
     // Ten seconds, by the clock in undo.rs. Beside a panel at the right, never over it.
     if root.undo != "": Glass {
-        x: root.page == 0 ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
-        y: root.height - 124px - 16px - self.height;
+        x: root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
+        // Above the card that says what is wrong, where the scenes are below it.
+        y: root.page == 0 && !root.known ? 80px : root.height - 124px - 16px - self.height;
         width: 440px;
         height: taking.preferred-height;
         border-radius: 18px;
