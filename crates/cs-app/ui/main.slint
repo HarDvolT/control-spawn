@@ -2,7 +2,7 @@ import "../assets/Geist.ttf";
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
-import { LightingPage, EffectRow, FoundRow, LookRow } from "lighting.slint";
+import { LightingPage, EffectRow, FoundRow, LookRow, ConnectorRow } from "lighting.slint";
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 import { CoolingPage, TempRow, FanRow } from "cooling.slint";
@@ -10,7 +10,7 @@ import { RulesPage, RuleRow } from "rules.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 import { Banner, EmptyCard, Bone, BannerRow, CardRow, EmptyRow } from "health.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow }
+export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -80,6 +80,8 @@ export component MainWindow inherits Window {
     in property <string> colours-words;
     in property <bool> colours-trouble;
     callback set-colours(bool);
+    in property <[ConnectorRow]> connectors;
+    callback save-connector(string, string);
     in-out property <int> part: -1;
     callback pick-part(int);
     callback change-effect(int);
@@ -178,6 +180,8 @@ export component MainWindow inherits Window {
         colours-words: root.colours-words;
         colours-trouble: root.colours-trouble;
         set-colours(on) => { root.set-colours(on); }
+        connectors: root.connectors;
+        save-connector(which, typed) => { root.save-connector(which, typed); }
         part: root.part;
         pick(i) => { root.pick-part(i); }
         effect(i) => { root.change-effect(i); }

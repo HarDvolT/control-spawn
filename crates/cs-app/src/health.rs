@@ -78,9 +78,10 @@ pub fn seen_at(state: &State) -> Option<&str> {
         return None;
     }
     // `2026-12-30T22:14:05+01:00`: the service writes its own local time, which is the PC's.
-    let clock = state.timestamp.get(11..16).filter(|t| {
-        t.bytes().enumerate().all(|(i, b)| if i == 2 { b == b':' } else { b.is_ascii_digit() })
-    });
+    let clock = state
+        .timestamp
+        .get(11..16)
+        .filter(|t| t.bytes().enumerate().all(|(i, b)| if i == 2 { b == b':' } else { b.is_ascii_digit() }));
     Some(clock.unwrap_or("earlier"))
 }
 
@@ -288,13 +289,10 @@ pub fn empty(state: &State, page: i32, desk: bool) -> Option<Empty> {
         DEVICES if !desk && state.service != Service::Absent && devices::in_the_room(state).is_empty() => {
             plugins("Add your first device", "Lamps, plugs, appliances and the router stand here beside your PC.")
         }
-        COOLING if state.fans.is_empty() => {
-            say("No fans to show", "The service reports no fans.", "See your readings", YOUR_PC)
-        }
+        COOLING if state.fans.is_empty() => say("No fans to show", "The service reports no fans.", "See your readings", YOUR_PC),
         LIGHTING if state.core.is_some() && lighting::found(state).is_empty() => {
             let mut all = state.core.iter().flat_map(|core| &core.plugins);
-            let runs =
-                all.any(|p| p.id.as_str() == "com.controlspawn.openrgb" && p.state == PluginState::Running);
+            let runs = all.any(|p| p.id.as_str() == "com.controlspawn.openrgb" && p.state == PluginState::Running);
             if runs {
                 plugins("No lights found", "OpenRGB runs, but has found no lights inside your PC.")
             } else {
@@ -302,9 +300,7 @@ pub fn empty(state: &State, page: i32, desk: bool) -> Option<Empty> {
             }
         }
         // The page's own words say what belongs there.
-        RULES if state.rules.as_ref().is_none_or(|list| list.rules.is_empty()) => {
-            say("", "", "Back to Overview", OVERVIEW)
-        }
+        RULES if state.rules.as_ref().is_none_or(|list| list.rules.is_empty()) => say("", "", "Back to Overview", OVERVIEW),
         _ => None,
     }
 }

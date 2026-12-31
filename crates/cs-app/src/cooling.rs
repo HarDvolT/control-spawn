@@ -300,8 +300,7 @@ mod tests {
     fn nothing_is_made_up() {
         let cooling = cooling(&State::default());
         assert_eq!((cooling.mode.as_str(), cooling.fans.len()), ("", 0));
-        let shown: Vec<_> =
-            cooling.temperatures.iter().map(|t| (t.name.as_str(), t.value.as_str(), t.note.as_str())).collect();
+        let shown: Vec<_> = cooling.temperatures.iter().map(|t| (t.name.as_str(), t.value.as_str(), t.note.as_str())).collect();
         assert_eq!(shown, [("Processor", "–", NO_READING), ("Graphics", "–", NO_READING)]);
         let card = card(&fan(Some(900.0)));
         assert_eq!((card.setting.as_str(), card.power.as_str(), card.note), ("Mode not known", "", "The curve isn't known"));

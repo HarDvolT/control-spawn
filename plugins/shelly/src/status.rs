@@ -77,9 +77,8 @@ pub struct Reading {
 
 impl Reading {
     fn from_json(status: &Value) -> Self {
-        let number = |value: Option<&Value>, sensible: RangeInclusive<f64>| {
-            value.and_then(Value::as_f64).filter(|n| sensible.contains(n))
-        };
+        let number =
+            |value: Option<&Value>, sensible: RangeInclusive<f64>| value.and_then(Value::as_f64).filter(|n| sensible.contains(n));
         let words = status.get("errors").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let faults: BTreeSet<Fault> = words.iter().take(MAX_FAULTS).map(fault).collect();
         Self {

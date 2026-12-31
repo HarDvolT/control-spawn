@@ -24,7 +24,9 @@ unwrap_used = "warn"
 cs-model.workspace = true
 cs-plugin-host.workspace = true
 cs-plugin-protocol.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
+sha2 = "0.11.3"
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+windows-service = "0.8.1"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101.0"
@@ -34,10 +36,12 @@ features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
@@ -48,4 +52,4 @@ features = [
 cs-plugin-sdk.workspace = true
 semver.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "sync"] }

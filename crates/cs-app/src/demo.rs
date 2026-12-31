@@ -358,6 +358,7 @@ fn plugins() -> Snapshot {
             name: (*name).into(),
             lights: *lights,
             most: name.starts_with("Connector").then_some(120),
+            tried: None,
         });
         let zones = zones.collect();
         let found = device(&id, name, "Pretend", vec![CapabilityKind::Zones])?;
@@ -386,7 +387,20 @@ fn plugins() -> Snapshot {
     Snapshot {
         devices: mouse.into_iter().chain(router).chain(plug).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
-        lights: Some(core::Lights { on: true, look: core::LightsLook::default(), waits: None }),
+        lights: Some(core::Lights {
+            on: true,
+            look: core::LightsLook::default(),
+            own: Default::default(),
+            parts: crate::lighting::PARTS.map(crate::lighting::named).to_vec(),
+            left_alone: Vec::new(),
+            waits: None,
+            // The board's third connector has no lights.
+            connectors: "com.controlspawn.openrgb:board"
+                .parse::<cs_model::DeviceId>()
+                .map(|device| core::Connector { device, zone: 3, asked: None })
+                .into_iter()
+                .collect(),
+        }),
     }
 }
 
@@ -430,6 +444,7 @@ fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
             device("gpu", "GPU", vec![zone(0, 4, false)]),
         ],
         part_looks: (scene == "Movie").then(|| looks.into_iter().collect()),
+        core_looks: None,
     }
 }
 

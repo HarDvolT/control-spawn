@@ -1,8 +1,8 @@
 //! The PC's lights: which part shows what, and what a change does. The effects themselves run in the service. The
 //! picture stands still for now and shows an effect with several colours by spreading them over the parts.
 
-use cs_ipc::core::{Health, Lights, LightsLook};
-use cs_model::Place;
+use cs_ipc::core::{Ask, Asked, ConnectorLights, EveryPart, Health, LightPart, Lights, LightsLook, PartLook, Tried};
+use cs_model::{DeviceId, PartKind, Place};
 
 use crate::health::Service;
 use crate::scene::{Colours, LIGHTS, Light, Rgb};
@@ -70,26 +70,66 @@ pub fn whole(lighting: &Lighting) -> Look {
     }
 }
 
-/// The look the core has for all lights, when this is what the PC shows. With only the core there is no other.
+/// The name the core has for a part of the picture.
+pub fn named(part: Light) -> LightPart {
+    match part {
+        Light::CaseFans => LightPart::CaseFans,
+        Light::Radiator => LightPart::Radiator,
+        Light::Pump => LightPart::Pump,
+        Light::Memory => LightPart::Memory,
+        Light::Card => LightPart::GraphicsCard,
+        Light::Board => LightPart::Board,
+    }
+}
+
+/// The looks the core has, when this is what the PC shows. With only the core there is no other.
 pub fn of_core(state: &State) -> Option<&Lights> {
     let lights = state.core.as_ref()?.lights.as_ref()?;
     (state.service == Service::Absent || (lights.on && lights.waits.is_none())).then_some(lights)
 }
 
-/// Puts the core's look in the place of today's.
+/// Whether the core has found no lights for this part.
+pub fn missing(state: &State, part: Light) -> bool {
+    of_core(state).is_some_and(|lights| !lights.parts.contains(&named(part)))
+}
+
+/// Whether this part has lights that keep the colours they have, whatever is picked.
+pub fn left_alone(state: &State, part: Light) -> bool {
+    of_core(state).is_some_and(|lights| lights.left_alone.contains(&named(part)))
+}
+
+/// Puts the core's looks in the place of today's.
 pub fn use_core(state: &mut State) {
-    let Some(LightsLook { effect, color, speed, brightness }) = of_core(state).map(|lights| lights.look.clone()) else {
-        return;
-    };
+    let Some(lights) = of_core(state) else { return };
+    let look = from_core(&lights.look);
+    let own = PARTS.map(|part| lights.own.get(&named(part)).map(from_core));
     let lighting = &mut state.lighting;
-    (lighting.effect, lighting.color, lighting.part_looks) = (effect, color.to_string(), None);
-    (lighting.speed, lighting.brightness) = (speed, brightness);
+    (lighting.effect, lighting.color) = (look.effect, look.color);
+    (lighting.speed, lighting.brightness) = (look.speed, look.brightness);
+    (lighting.part_looks, lighting.core_looks) = (None, Some(own));
+}
+
+fn from_core(LightsLook { effect, color, speed, brightness }: &LightsLook) -> Look {
+    Look { effect: effect.clone(), color: color.to_string(), brightness: *brightness, speed: *speed }
 }
 
 /// None when the colour isn't one. The core checks the rest.
-pub fn to_core(lighting: &Lighting) -> Option<LightsLook> {
-    let Look { effect, color, brightness, speed } = whole(lighting);
+fn to_core(Look { effect, color, brightness, speed }: Look) -> Option<LightsLook> {
     Some(LightsLook { effect, color: color.parse().ok()?, speed, brightness })
+}
+
+/// What the core is asked for a change on the page: of one part, or with `None` of all of them. Without a change the
+/// part follows the whole PC again.
+pub fn ask(lighting: &Lighting, part: Option<Light>, change: Option<&Change>) -> Option<Ask> {
+    let Some(part) = part else {
+        let look = to_core(change?.on(whole(lighting)))?;
+        return Some(Ask::SetEveryPart(EveryPart { look }));
+    };
+    let look = match change {
+        Some(change) => Some(to_core(change.on(own(lighting, part).cloned().unwrap_or_else(|| whole(lighting))))?),
+        None => None,
+    };
+    Some(Ask::SetPart(PartLook { part: named(part), look }))
 }
 
 /// Who sets the colours of the lights that a plugin found: the core, and what the user should know about it.
@@ -104,7 +144,7 @@ pub fn setter(state: &State) -> Option<Setter> {
     let lights = state.core.as_ref()?.lights.as_ref()?;
     let (words, trouble) = match &lights.waits {
         Some(why) if lights.on => (why.clone(), true),
-        _ if lights.on => ("One look for all of them. The lights stay as they are when you close this window.".into(), false),
+        _ if lights.on => ("The lights stay as they are when you close this window.".into(), false),
         _ => ("Off: this window leaves the lights alone.".into(), false),
     };
     Some(Setter { core: lights.on, words, trouble })
@@ -112,6 +152,9 @@ pub fn setter(state: &State) -> Option<Setter> {
 
 /// The look a part has of its own, if it has one.
 pub fn own(lighting: &Lighting, part: Light) -> Option<&Look> {
+    if let Some(looks) = &lighting.core_looks {
+        return PARTS.iter().zip(looks).find(|(at, _)| **at == part)?.1.as_ref();
+    }
     let looks = lighting.part_looks.as_ref()?;
     // The narrowest name wins, as in the service.
     names(lighting, part).iter().rev().find_map(|name| looks.get(name))
@@ -136,17 +179,79 @@ pub fn colours(state: &State) -> Colours {
     })
 }
 
+/// A connector where the user can say how many lights hang on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Free {
+    /// Tells this one from the others.
+    pub key: String,
+    pub device: DeviceId,
+    pub zone: u8,
+    pub most: u16,
+    /// The part and the connector, as they name themselves.
+    pub name: String,
+    pub words: String,
+    pub trouble: bool,
+}
+
+impl Free {
+    /// What to ask the core for what was typed in, or what to tell the user.
+    pub fn ask(&self, typed: &str) -> Result<Ask, String> {
+        let lights = typed.trim().parse::<u16>().ok().filter(|lights| *lights <= self.most);
+        let lights = lights.ok_or_else(|| format!("Type a number from 0 to {}.", self.most))?;
+        Ok(Ask::SetConnector(ConnectorLights { device: self.device.clone(), zone: self.zone, lights }))
+    }
+}
+
+pub fn connectors(state: &State) -> Vec<Free> {
+    let Some(core) = &state.core else { return Vec::new() };
+    let Some(lights) = &core.lights else { return Vec::new() };
+    let found = lights.connectors.iter().filter_map(|connector| {
+        let device = core.devices.iter().find(|device| device.id == connector.device)?;
+        let zone = device.zones.as_ref()?.zones().get(usize::from(connector.zone))?;
+        let most = zone.most?;
+        let words = match connector.asked {
+            None => "No lights yet.".to_owned(),
+            Some(Asked { lights: n, state: Tried::Waiting }) if !lights.on => {
+                format!("{n} saved. It's sent when the colours are set here.")
+            }
+            Some(Asked { lights: n, state: Tried::Waiting }) => match &lights.waits {
+                Some(why) => format!("{n} saved, and it waits. {why}"),
+                None => format!("{n} saved. It's sent in a moment."),
+            },
+            Some(Asked { lights: n, state: Tried::Trying }) => format!("Setting it to {n}…"),
+            Some(Asked { lights: n, state: Tried::Taken }) if n == zone.lights => format!("Set to {n}."),
+            Some(Asked { lights: n, state: Tried::Taken }) => format!("It has {} now. You saved {n}.", zone.lights),
+            Some(Asked { lights: n, state: Tried::Refused }) => {
+                format!("Setting it to {n} didn't work. It isn't tried again unless you save a number.")
+            }
+        };
+        Some(Free {
+            key: format!("{}/{}", connector.device, connector.zone),
+            device: connector.device.clone(),
+            zone: connector.zone,
+            most,
+            name: format!("{}, {}", device.name, zone.name),
+            words,
+            trouble: connector.asked.is_some_and(|asked| asked.state == Tried::Refused),
+        })
+    });
+    found.collect()
+}
+
 /// A part of the PC whose lights a plugin found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub name: String,
     pub words: String,
     pub trouble: bool,
+    /// It has a connector to ask about.
+    pub asks: bool,
 }
 
 /// Real parts, by the names they give themselves. The six of the picture are what today's app makes of them.
 pub fn found(state: &State) -> Vec<Found> {
     let devices = state.core.iter().flat_map(|core| &core.devices);
+    let spares_memory = left_alone(state, Light::Memory);
     let parts = devices.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == Place::Lighting);
     let found = parts.map(|device| {
         let here = matches!(device.health, Health::Online | Health::Slow);
@@ -158,6 +263,7 @@ pub fn found(state: &State) -> Vec<Found> {
                 };
                 // A connector says 0 until somebody told OpenRGB what hangs on it. Often that is nothing.
                 match zones.zones().iter().filter(|zone| zone.lights == 0).count() {
+                    0 if spares_memory && zones.part == PartKind::Memory => format!("{lights}, own colours for now"),
                     0 => lights,
                     1 => format!("{lights}, one free connector"),
                     free => format!("{lights}, {free} free connectors"),
@@ -165,7 +271,9 @@ pub fn found(state: &State) -> Vec<Found> {
             }
             None => device.reason.clone().unwrap_or_else(|| "Not responding".into()),
         };
-        Found { name: device.name.clone(), words, trouble: !here }
+        let lights = state.core.as_ref().and_then(|core| core.lights.as_ref());
+        let asks = here && lights.is_some_and(|lights| lights.connectors.iter().any(|c| c.device == device.id));
+        Found { name: device.name.clone(), words, trouble: !here, asks }
     });
     found.collect()
 }
@@ -270,7 +378,7 @@ mod tests {
     use super::*;
     use crate::demo;
 
-    fn blue(state: &State) -> [u8; LIGHTS] {
+    fn blue_of(state: &State) -> [u8; LIGHTS] {
         colours(state).map(|c| c.2)
     }
 
@@ -283,11 +391,11 @@ mod tests {
         for (i, part) in PARTS.into_iter().enumerate() {
             change(&mut state.lighting, Some(part), &paint(&format!("#00000{}", i + 1)));
         }
-        assert_eq!(blue(&state), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(blue_of(&state), [1, 2, 3, 4, 5, 6]);
         follow(&mut state.lighting, Light::Pump);
-        assert_eq!(blue(&state), [1, 2, 255, 4, 5, 6]);
+        assert_eq!(blue_of(&state), [1, 2, 255, 4, 5, 6]);
         change(&mut state.lighting, None, &paint("#000009"));
-        assert_eq!(blue(&state), [9; LIGHTS], "the whole PC means every part");
+        assert_eq!(blue_of(&state), [9; LIGHTS], "the whole PC means every part");
     }
 
     /// Names as the service writes them, for a board with its sign, a header with the pump and three radiator fans,
@@ -310,6 +418,38 @@ mod tests {
     }
 
     #[test]
+    fn the_core_s_looks_show_and_changes_go_back_to_it() {
+        let mut state = demo::state("Gaming");
+        let lights = state.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap();
+        let blue = LightsLook { color: "#0000FF".parse().unwrap(), ..LightsLook::default() };
+        lights.own.insert(LightPart::Pump, blue.clone());
+        lights.parts.retain(|part| *part != LightPart::Radiator);
+        use_core(&mut state);
+        assert_eq!(blue_of(&state), [31, 31, 255, 31, 31, 31]);
+        assert!(missing(&state, Light::Radiator) && !missing(&state, Light::Pump));
+        assert!(!PARTS.iter().any(|part| left_alone(&state, *part)));
+        let lights = state.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap();
+        lights.left_alone.push(LightPart::Memory);
+        assert!(left_alone(&state, Light::Memory));
+        assert_eq!(found(&state).iter().filter(|found| found.words.ends_with("own colours for now")).count(), 2);
+
+        let dimmer = Change { brightness: Some(0.5), ..Change::default() };
+        let half = |look: &LightsLook| LightsLook { brightness: 0.5, ..look.clone() };
+        // A part without its own starts from the whole PC's, one with its own from that.
+        for (part, part_named, from) in
+            [(Light::Pump, LightPart::Pump, blue), (Light::Card, LightPart::GraphicsCard, LightsLook::default())]
+        {
+            let wanted = PartLook { part: part_named, look: Some(half(&from)) };
+            assert_eq!(ask(&state.lighting, Some(part), Some(&dimmer)), Some(Ask::SetPart(wanted)));
+        }
+        let follow = PartLook { part: LightPart::Pump, look: None };
+        assert_eq!(ask(&state.lighting, Some(Light::Pump), None), Some(Ask::SetPart(follow)));
+        let every = EveryPart { look: half(&LightsLook::default()) };
+        assert_eq!(ask(&state.lighting, None, Some(&dimmer)), Some(Ask::SetEveryPart(every)));
+        assert_eq!(ask(&state.lighting, None, None), None);
+    }
+
+    #[test]
     fn found_parts_say_how_many_lights_they_have() {
         let mut state = demo::state("Gaming");
         let words: Vec<_> = found(&state).into_iter().map(|part| part.words).collect();
@@ -319,6 +459,27 @@ mod tests {
         let card = found(&state).pop().unwrap();
         assert_eq!((card.words.as_str(), card.trouble), ("OpenRGB isn't running on this PC.", true));
         assert_eq!(found(&State::default()), []);
+    }
+
+    #[test]
+    fn a_free_connector_takes_a_number_up_to_its_limit() {
+        let mut state = demo::state("Gaming");
+        let free = connectors(&state);
+        assert_eq!(free.len(), 1);
+        assert_eq!((free[0].name.as_str(), free[0].most), ("ASUS ROG STRIX B850-F, Connector 3", 120));
+        assert_eq!((free[0].words.as_str(), free[0].trouble), ("No lights yet.", false));
+        assert_eq!(found(&state).iter().map(|part| part.asks).collect::<Vec<_>>(), [true, false, false, false]);
+        for wrong in ["", "-1", "121", "1.5", "many", "70000"] {
+            assert_eq!(free[0].ask(wrong), Err("Type a number from 0 to 120.".to_owned()), "{wrong}");
+        }
+        let wanted = ConnectorLights { device: free[0].device.clone(), zone: 3, lights: 120 };
+        assert_eq!(free[0].ask(" 120 "), Ok(Ask::SetConnector(wanted)));
+
+        let lights = state.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap();
+        lights.connectors[0].asked = Some(Asked { lights: 30, state: Tried::Refused });
+        let free = connectors(&state);
+        assert!(free[0].trouble && free[0].words.contains("30 didn't work"), "{}", free[0].words);
+        assert_eq!(connectors(&State::default()), []);
     }
 
     #[test]
