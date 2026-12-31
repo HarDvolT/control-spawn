@@ -420,10 +420,23 @@ try {
     Assert ((Invoke-Setup '0.0.1') -eq 0) 'and another'
     Assert-Running 'current' '0.0.1'
 
+    Write-Host '== Windows starts a core that failed again, while setup works'
+    # Its restart comes after 5, 15 or 60 seconds, and setup must not trip over it.
+    foreach ($wait in 0, 3, 10) {
+        Stop-Process -Name controlspawn-core -Force
+        Start-Sleep -Seconds $wait
+        Assert ((Invoke-Setup '0.0.2') -eq 0) "a good setup works $wait seconds after the core failed"
+        Assert-Running 'current' '0.0.2'
+    }
+    Assert ((Invoke-Setup '0.0.1') -eq 0) 'and another'
+    Assert-Running 'current' '0.0.1'
+
     Write-Host '== the power goes between the two moves'
     # "current" is now "previous", and the new one is still "incoming". The service points at what isn't there.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     Stop-Service ControlSpawnCore
     Get-Process -Name controlspawn-core -ErrorAction SilentlyContinue | Wait-Process -Timeout 30
+    Write-Host "The core and its plugins took $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s to stop."
     Remove-Item -LiteralPath "$app\previous" -Recurse -Force
     Move-Item -LiteralPath "$app\current" -Destination "$app\previous"
     New-Item -ItemType Directory -Path "$app\incoming" | Out-Null
@@ -508,6 +521,10 @@ try {
     Assert ($changes.Count -eq 0) 'the ControlSpawn service and its files are as they were'
 } finally {
     if ($other -and !$other.HasExited) { Stop-Process -Id $other.Id -Force }
+    Write-Host '== what Windows wrote down about the service'
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 400 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -like '*Control Spawn Core*' } | Sort-Object TimeCreated | Select-Object -Last 80 |
+        ForEach-Object { Write-Host "$($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id) $($_.Message -replace '\s+', ' ')" }
     foreach ($log in "$env:TEMP\ControlSpawnPreview-setup.log", "$data\core.log") {
         if (Test-Path $log) { Write-Host "== $log"; Get-Content $log -Tail 60 }
     }
