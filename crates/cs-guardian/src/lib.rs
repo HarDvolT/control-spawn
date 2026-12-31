@@ -1,0 +1,31 @@
+//! The part of the guardian that decides: when the fans are driven, and when they go back to the BIOS.
+//! See `docs/rust/fans.md`, section 3.
+//!
+//! [`Guardian::step`] is called once a second with the time and the latest readings. It gives its orders through [`Ports`]:
+//! the fan chip, the two shared files and FanGuard. It has no driver call, thread, clock or file access of its own.
+//!
+//! - **The pump can't be slowed.** [`Chip`] takes no speed for header 7. It gets [`Chip::pump_full`], or a [`Handback`],
+//!   which only this crate can make.
+//! - **No write on an unverified board.** Every write takes a `VerifiedBoard`, itself or inside a [`Handback`].
+//! - **No write before FanGuard is ready,** as it then holds the fan owner mutex. A handback of what this run drives goes
+//!   on even if that FanGuard dies.
+//! - **Baseline, then mark, then the first write.** A failed save means no driving.
+//! - **What was written is read back.** What doesn't stick is written once more, and then the fans are handed back. A header
+//!   that won't take its BIOS value goes to 100%, and is tried again every step.
+
+#![forbid(unsafe_code)]
+
+mod guardian;
+mod handback;
+mod input;
+mod ports;
+mod settings;
+
+#[cfg(test)]
+mod tests;
+
+pub use guardian::{Fault, Guardian, Reason, Report, State};
+pub use handback::Handback;
+pub use input::{GpuKind, GpuTemp, Input};
+pub use ports::{Chip, ChipError, GuardLink, GuardNews, Looked, Ports, SaveFailed, Store, Stored};
+pub use settings::{FanSetting, Settings, StopSpeed};

@@ -11,7 +11,7 @@ mod file;
 mod judge;
 
 pub use boot::{BootIdentity, UnixMillis};
-pub use file::{Baseline, Distrust, HEADERS, HeaderRegs, MAX_BYTES};
+pub use file::{Baseline, Distrust, HEADERS, HeaderRegs, MAX_BYTES, is_manual};
 pub use judge::{Files, Folder, Found, Owner, State, Verdict, judge, unconfirmed};
 
 /// The one board whose headers were checked, written exactly as its firmware names it.
