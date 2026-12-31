@@ -1,7 +1,8 @@
 //! A pretend OpenRGB. All devices are made up. The bytes are put together here by hand, not by the code under test.
 #![allow(dead_code)] // each test file uses its own part
+#![allow(clippy::unwrap_used)] // Clippy lets #[test] functions unwrap, but not the helpers beside them.
 
-use controlspawn_openrgb::*;
+use openrgb::*;
 
 pub const DIRECT: (&str, u32) = ("Direct", 1 << 5);
 pub const SAVES: u32 = 1 << 9;

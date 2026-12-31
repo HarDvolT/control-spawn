@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::text::without_marks;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BadGear {
     #[error("a battery goes from 0 to 100")]
@@ -131,6 +133,7 @@ struct RawNetwork {
 
 impl Network {
     pub fn new(connected: Option<bool>, name: Option<String>, score: Option<u8>, bars: Option<u8>) -> Result<Self, BadGear> {
+        let name = name.map(without_marks);
         let fits = |n: &String| (1..=40).contains(&n.chars().count()) && !n.chars().any(char::is_control);
         if !name.as_ref().is_none_or(fits) {
             return Err(BadGear::Name);
@@ -235,5 +238,13 @@ mod tests {
         assert_eq!(serde_json::to_string(&battery).unwrap(), "{}");
         let pointer: Pointer = serde_json::from_str(r#"{"rateHz":2000}"#).unwrap();
         assert_eq!((pointer.dpi(), serde_json::to_string(&pointer).unwrap().as_str()), (None, r#"{"rateHz":2000}"#));
+    }
+
+    #[test]
+    fn a_network_name_cannot_turn_the_text_around() {
+        let named = |name: &str| serde_json::from_value::<Network>(serde_json::json!({ "name": name }));
+        assert_eq!(named("5G \u{202e}NSA\u{2066}").unwrap().name(), Some("5G NSA"));
+        assert!(named("\u{202e}").is_err(), "nothing is left of it");
+        assert!(named("5G\nNSA").is_err());
     }
 }

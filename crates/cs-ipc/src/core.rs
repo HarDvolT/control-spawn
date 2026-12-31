@@ -4,7 +4,7 @@
 //! time, so a window that missed one has lost nothing.
 
 use cs_model::control::Source;
-use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer};
+use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Rgb, Zones};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -25,6 +25,37 @@ pub const SNAPSHOT: &str = "snapshot";
 pub struct Snapshot {
     pub devices: Vec<Device>,
     pub plugins: Vec<Plugin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lights: Option<Lights>,
+}
+
+/// The lights of the PC, all of them together.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lights {
+    /// The core sets their colours. When it doesn't, somebody else may.
+    pub on: bool,
+    pub look: LightsLook,
+    /// It is on, but nothing is sent, and this is why. For the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LightsLook {
+    /// By the name that `cs-lighting` gives it.
+    pub effect: String,
+    /// For the effects with one colour. The others bring their own.
+    pub color: Rgb,
+    /// 0 stands still, 1 is normal, 2 is twice as fast.
+    pub speed: f64,
+    /// 0 to 1.
+    pub brightness: f64,
+}
+
+impl Default for LightsLook {
+    fn default() -> Self {
+        Self { effect: "Static".into(), color: Rgb { r: 255, g: 90, b: 31 }, speed: 1.0, brightness: 1.0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,6 +91,8 @@ pub struct Device {
     pub network: Option<Network>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appliance: Option<Appliance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Zones>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +201,9 @@ pub enum Ask {
     Hello { protocol: u32 },
     #[serde(rename = "light.set")]
     SetLight { device: DeviceId, set: LightSet },
+    /// All of it each time. Off leaves the lights as they are, for another program.
+    #[serde(rename = "lights.set")]
+    SetLights { on: bool, look: LightsLook },
     #[serde(rename = "device.giveBack")]
     GiveBack { device: DeviceId },
     #[serde(rename = "devices.find")]
@@ -199,7 +235,8 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 6] = ["hello", "light.set", "device.giveBack", "devices.find", "plugin.turn", "plugin.setUp"];
+        const METHODS: [&str; 7] =
+            ["hello", "light.set", "lights.set", "device.giveBack", "devices.find", "plugin.turn", "plugin.setUp"];
         if !METHODS.contains(&method) {
             return Err(RpcError::new(code::METHOD_NOT_FOUND, "The core doesn't know that request."));
         }
@@ -221,6 +258,10 @@ mod tests {
             (
                 Ask::SetLight { device: lamp.clone(), set },
                 r##"{"jsonrpc":"2.0","id":3,"method":"light.set","params":{"device":"com.example.lamp:aa:bb","set":{"color":"#FF4D1A","on":true}}}"##,
+            ),
+            (
+                Ask::SetLights { on: true, look: LightsLook::default() },
+                r##"{"jsonrpc":"2.0","id":3,"method":"lights.set","params":{"look":{"brightness":1.0,"color":"#FF5A1F","effect":"Static","speed":1.0},"on":true}}"##,
             ),
             (
                 Ask::GiveBack { device: lamp.clone() },
@@ -257,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_reads_back() {
-        let line = r##"{"devices":[{"id":"com.example.lamp:1","name":"Desk lamp","capabilities":["light@1"],"health":"online","light":{"on":true,"color":"#112233"},"wanted":{"on":true},"by":{"who":"scene","name":"Night"},"byHand":false}],"plugins":[{"id":"com.example.lamp","name":"Lamps","state":"gaveUp","why":"It failed.","setup":[{"name":"address","label":"Address","filled":{"text":"192.0.2.1"}},{"name":"key","label":"Key","hint":"On its box","filled":{"secret":false}}]}]}"##;
+        let line = r##"{"devices":[{"id":"com.example.lamp:1","name":"Desk lamp","capabilities":["light@1"],"health":"online","light":{"on":true,"color":"#112233"},"wanted":{"on":true},"by":{"who":"scene","name":"Night"},"byHand":false}],"plugins":[{"id":"com.example.lamp","name":"Lamps","state":"gaveUp","why":"It failed.","setup":[{"name":"address","label":"Address","filled":{"text":"192.0.2.1"}},{"name":"key","label":"Key","hint":"On its box","filled":{"secret":false}}]}],"lights":{"on":true,"look":{"effect":"Fire","color":"#FF5A1F","speed":1.0,"brightness":0.5},"waits":"Not yet."}}"##;
         let snapshot: Snapshot = serde_json::from_str(line).unwrap();
         assert_eq!(serde_json::to_string(&snapshot).unwrap(), line);
         assert_eq!(snapshot.devices[0].by, Some(By::Scene("Night".into())));

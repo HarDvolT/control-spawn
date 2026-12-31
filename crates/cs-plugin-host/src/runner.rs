@@ -6,6 +6,7 @@ use std::io;
 
 use cs_ipc::rpc::RpcError;
 use cs_model::{DeviceId, LightSet};
+use cs_plugin_protocol::messages::HexBytes;
 use cs_plugin_protocol::{code, limits};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -31,6 +32,12 @@ pub enum Order {
     Light {
         device: DeviceId,
         set: LightSet,
+        done: Done,
+    },
+    /// Three bytes for each light of a `zones@1` device.
+    Colors {
+        device: DeviceId,
+        colors: HexBytes,
         done: Done,
     },
     Discover {
@@ -133,7 +140,7 @@ impl<L: Launcher> Runner<L> {
 
     fn while_down(&mut self, order: Order) {
         match order {
-            Order::Light { done, .. } | Order::Discover { done } => {
+            Order::Light { done, .. } | Order::Colors { done, .. } | Order::Discover { done } => {
                 // Nobody listening any more is fine.
                 let _ = done.send(Err(RpcError::new(code::OFFLINE, "The plugin isn't running.")));
             }
@@ -237,6 +244,10 @@ impl<L: Launcher> Runner<L> {
                 order = self.orders.recv(), if listening => match order {
                     Some(Order::Light { device, set, done }) => {
                         let call = session.light(&device, &set, self.since.elapsed());
+                        keep(&mut calls, call, done);
+                    }
+                    Some(Order::Colors { device, colors, done }) => {
+                        let call = session.colors(&device, colors, self.since.elapsed());
                         keep(&mut calls, call, done);
                     }
                     Some(Order::Discover { done }) => {

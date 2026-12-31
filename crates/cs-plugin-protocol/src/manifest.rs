@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use cs_model::{CapabilityKind, PluginId, device::is_reserved_on_windows};
+use cs_model::{CapabilityKind, PluginId, device::is_reserved_on_windows, turns_text};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -78,6 +78,16 @@ pub struct Permissions {
     /// The names of the secrets it may keep.
     pub secrets: BTreeSet<String>,
     pub hid: Vec<Hid>,
+    /// A program on this PC. Windows doesn't let a boxed plugin reach one, so the core talks to it.
+    #[serde(rename = "local.service", skip_serializing_if = "Option::is_none")]
+    pub local_service: Option<LocalService>,
+}
+
+/// The core knows where each one is, and which messages may pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalService {
+    OpenRgb,
 }
 
 /// One part of one USB device. The core opens it and checks every message; the plugin never does.
@@ -160,6 +170,8 @@ pub enum BadManifest {
     HeatNeedsOfficial,
     #[error("this USB protocol is only for plugins that ship with the app")]
     PatternNeedsOfficial,
+    #[error("only plugins that ship with the app may talk to another program on this PC")]
+    ServiceNeedsOfficial,
     #[error("a plugin may only use the part of a USB device its maker set aside for settings")]
     UsbPageRefused,
 }
@@ -180,8 +192,8 @@ impl Manifest {
             return Err(BadManifest::WrongFolder { folder: folder.to_owned(), id: self.id.clone() });
         }
         for (what, text) in [("the name", &self.name), ("the publisher", &self.publisher)] {
-            // No control characters: these are shown right beside "Allow".
-            if text.trim().is_empty() || text.chars().count() > 80 || text.chars().any(char::is_control) {
+            // These are shown right beside "Allow".
+            if !shown(text, 80) {
                 return Err(BadManifest::BadText(what));
             }
         }
@@ -206,9 +218,6 @@ impl Manifest {
             return Err(BadManifest::BadField("so many things".into()));
         }
         for (i, field) in self.setup.iter().enumerate() {
-            let shown = |text: &String, most| {
-                !text.trim().is_empty() && text.chars().count() <= most && !text.chars().any(char::is_control)
-            };
             let fine = named(&field.name)
                 && shown(&field.label, 80)
                 && field.hint.as_ref().is_none_or(|hint| shown(hint, 200))
@@ -222,6 +231,9 @@ impl Manifest {
         if trust != Trust::Official && self.provides.capabilities.contains(&CapabilityKind::Appliance) {
             return Err(BadManifest::HeatNeedsOfficial);
         }
+        if trust != Trust::Official && self.permissions.local_service.is_some() {
+            return Err(BadManifest::ServiceNeedsOfficial);
+        }
         for hid in &self.permissions.hid {
             // Makers put their settings on pages 0xFF00 and up. Keyboards, mice, media keys and security keys (0xF1D0)
             // are all below that. A maker's page can still leak keys, which is why the core also checks each message.
@@ -234,6 +246,11 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// One line that reads as what it is: no control characters, and no marks that turn the text around.
+fn shown(text: &str, most: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= most && !text.chars().any(|c| c.is_control() || turns_text(c))
 }
 
 /// `backend/yeelight.exe`, and nothing cleverer. Written for Windows' rules on any system.
@@ -345,6 +362,9 @@ mod tests {
         for trust in [Trust::Local, Trust::Community] {
             assert!(matches!(read(&fryer, trust), Err(BadManifest::HeatNeedsOfficial)));
         }
+        let openrgb = with("/permissions/local.service", json!("openrgb"));
+        assert!(read(&openrgb, Trust::Official).is_ok());
+        assert!(matches!(read(&openrgb, Trust::Community), Err(BadManifest::ServiceNeedsOfficial)));
         let hid = |page: &str, protocol: &str| {
             with("/permissions/hid", json!([{ "vendor": "046D", "product": "C54D", "page": page, "protocol": protocol }]))
         };
@@ -375,6 +395,7 @@ mod tests {
         assert!(matches!(read(&with("/platforms", json!(["linux-x64"])), Trust::Local), Err(BadManifest::WrongPlatform)));
         assert!(matches!(read(&with("/provides/capabilities", json!([])), Trust::Local), Err(BadManifest::NoCapabilities)));
         assert!(matches!(read(&with("/name", json!("Lamp\nReviewed")), Trust::Local), Err(BadManifest::BadText("the name"))));
+        assert!(matches!(read(&with("/name", json!("Lamp\u{202e}dewei")), Trust::Local), Err(BadManifest::BadText("the name"))));
         assert!(matches!(read(&with("/permissions/secrets", json!(["Token!"])), Trust::Local), Err(BadManifest::BadSecretName)));
     }
 }
