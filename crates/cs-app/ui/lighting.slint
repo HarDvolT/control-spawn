@@ -200,7 +200,7 @@ export component LightingPage inherits Rectangle {
 
     private property <bool> more;
     private property <bool> dark: root.look.effect == root.effects.length - 1; // Off is the last one
-    private property <[string]> names: ["Case fans", "Radiator", "Pump", "Memory", "Graphics card", "Board sign"];
+    in property <[string]> names; // of the parts
     // A click beside the dots goes back to the whole PC.
     TouchArea { clicked => { root.more = false; root.pick(-1); } }
 

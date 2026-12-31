@@ -12,6 +12,7 @@
 //! program.
 //!
 //! [`guardian_pipe`] makes the pipe between the guardian and the core, and each asks who is at the other end.
+//! [`session`] reads what the user's rules go by: the programs, the lock and the time.
 //!
 //! On other systems the crate is empty.
 
@@ -42,6 +43,8 @@ mod running;
 pub mod secret;
 #[cfg(windows)]
 pub mod service;
+#[cfg(windows)]
+pub mod session;
 #[cfg(windows)]
 pub mod tcp;
 #[cfg(any(windows, test))]

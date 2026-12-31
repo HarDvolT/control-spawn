@@ -49,8 +49,8 @@ pub(crate) enum Signal {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Watch {
-    was: Option<bool>,
-    done_on: Option<u32>,
+    pub was: Option<bool>,
+    pub done_on: Option<u32>,
     timer: Timer,
 }
 
@@ -59,7 +59,7 @@ impl Watch {
         let is = match when {
             When::Time(at) => return self.time(*at, facts.clock, last_clock),
             When::Device(e) => return if facts.events.contains(e) { Signal::Began } else { Signal::Same },
-            When::PcLocked => Some(facts.locked),
+            When::PcLocked => facts.locked,
             When::GameRuns => facts.programs.map(|p| find_game(p, facts.extra_games).is_some()),
             When::ProgramRuns(name) => facts.programs.map(|p| runs(p, program_name(name))),
             When::ReadingOver { reading, limit, minutes, .. } => {

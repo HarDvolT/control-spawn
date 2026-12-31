@@ -134,6 +134,29 @@ export component Button inherits Rectangle {
     if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: root.main ? #5B6070 : #fff; }
 }
 
+// A button that is only a sign, so it has to be told what it is called.
+export component IconButton inherits Rectangle {
+    in property <string> name;
+    in property <image> icon;
+    callback clicked();
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: touch.has-hover ? Look.fill-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+    Image { width: 20px; height: 20px; source: root.icon; colorize: Look.soft; }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if focus.has-focus: Rectangle { border-radius: 12px; border-width: 2px; border-color: #fff; }
+}
+
 // A name and a speed beside the picture, with a line to the fan it is about. The points are in the picture's own
 // 1440 by 1040, so they move with it.
 export component Callout inherits Rectangle {

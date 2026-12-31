@@ -391,6 +391,8 @@ fn plugins() -> Snapshot {
         plugins: plugins.into_iter().flatten().collect(),
         // The window has no scene buttons yet.
         scenes: Vec::new(),
+        // Nor does its Rules page read the core's rules yet.
+        rules: Vec::new(),
         lights: Some(core::Lights {
             from_scene: Default::default(),
             on: true,

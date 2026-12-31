@@ -1,0 +1,130 @@
+// Ctrl+K. What it finds and what a row does is in search.rs.
+import { Look } from "tokens.slint";
+import { Label, Glass } from "parts.slint";
+
+export struct SearchRow { title: string, note: string, kind: string, spoken: string }
+
+export component Search inherits Rectangle {
+    in-out property <string> text;
+    in property <[SearchRow]> rows;
+    in property <int> at; // the row that Enter picks
+    in property <string> nothing; // said when there is no row
+    callback typed(string);
+    callback step(int);
+    callback run(int);
+    callback close();
+    background: #0C0E16B3;
+
+    // Scrolls so that the picked row shows.
+    function reveal(top: length, tall: length) {
+        if (top + list.content-y < 0px) { list.content-y = -top; }
+        else if (top + tall + list.content-y > list.height) { list.content-y = list.height - top - tall; }
+    }
+
+    TouchArea { clicked => { root.close(); } }
+
+    Glass {
+        x: (root.width - self.width) / 2;
+        y: 72px;
+        width: min(600px, root.width - 64px);
+        height: 16px + 48px + 8px + list.height + 8px + keys-words.preferred-height + 16px;
+        border-radius: 20px;
+        TouchArea { }
+        Rectangle {
+            x: 16px;
+            y: 16px;
+            width: parent.width - 32px;
+            height: 48px;
+            border-radius: 14px;
+            background: Look.fill;
+            border-width: input.has-focus ? 2px : 1px;
+            border-color: input.has-focus ? #fff : Look.line;
+            clip: true;
+            if input.text == "": Label { x: 16px; height: 100%; text: "Find a page, device, scene or command"; color: Look.muted; vertical-alignment: center; }
+            input := TextInput {
+                x: 16px;
+                width: parent.width - 32px;
+                height: 100%;
+                single-line: true;
+                text <=> root.text;
+                color: Look.text;
+                font-size: 16px;
+                vertical-alignment: center;
+                selection-background-color: #FFFFFF40;
+                selection-foreground-color: Look.text;
+                accessible-role: text-input;
+                accessible-label: "Search";
+                // The keyboard stays here, so the picked row is told from here.
+                accessible-description: root.rows.length > 0 ? root.rows[root.at].spoken : root.nothing;
+                accessible-value: self.text;
+                init => { self.focus(); }
+                edited => {
+                    list.content-y = 0px;
+                    root.typed(self.text);
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape || (event.modifiers.control && (event.text == "k" || event.text == "K"))) { root.close(); return accept; }
+                    if (event.text == Key.DownArrow || event.text == Key.Tab) { root.step(1); return accept; }
+                    if (event.text == Key.UpArrow || event.text == Key.Backtab) { root.step(-1); return accept; }
+                    if (event.text == Key.Return) { root.run(root.at); return accept; }
+                    reject
+                }
+            }
+        }
+        list := Flickable {
+            x: 16px;
+            y: 72px;
+            width: parent.width - 32px;
+            height: min(found.preferred-height, root.height - 72px - 140px);
+            content-width: self.width;
+            content-height: found.preferred-height;
+            found := VerticalLayout {
+                // Without a place of its own Slint centres it.
+                x: 0px;
+                y: 0px;
+                width: list.width;
+                spacing: 2px;
+                if root.rows.length == 0: Label { text: root.nothing; color: Look.soft; wrap: word-wrap; overflow: clip; }
+                for row[i] in root.rows: Rectangle {
+                    property <bool> picked: root.at == i;
+                    changed picked => { if (self.picked) { root.reveal(self.y, self.height); } }
+                    height: max(44px, words.preferred-height);
+                    border-radius: 12px;
+                    background: self.picked ? Look.text : touch.has-hover ? #FFFFFF12 : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.spoken;
+                    accessible-item-selected: self.picked;
+                    accessible-action-default => { root.run(i); }
+                    words := HorizontalLayout {
+                        padding: 6px;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Label { text: row.title; font-size: 16px; font-weight: 500; color: root.at == i ? Look.on-white : Look.text; wrap: word-wrap; overflow: clip; }
+                            if row.note != "": Label { text: row.note; font-size: 14px; color: root.at == i ? Look.on-white : Look.muted; wrap: word-wrap; overflow: clip; }
+                        }
+                        Label {
+                            text: row.kind;
+                            font-size: 14px;
+                            color: root.at == i ? Look.on-white : Look.muted;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
+                            min-width: self.preferred-width;
+                        }
+                    }
+                    touch := TouchArea { mouse-cursor: pointer; clicked => { root.run(i); } }
+                }
+            }
+        }
+        keys-words := Label {
+            x: 16px;
+            y: parent.height - self.height - 16px;
+            text: "Arrows move, Enter picks, Esc closes";
+            font-size: 14px;
+            color: Look.muted;
+        }
+    }
+}

@@ -441,6 +441,43 @@ fn a_baseline_that_stays_unreadable_counts_as_lost_after_two_seconds() {
     assert_eq!(world.store.baseline, Stored::Unreadable, "nothing is saved over it");
 }
 
+/// Found by the long run: a clock that went back made "two seconds" last until it had caught up, and nothing was handed
+/// back. One that jumps ahead on every step mustn't start the wait again each time either.
+#[test]
+fn no_clock_makes_the_wait_for_the_baseline_longer() {
+    for back in [true, false] {
+        let mut world = World::driving();
+        world.restart();
+        world.now += Duration::from_secs(3600);
+        world.store.baseline = Stored::Unreadable;
+        for _ in 0..6 {
+            world.step();
+            if back { world.now -= Duration::from_secs(20) } else { world.now += Duration::from_secs(20) }
+        }
+        assert!(world.run(6).restart_needed);
+        assert_eq!(world.chip.regs, [FULL; 7], "back: {back}");
+    }
+}
+
+/// Each FanGuard that isn't ready in time would add its own two seconds.
+#[test]
+fn a_baseline_that_stays_unreadable_is_waited_for_once() {
+    let mut world = World::driving();
+    world.restart();
+    world.store.baseline = Stored::Unreadable;
+    (world.guard.gets_ready, world.guard.says_waiting) = (false, false);
+    let mut starts = Vec::new();
+    for second in 0..20 {
+        let before = world.count("start");
+        world.step();
+        if world.count("start") > before {
+            starts.push(second);
+        }
+    }
+    // Two seconds for the file, five without a word, one of waiting.
+    assert_eq!(starts[..2], [2, 8]);
+}
+
 /// The guardian was held up after it sent `armed`. FanGuard answered in time, and takes over by now.
 #[test]
 fn an_answer_to_armed_that_is_seen_three_seconds_late_does_not_count() {

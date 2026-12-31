@@ -1,18 +1,21 @@
 //! The real thing: boxed plugins and a named pipe, as a normal program or as a service.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cs_core::core::{Core, Door};
+use cs_core::rules::{Now, Surroundings};
 use cs_core::store::{Store, Vault};
 use cs_core::usb::{Line, Plugged, Usb};
 use cs_core::{plugins, serve};
 use cs_plugin_protocol::manifest::Hid;
+use cs_rules::LocalClock;
 use cs_win::service::{self, Service};
-use cs_win::{Boxed, Caller, hid, secret};
+use cs_win::{Boxed, Caller, hid, secret, session};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
@@ -83,6 +86,7 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
         core.use_usb(Arc::new(WindowsUsb));
         core.ask_who_lights(Box::new(|| todays_app_runs().then(|| TODAYS_APP.to_owned())));
         core.use_store(Store::new(data.clone(), WindowsVault));
+        core.use_surroundings(Box::new(WindowsSurroundings));
         for found in plugins::find(&installed)? {
             let manifest = match found.manifest {
                 Ok(manifest) => manifest,
@@ -123,6 +127,28 @@ const TODAYS_APP: &str = "Today's Control Spawn runs and sets the colours. Stop 
 fn todays_app_runs() -> bool {
     let Ok(pipes) = std::fs::read_dir(r"\\.\pipe\") else { return true };
     pipes.flatten().any(|pipe| pipe.file_name().eq_ignore_ascii_case(cs_ipc::app::PIPE_NAME))
+}
+
+/// What the rules go by. It only reads.
+struct WindowsSurroundings;
+
+impl Surroundings for WindowsSurroundings {
+    fn now(&mut self) -> Now {
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let local = session::local_time();
+        let clock = LocalClock::new(local.day, local.hour, local.minute).expect("Windows gives a time of day");
+        Now { unix, clock }
+    }
+    fn locked(&mut self) -> Option<bool> {
+        session::locked().ok()
+    }
+    fn programs(&mut self) -> Option<Vec<String>> {
+        session::programs().ok()
+    }
+    /// The core reads no sensors yet, so a rule about a reading says that it has none.
+    fn readings(&mut self) -> BTreeMap<String, f64> {
+        BTreeMap::new()
+    }
 }
 
 struct WindowsVault;

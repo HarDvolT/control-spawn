@@ -99,6 +99,20 @@ pub fn board_in(modes: &[(&str, u32, u32)], active: u32, zones: &[(u32, u32, u32
     b.sized()
 }
 
+/// The same device as another kind, with another maker and description.
+pub fn called(device: &[u8], kind: u32, vendor: &str, description: &str) -> Vec<u8> {
+    // Its size and kind come first, then the texts, each with its length: name, maker, description.
+    let after = |at: usize| at + 2 + usize::from(u16::from_le_bytes([device[at], device[at + 1]]));
+    let (name, rest) = (8..after(8), after(after(after(8))));
+    let mut b = Bytes::default();
+    b.u32s(&[kind]);
+    b.0.extend(&device[name]);
+    b.text(vendor);
+    b.text(description);
+    b.0.extend(&device[rest..]);
+    b.sized()
+}
+
 /// A client that has read these devices from a server of this version.
 pub fn try_connected(version: u32, devices: &[Vec<u8>]) -> Result<Client, Error> {
     let mut client = Client::connect().0;
