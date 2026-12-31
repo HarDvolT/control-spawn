@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use cs_ipc::core::{Asked, FromScene, LightPart, LightsLook};
@@ -179,7 +179,7 @@ pub struct Store {
     vault: Box<dyn Vault>,
     notes: Mutex<Vec<Note>>,
     /// Files that are there and couldn't be read. Nothing is written to them.
-    unread: Mutex<BTreeSet<PathBuf>>,
+    unread: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 
 struct Note {
@@ -190,7 +190,7 @@ struct Note {
 
 impl Store {
     pub fn new(folder: PathBuf, vault: impl Vault + 'static) -> Self {
-        Self { folder, vault: Box::new(vault), notes: Mutex::default(), unread: Mutex::default() }
+        Self { folder, vault: Box::new(vault), notes: Mutex::default(), unread: Arc::default() }
     }
 
     /// What the user should know about files that couldn't be used, until they close it.
@@ -236,8 +236,8 @@ impl Store {
             }
         });
         match used {
-            Ok(_) => drop(self.unread().remove(file)),
-            Err(_) => drop(self.unread().insert(file.to_owned())),
+            Ok(_) => drop(locked(&self.unread).remove(file)),
+            Err(_) => drop(locked(&self.unread).insert(file.to_owned())),
         }
         used.inspect_err(|_| {
             self.note(format!(
@@ -247,18 +247,7 @@ impl Store {
     }
 
     fn save(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
-        if self.unread().contains(file) {
-            return Err(io::Error::other("the old file couldn't be read, so it is left as it is"));
-        }
-        // What is written must be read back, and not be taken for damaged.
-        if bytes.len() as u64 > LONGEST {
-            return Err(io::Error::other("there is too much in it"));
-        }
-        replace(file, bytes)
-    }
-
-    fn unread(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
-        self.unread.lock().unwrap_or_else(PoisonError::into_inner)
+        save_unless_unread(&self.unread, file, bytes)
     }
 
     /// Nothing typed in yet is an empty form. `name` is what the user calls the plugin.
@@ -334,13 +323,13 @@ impl Store {
     }
 
     pub fn save_control(&self, control: &Value) -> io::Result<()> {
-        write_control(&self.folder, control)
+        write_control(&self.unread, &self.folder, control)
     }
 
     /// The same as [`Store::save_control`], for a thread of its own. Says whether it could.
     pub(crate) fn control_writer(&self) -> impl FnMut(&Value) -> bool + Send + 'static {
-        let folder = self.folder.clone();
-        move |control| write_control(&folder, control).is_ok()
+        let (unread, folder) = (Arc::clone(&self.unread), self.folder.clone());
+        move |control| write_control(&unread, &folder, control).is_ok()
     }
 
     /// What was running. No file, or one that can't be used, is nothing.
@@ -410,8 +399,24 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text))
 }
 
-fn write_control(folder: &Path, control: &Value) -> io::Result<()> {
-    save(&folder.join("control.json"), &serde_json::to_vec_pretty(control)?)
+fn locked(unread: &Mutex<BTreeSet<PathBuf>>) -> MutexGuard<'_, BTreeSet<PathBuf>> {
+    unread.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Behind [`Store::save`], and on its own for a thread that has no [`Store`].
+fn save_unless_unread(unread: &Mutex<BTreeSet<PathBuf>>, file: &Path, bytes: &[u8]) -> io::Result<()> {
+    if locked(unread).contains(file) {
+        return Err(io::Error::other("the old file couldn't be read, so it is left as it is"));
+    }
+    // What is written must be read back, and not be taken for damaged.
+    if bytes.len() as u64 > LONGEST {
+        return Err(io::Error::other("there is too much in it"));
+    }
+    replace(file, bytes)
+}
+
+fn write_control(unread: &Mutex<BTreeSet<PathBuf>>, folder: &Path, control: &Value) -> io::Result<()> {
+    save_unless_unread(unread, &folder.join("control.json"), &serde_json::to_vec_pretty(control)?)
 }
 
 /// Gives a damaged file another name, and says which. Three are kept, then the oldest makes way.
@@ -440,6 +445,7 @@ fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keeper::Keeper;
 
     /// Turns it around, and notes what it is for. Good enough to see that nothing lies about in the open.
     struct Pretend;
@@ -611,7 +617,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn a_damaged_file_of_control_is_set_aside_and_a_newer_one_left_alone() {
         let folder = std::env::temp_dir().join(format!("controlspawn-control-{}", std::process::id()));
         let store = Store::new(folder.clone(), Pretend);
@@ -626,7 +631,28 @@ mod tests {
 
         fs::write(&file, r#"{"version":2}"#).unwrap();
         assert!(store.control().is_err() && file.exists());
-=======
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_control_that_couldn_t_be_read_is_not_written_by_its_thread_either() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-control-thread-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("control.json");
+        fs::write(&file, r#"{"version":2}"#).unwrap();
+        let store = Store::new(folder.clone(), Pretend);
+        // Taken before the file is read: what is found out later counts too.
+        let writer = store.control_writer();
+        assert!(store.control().is_err());
+        let mut keeper = Keeper::start(Value::Null, Duration::from_secs(3600), writer).unwrap();
+        keeper.keep(json!({ "version": 1 }));
+        // Waits for the thread, which has tried to write by then.
+        drop(keeper);
+        assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"version":2}"#);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn what_rules_were_doing_is_not_lost_either() {
         let folder = std::env::temp_dir().join(format!("controlspawn-doing-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
@@ -688,7 +714,6 @@ mod tests {
         drop(held);
         assert!(store.save_lights(&SavedLights::default()).is_err());
         assert_eq!((fs::read_to_string(&file).unwrap(), store.notes().len()), (text, 1));
->>>>>>> origin/main
         fs::remove_dir_all(folder).unwrap();
     }
 

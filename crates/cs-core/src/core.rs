@@ -1177,18 +1177,22 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    #[test]
-    fn the_window_hears_of_a_damaged_control_json() {
+    #[tokio::test]
+    async fn the_window_hears_of_a_damaged_control_json() {
         let folder = std::env::temp_dir().join(format!("controlspawn-core-control-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("control.json"), "{").unwrap();
-        let (mut core, _) = Core::new();
+        let (mut core, mut door) = Core::new();
         core.use_store(Store::new(folder.clone(), NoVault));
         let note = "Who set each of your lamps couldn't be read. Your lamps stay as they are, and nobody is in control of \
                     them. The old file is kept as control.damaged.";
-        assert_eq!(core.hub.snapshot().notes, [note]);
-        drop(core);
+        // Until the first news for a window, which is out before the core waits for anything.
+        core.run(async {
+            door.snapshots.changed().await.unwrap();
+            assert_eq!(door.snapshots.borrow().notes, [note]);
+        })
+        .await;
         std::fs::remove_dir_all(folder).unwrap();
     }
 
