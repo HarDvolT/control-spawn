@@ -1,25 +1,25 @@
 [package]
-name = "controlspawn-lifx"
+name = "lifx"
+description = "LIFX lights for Control Spawn, over the local network."
 version = "0.1.0"
-description = "Builds and reads the messages of LIFX's LAN protocol. Opens no connection."
-edition = "2024"
-rust-version = "1.95"
-license = "MPL-2.0"
-repository = "https://github.com/HarDvolT/control-spawn"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
-# Standalone for now. Delete this line when plugins/lifx joins the repository's Cargo workspace.
-[workspace]
-
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-unwrap_used = "warn"
+[lints]
+workspace = true
 
 [dependencies]
-thiserror = "2.0.27"
+cs-plugin-sdk.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
-proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+cs-plugin-host.workspace = true
+cs-plugin-protocol.workspace = true
+proptest.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util"] }

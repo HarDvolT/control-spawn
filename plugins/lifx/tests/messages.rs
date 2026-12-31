@@ -1,8 +1,9 @@
 //! Every packet here is made up from LIFX's public documentation. None was recorded from a device.
+#![allow(clippy::unwrap_used)]
 
 use std::time::Duration;
 
-use controlspawn_lifx::*;
+use lifx::*;
 use proptest::prelude::*;
 
 const SERIAL: [u8; 6] = [0x02, 0x00, 0x00, 0x12, 0x34, 0x56];
@@ -137,8 +138,7 @@ fn a_colour_change_matches_the_worked_example_of_the_docs() {
     reply[23] = 1;
     let mut state = read_light(light, source, 1).read(&reply).unwrap();
 
-    let change =
-        Change::new().colour(Colour::new(120, 100).unwrap()).brightness(Brightness::from_percent(100).unwrap());
+    let change = Change::new().colour(Colour::new(120, 100).unwrap()).brightness(Brightness::from_percent(100).unwrap());
     let request = state.set(source, 1, &change, Ability::Colour, Duration::ZERO).unwrap();
     assert_eq!(request.bytes(), example);
 }
@@ -199,10 +199,7 @@ fn a_change_keeps_what_it_does_not_name() {
     let mut state = state();
     let dim = Change::new().brightness(Brightness::from_percent(1).unwrap());
     // Keeping a colour the light reported is fine, whatever is known about it.
-    assert_eq!(
-        sent(&mut state, dim, Ability::Unknown),
-        [0, 0x55, 0x55, 0xff, 0xff, 0x8f, 0x02, 0xac, 0x0d, 0, 0, 0, 0]
-    );
+    assert_eq!(sent(&mut state, dim, Ability::Unknown), [0, 0x55, 0x55, 0xff, 0xff, 0x8f, 0x02, 0xac, 0x0d, 0, 0, 0, 0]);
 
     // The next change does not undo this one. White takes the saturation away.
     let white = Change::new().white(Kelvin::new(2700).unwrap());

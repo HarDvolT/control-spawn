@@ -1,0 +1,14 @@
+{
+  "id": "com.controlspawn.lifx",
+  "name": "LIFX",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["light@1"] },
+  "permissions": { "network.lan": true },
+  "setup": [
+    { "name": "colour", "label": "Lights with colour", "hint": "Their names as shown here, with commas between. Only these get colour and white tone, the others on, off and brightness", "kind": "text", "optional": true }
+  ],
+  "backend": { "run": "lifx.exe" }
+}

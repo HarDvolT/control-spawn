@@ -7,6 +7,7 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 | Plugin | What it does | What you type in |
 |---|---|---|
 | [Govee](#govee) | Changes Govee lights | Nothing |
+| [LIFX](#lifx) | Changes LIFX lights | Nothing. For colour, the lights' names |
 | [Logitech](#logitech) | Shows one mouse. Changes nothing | Nothing |
 | [Mi Home](#mi-home) | Changes Yeelight bulbs, shows Careli air fryers | A key for each device |
 | [Nanoleaf](#nanoleaf) | Changes one set of light panels | An address |
@@ -37,6 +38,20 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 | "Can't listen on UDP port 4002, where Govee lights answer. Is another program for them running?" | Close other programs for Govee lights. It tries again by itself |
 | "Another light answers at its address now." | Press Find devices |
 | "Only read, never changed: it is a ceiling fan, or it can't be told apart from one." | Nothing. That is on purpose |
+
+## LIFX
+
+**What it does.** On or off and brightness of LIFX lights. A brightness change on a strip or tile that shows several colours paints it in one colour.
+
+**What you type in.** Nothing. LIFX lights don't say in a simple way if they show colours. So for colour and white tone, type the names of those lights under Set up, with commas between.
+
+**On purpose:** colour and brightness for a light that is off wait until you turn it on here.
+
+| It says | What to do |
+|---|---|
+| "No answer. Is it switched on at the wall, and on this network?" | Check both |
+
+It was only tried with pretend lights.
 
 ## Logitech
 

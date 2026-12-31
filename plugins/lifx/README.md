@@ -1,16 +1,16 @@
-# LIFX plugin: the lights' messages
+# LIFX plugin
 
-This code knows the "language" of LIFX lights on the home network. It builds the messages to a light and reads the answers.
+LIFX lights on the home network as lamps in Control Spawn.
 
-> **Not tested on a real light.** Everything follows LIFX's public documentation. All tests use made-up packets. Start the first live test with point 1 under "What isn't settled".
+> **Not tested on a real light.** Everything follows LIFX's public documentation. All tests use made-up packets and pretend lights on this PC. Start the first live test with point 1 under "What isn't settled".
 
-It opens nothing: no network, no file, no clock. The app sends the messages and hands the answers back. It is a library, not a running plugin yet.
+Only the plugin (`src/plugin.rs`) opens the network. The rest builds the messages to a light and reads the answers.
 
 ## What it can do
 
-- **Find** lights on the home network.
-- **Read:** label, model (vendor and product number), on or off, hue, saturation, brightness and white temperature.
-- **Change:** on or off, brightness, colour and white, at once or over a time you give.
+- **Find** lights on the home network, 64 at most.
+- **Read:** label, model (product number), on or off, brightness, and for lights with colour also colour or white temperature.
+- **Change:** on or off and brightness. Colour and white for the lights you name (see below). Changes happen at once, without fading.
 
 ## What it never does
 
@@ -22,8 +22,9 @@ There is **no table of models** here, so every model is unknown.
 
 LIFX publishes which product number has colour, and which white range, in [LIFX/products](https://github.com/LIFX/products) (`products.json`). That repository has no licence file. Its README says "All rights reserved" and that use is bound by the [LIFX Developer Terms](http://www.lifx.com/pages/developer-terms-of-use). We found nothing that allows copying from it, and the terms themselves could not be opened, so nothing from the list is in this code.
 
-- By default (`Ability::Unknown`) you can change on, off and brightness. White and colour are refused.
-- The app passes `Ability::White` or `Ability::Colour` when the user says what the light can do.
+- By default (`Ability::Unknown`) you can change on, off and brightness. White and colour are left out.
+- In the plugin's form, **Lights with colour**, you type the names of the lights that show colours, with commas between. Capital letters don't matter. Those lights get colour and white (`Ability::Colour`). A light without a name is called "LIFX light" and the end of its serial number. A name with a comma in it can't be typed there, and two lights with one name count as one.
+- There is no way yet to say that a light has white tones only (`Ability::White`).
 - White is limited to 2700 to 6500 kelvin for every light. **This range is our own choice.**
 - A change of brightness alone sends the light's own colour and kelvin back, as it reported them.
 
@@ -39,18 +40,20 @@ Anything on the network can send a packet, so none is trusted:
 
 The source and sequence numbers are not secrets. Someone on the same network can read them and send a false answer.
 
-## How the app uses it
+## How the plugin uses it
 
-1. Pick a `Source` once (any number above 1). Count a `sequence` up for every message.
-2. Broadcast `find_lights(..).bytes()` to UDP port 56700. Give every packet that comes back to `read` until your time is up. Keep each light's serial, the sender's address and the port. The same light may answer more than once.
-3. For each light send `read_model` and `read_light`.
-4. To change power, send `set_power`. To change brightness, colour or white, call `set` on the `LightState` that was read.
-5. A change is answered with an acknowledgement. No answer means: send the same bytes again a few times, then give up. UDP loses packets.
-6. Read the light again to see what it really shows. After a failed change this matters, because the `LightState` already holds what was asked for.
+1. It picks a `Source` once (a number above 1) and counts a `sequence` up for every question and change.
+2. It broadcasts `find_lights(..).bytes()` to UDP port 56700, three times a second apart, and reads answers until a second after the last. It keeps each light's serial, the sender's address and the port.
+3. For each light it sends `read_model` once, then `read_light` every 5 seconds. A device that says it can't answer `read_light`, such as a switch, is left alone.
+4. To change power it sends `set_power`. To change brightness, colour or white it calls `set` on the `LightState` that was read.
+5. **A change is sent once.** The acknowledgement isn't waited for.
+6. Then it reads the light again to see what it really shows.
 
-Receive into a buffer longer than `MAX_ANSWER`. On an error from `read`, keep waiting for the next packet until your time is up, except for `Unhandled`, which is the light's answer.
+A packet counts only as the answer to a question that is out: source, sequence, serial number and the sender's address have to fit, and the address has to be one of a home network. A light that answers keeps its address until it falls silent three times.
 
-**Speed:** the documentation warns that too many messages can make a light behave in unexpected ways. The pages we read give no number. The app has to pace itself, and send only the last place of a dragged slider.
+**Off:** an "off" drops everything that was waiting. Colour and brightness for a light that is off wait until you turn it on in the app. If somebody else turns it on first, they are dropped.
+
+**Speed:** the documentation warns that too many messages can make a light behave in unexpected ways. The pages we read give no number. One light gets one message each quarter second at most, and only the last place of a dragged slider.
 
 ## What isn't settled
 
@@ -64,6 +67,8 @@ For the first live test:
 6. What does a light do with a kelvin outside its own range?
 7. Which power level does a light report while it fades?
 8. Is the label always UTF-8?
+9. Does the search reach the lights on a PC with more than one network? It goes to `255.255.255.255`, which Windows may send out of one network only.
+10. Do lights answer from the address they were found at? Answers from another address are ignored.
 
 ## Sources
 
@@ -84,5 +89,5 @@ Read on 31 December 2026. Use of the documentation is bound by LIFX's developer 
 ## Run the tests
 
 ```
-cargo test --locked
+cargo test --locked -p lifx
 ```

@@ -111,12 +111,7 @@ pub(crate) struct Answer<'a> {
 ///
 /// Reserved fields, the flags and the tagged and origin bits are not looked at: "reserved" means send zero and don't
 /// rely on what comes. That is our reading, unconfirmed on a real light.
-pub(crate) fn open(
-    packet: &[u8],
-    asked: Option<Serial>,
-    source: Source,
-    sequence: u8,
-) -> Result<Answer<'_>, ReplyError> {
+pub(crate) fn open(packet: &[u8], asked: Option<Serial>, source: Source, sequence: u8) -> Result<Answer<'_>, ReplyError> {
     let (header, payload) = packet.split_first_chunk::<HEADER>().ok_or(ReplyError::Length)?;
     #[rustfmt::skip]
     let &[
