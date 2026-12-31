@@ -85,7 +85,7 @@ function WhatFailed(Code: Integer; const General: String): String;
 begin
   Result := General;
   if Code = 3 then Result := 'Close the other preview first.';
-  if Code = 4 then Result := 'Restart the PC first. Windows still has to delete what is left of the preview''s old service profile when it starts, and would delete the new one with it.';
+  if Code = 4 then Result := 'Restart the PC first. Choose Restart, not Shut down. Windows still has to delete what is left of the preview''s old service profile when it starts, and would delete the new one with it.';
   Log(Result);
 end;
 

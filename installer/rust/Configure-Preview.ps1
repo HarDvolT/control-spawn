@@ -25,7 +25,7 @@ $unchecked = 'unchecked'
 # An unpacked preview's core has the pipe that the service needs. Exit code 3, so that setup can say it too.
 $closeOther = 'Close the other preview first.'
 # Exit code 4. The .iss has the same words.
-$restartFirst = "Restart the PC first. Windows still has to delete what is left of the preview's old service profile when it starts, and would delete the new one with it."
+$restartFirst = "Restart the PC first. Choose Restart, not Shut down. Windows still has to delete what is left of the preview's old service profile when it starts, and would delete the new one with it."
 $dataRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Control Spawn Preview'
 $data = Join-Path $dataRoot 'core'
 $serviceName = 'ControlSpawnCore'
@@ -384,6 +384,28 @@ function Assert-OurProfile([string]$Folder, [string]$Recorded) {
     if (Test-Link $full) { throw "$Folder is a link." }
 }
 
+# Ends every program that runs under the service's account, wherever it lies. Stop-Core knows only our folders, and a core
+# that somebody broke into could have started something else. False when one stays.
+function Stop-Account([string]$Sid) {
+    if ($Sid -notmatch '^S-1-5-80(-\d+){5}$') { throw "$Sid is not a service's account." }
+    # So that no program can hide its owner from us.
+    [Diagnostics.Process]::EnterDebugMode()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $left = @(Get-CimInstance Win32_Process | Where-Object {
+            $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+            $owner -and $owner.Sid -eq $Sid
+        })
+        if (!$left.Count) { return $true }
+        if ($clock.Elapsed.TotalSeconds -ge 30) { Write-Warning "Still running under the service's account: $($left.Name -join ', ')."; return $false }
+        foreach ($process in $left) {
+            Write-Host "Ending $($process.Name) ($($process.ProcessId)), which runs under the service's account."
+            Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 # Deletes what it can, from the inside out, and puts the rest on Windows' own list for its next start, which is then in
 # an order that works. A link is taken itself and never followed. False when something could not be put there.
 function Remove-AtRestart([IO.FileSystemInfo]$Item) {
@@ -392,6 +414,10 @@ function Remove-AtRestart([IO.FileSystemInfo]$Item) {
     $isFolder = $Item -is [IO.DirectoryInfo]
     if ($isFolder -and !($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         try {
+            # Windows' list holds plain paths, and the restart follows them with full rights. So nobody but admins may
+            # swap a folder on the way for a link until then. The profile itself has its lock already.
+            if ($path -ne $ourProfile) { Reset-Access $path }
+            if (Test-Link $path) { throw 'It became a link.' }
             foreach ($inner in @(Get-ChildItem -LiteralPath $path -Force)) {
                 if (!(Remove-AtRestart $inner)) { $all = $false }
             }
@@ -426,8 +452,8 @@ function Test-RestartPending {
 }
 
 # The account's profile holds what Windows keeps for the boxed plugins, and the key for the locked passwords. After the
-# service has ended, Windows can hold on to it until the next restart.
-function Remove-Profile([string]$Sid) {
+# service has ended, Windows can hold on to it until the next restart. $Alone: nothing runs under that account any more.
+function Remove-Profile([string]$Sid, [bool]$Alone) {
     $left = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
     if (!$left) { return }
     $folder = $left.LocalPath
@@ -452,7 +478,10 @@ function Remove-Profile([string]$Sid) {
         }
         Start-Sleep -Seconds 1
     }
+    # A program that still runs there could turn what is on the list into a link to something else.
+    if (!$Alone) { Write-Warning "The service's profile stays in $folder."; return }
     Assert-OurProfile $folder $recorded
+    Protect-Folder $folder
     if (!('ControlSpawn.Restart' -as [type])) {
         # The target is an IntPtr: PowerShell would hand a string an empty text instead of nothing.
         Add-Type -Namespace ControlSpawn -Name Restart -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, IntPtr to, int flags);'
@@ -473,7 +502,7 @@ function Uninstall-Core {
         if ($LASTEXITCODE -notin 0, 1072) { throw "sc.exe delete $serviceName failed ($LASTEXITCODE)." }
     }
     # Whatever goes wrong with the profile, the typed-in keys below still have to go.
-    if ($sid) { try { Remove-Profile $sid } catch { Write-Warning "The service's profile stays: $_" } }
+    if ($sid) { try { Remove-Profile $sid (Stop-Account $sid) } catch { Write-Warning "The service's profile stays: $_" } }
     # Settings and typed-in keys of the preview. Nothing of today's app is in here.
     Remove-Folder $dataRoot
 }

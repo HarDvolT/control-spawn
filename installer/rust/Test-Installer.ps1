@@ -268,6 +268,42 @@ function Assert-SaysClose([string]$Version) {
     Assert ([bool](Select-String -LiteralPath "$Setups\setup-$Version.log" -SimpleMatch 'Close the other preview first.')) 'setup says to close the other preview'
 }
 
+function Get-Owner([int]$Id) {
+    (Get-CimInstance Win32_Process -Filter "ProcessId=$Id" | Invoke-CimMethod -MethodName GetOwnerSid).Sid
+}
+
+# What a core that somebody broke into could leave behind: a program from another folder under the service's account. For
+# a moment the service runs a program of ours that starts it, then the real core again. Gives back its process id.
+function Start-Stranger {
+    $folder = Join-Path $env:ProgramFiles 'stranger'
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    Add-Type -ReferencedAssemblies System.ServiceProcess -OutputAssembly "$folder\stranger.exe" -OutputType WindowsApplication -TypeDefinition @'
+public class Stranger : System.ServiceProcess.ServiceBase {
+    protected override void OnStart(string[] args) {
+        var start = new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "stay");
+        start.UseShellExecute = false;
+        System.Diagnostics.Process.Start(start);
+    }
+    public static void Main(string[] args) {
+        if (args.Length > 0) System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
+        else Run(new Stranger());
+    }
+}
+'@
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ControlSpawnCore'
+    $image = (Get-ItemProperty $key).ImagePath
+    Stop-Service ControlSpawnCore
+    Set-ItemProperty $key -Name ImagePath -Value "`"$folder\stranger.exe`""
+    Start-Service ControlSpawnCore
+    $service = (Get-CimInstance Win32_Service -Filter "Name='ControlSpawnCore'").ProcessId
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='stranger.exe'" | Where-Object { $_.ProcessId -ne $service })
+    Stop-Service ControlSpawnCore
+    Set-ItemProperty $key -Name ImagePath -Value $image
+    Start-Service ControlSpawnCore
+    Assert ($left.Count -eq 1) 'the service left one program behind'
+    $left[0].ProcessId
+}
+
 # Windows' list for its next start, one line for each pair: what is deleted or renamed, and its new name.
 function Get-Pending {
     $value = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PSObject.Properties['PendingFileRenameOperations']
@@ -412,10 +448,13 @@ try {
     $kept = Join-Path $env:TEMP 'behind-a-link'
     New-Item -ItemType Directory -Force -Path $kept | Out-Null
     Set-Content "$kept\keep.txt" 'not the profile''s'
+    $keptList = (Get-Acl -LiteralPath $kept).Sddl
     Assert ([bool]$profileFolder -and (Test-Path -LiteralPath $profileFolder)) "the service account has a profile ($profileFolder)"
     foreach ($place in $profileFolder, "$profileFolder\AppData\Local") {
         if (Test-Path -LiteralPath $place) { New-Item -ItemType Junction -Path "$place\link-out" -Target $kept | Out-Null }
     }
+    $stranger = Start-Stranger
+    Assert ((Get-Owner $stranger) -eq $sid) 'a program from outside our folders runs under the service''s account'
     $pendingBefore = @(Get-Pending)
     Start-Process -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$Setups\uninstall.log" -Wait
     # The uninstaller goes on in a copy of itself, which may take a moment longer.
@@ -426,12 +465,14 @@ try {
     Assert (!(Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Control Spawn Preview")) 'the Start menu folder is gone'
     Assert (!(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5B0E8C2A-9D47-4F16-A3C1-7E2B6D94F058}_is1')) 'it is off the list of installed programs'
     Assert (!(Get-Process -Name (@('controlspawn-core', 'ControlSpawn-Preview') + $plugins) -ErrorAction SilentlyContinue)) 'nothing of it runs'
+    Assert (!(Get-Process -Id $stranger -ErrorAction SilentlyContinue)) 'and nothing runs under its account any more'
     # Windows can hold on to the account's registry until the next restart. So there are two good ends: the profile is
     # gone, or all that is left of it goes at that restart.
     $record = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
     $added = @(Get-Pending | Where-Object { $_ -notin $pendingBefore })
     Assert (!(Test-Path $record)) "Windows' record of the service account's profile is gone"
     Assert ((Test-Path -LiteralPath "$kept\keep.txt") -and (Get-Content "$kept\keep.txt") -eq 'not the profile''s') 'what a link in the profile led to is still there'
+    Assert ((Get-Acl -LiteralPath $kept).Sddl -eq $keptList) 'and has the permissions it had'
     if (!(Test-Path -LiteralPath $profileFolder)) {
         Assert (!(Get-CimInstance Win32_UserProfile -Filter "SID='$sid'")) "the service account's profile is gone"
         Assert ($added.Count -eq 0) "nothing was put on the list for the next restart ($added)"

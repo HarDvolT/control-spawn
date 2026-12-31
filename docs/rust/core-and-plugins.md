@@ -393,7 +393,7 @@ The real one is in `plugins/yeelight`. Two things changed from the first sketch.
 - The list of plugins is the workspace's (`python scripts/release-build.py plugins`), for the installer and for CI's check of the window.
 - **Only our window** (spike C1, [below](#who-is-on-the-services-pipe)). Before the hello, the service checks which program opened its pipe, and the window checks whose pipe it opened.
 - Plugin signatures aren't checked yet.
-- Uninstall removes the preview's data folder and the service account's profile. Windows can hold on to the account's registry after the service is gone. What is left then goes on Windows' list for the next restart, and Setup asks for that restart before it installs again. CI doesn't restart, so the deletion at the restart is untested.
+- Uninstall removes the preview's data folder and the service account's profile. Windows can hold on to the account's registry after the service is gone. What is left then goes on Windows' list for the next restart, and Setup asks for that restart before it installs again. Before that, every program under the service's account is ended and the account loses its rights in the folder: the list holds plain paths, and a link swapped in later would make Windows delete something else. CI doesn't restart, so the deletion at the restart is untested.
 
 ### Who is on the service's pipe
 
