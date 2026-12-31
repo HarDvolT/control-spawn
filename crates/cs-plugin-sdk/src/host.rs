@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cs_ipc::line;
 use cs_ipc::rpc::{Message, RpcError};
-use cs_model::{Appliance, Battery, CapabilityKind, LightState, Network, Pointer, Zones};
+use cs_model::{Appliance, Battery, CapabilityKind, LightState, Network, Pointer, Switch, Zones};
 use cs_plugin_protocol::code;
 use cs_plugin_protocol::messages::{self as msg, HealthState, HexBytes, HidDevice, LogLevel, ToHost};
 use serde::Serialize;
@@ -142,6 +142,11 @@ impl Host {
     /// What a fryer or an oven does, whole each time.
     pub async fn appliance(&self, device: &str, state: &Appliance) {
         self.update(device, CapabilityKind::Appliance, state).await;
+    }
+
+    /// What a plug says, whole each time.
+    pub async fn switch(&self, device: &str, state: &Switch) {
+        self.update(device, CapabilityKind::Switch, state).await;
     }
 
     /// The lights of a device, whole each time.
