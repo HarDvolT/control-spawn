@@ -1,0 +1,22 @@
+[package]
+name = "cs-scene3d"
+description = "Draws the picture of a PC with its lights: a drawn case or a photo with marks. No window, no files, no network."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-model.workspace = true
+cs-scene-file = { path = "../cs-scene-file" }
+# PNG and JPEG only: a case file holds nothing else.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

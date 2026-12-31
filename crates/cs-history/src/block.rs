@@ -469,6 +469,22 @@ pub(crate) mod tests {
         assert_eq!(Block::decode(odd, &frame(odd, &[]), |_| true), Err(Damage::Content));
     }
 
+    /// Found by chance in a random test: a block's last byte was the first byte of the mark.
+    #[test]
+    fn a_lost_last_byte_that_the_next_block_brings_back_costs_the_next_one() {
+        let (hurt, next) = (0..u16::MAX)
+            .map(|n| block(Level::Quarter, 0, &[(0, 0, Some(f64::from(n)))]))
+            .find(|b| b.encode().last() == Some(&MARK[0]))
+            .map(|b| (b, block(Level::Quarter, 1, &[(0, 0, None)])))
+            .unwrap();
+        let mut bytes = hurt.encode();
+        bytes.pop();
+        bytes.extend(next.encode());
+        let found = scan(&bytes);
+        let whole: Vec<_> = found.blocks.iter().map(|(id, b)| Block::decode(*id, b, |_| true).unwrap()).collect();
+        assert_eq!(whole, [hurt]);
+        assert!(!found.damaged.is_empty());
+    }
     #[test]
     fn a_huge_length_reserves_nothing() {
         let mut bytes = MARK.to_vec();
@@ -527,8 +543,14 @@ pub(crate) mod tests {
                 bytes.extend(one);
             }
             let found: Vec<_> = scan(&bytes).blocks.iter().map(|(id, b)| Block::decode(*id, b, |_| true).unwrap()).collect();
-            let expected: Vec<_> = blocks.iter().enumerate().filter(|(n, _)| *n != hurt).map(|(_, b)| b.clone()).collect();
-            prop_assert_eq!(found, expected);
+            let without = |lost: usize| -> Vec<_> {
+                blocks.iter().enumerate().filter(|(n, _)| *n != lost).map(|(_, b)| b.clone()).collect()
+            };
+            // When a block loses its end, the start of the next one can happen to be the very same bytes. Then the hurt block
+            // is whole again and the next one is short. It still costs one block.
+            if found != without(hurt + 1) || hurt + 1 == blocks.len() {
+                prop_assert_eq!(found, without(hurt));
+            }
         }
 
         #[test]

@@ -1,0 +1,21 @@
+[package]
+name = "cs-scene-file"
+description = "Reads and checks scene.json and shared case files. No drawing, no network, and it opens no file itself."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

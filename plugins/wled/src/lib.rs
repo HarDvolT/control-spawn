@@ -1,14 +1,15 @@
-//! Builds and reads the JSON messages of WLED light controllers.
+//! WLED light controllers: their JSON messages, and the plugin that sends them.
 //!
-//! It opens nothing: no network, no file, no clock. The app sends each [`Request`] and hands the answer's body back.
+//! The messages open nothing: no network, no file, no clock. Whoever builds a [`Request`] sends it and hands the
+//! answer's body back. [`plugin`] does that.
 //! **Nothing here was tested on a real controller.** It follows WLED's public documentation:
 //! <https://github.com/wled/WLED-Docs/blob/main/docs/interfaces/json-api.md>, called "the docs" in the comments.
 //! "Unconfirmed" marks what the docs don't settle. The README lists those for the first live test.
 //!
 //! ```
-//! use controlspawn_wled::{Brightness, Change, Target, read_effects, read_light};
+//! use wled::{Brightness, Change, Target, read_effects, read_light};
 //!
-//! // The app sends each request and gets these bodies back. Made-up answers here.
+//! // Each request is sent and these bodies come back. Made-up answers here.
 //! let light = br#"{"state":{"on":true,"bri":128,"seg":[{"id":0,"start":0,"stop":30,"fx":0}]},
 //!                  "info":{"ver":"0.0.0","name":"Example","leds":{"count":30}}}"#;
 //! let light = read_light().read(light)?.with_effects(read_effects().read(br#"["Solid","Blink"]"#)?);
@@ -28,54 +29,56 @@
 //!
 //! A request of your own:
 //! ```compile_fail,E0451
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let _ = Request::<Done> { method: Method::Post, path: "/json/cfg", body: vec![], read: |_| Ok(Done) };
 //! ```
 //! ```compile_fail,E0624
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let _ = Request::<Done>::new(Method::Post, "/json/state", br#"{"psave":1}"#.to_vec(), |_| Ok(Done));
 //! ```
 //! Another body or path in a request that was built properly:
 //! ```compile_fail,E0616
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let mut request = read_light();
 //! request.body = br#"{"rb":true}"#.to_vec();
 //! ```
 //! ```compile_fail,E0616
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let mut request = read_light();
 //! request.path = "/json/cfg";
 //! ```
 //! ```compile_fail,E0594
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let request = read_light();
 //! request.body()[0] = b'{';
 //! ```
 //! A change with a field that isn't one of the four:
 //! ```compile_fail,E0599
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let _ = Change::new().psave(1);
 //! ```
 //! ```compile_fail,E0560
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let _ = Change { psave: Some(1), ..Change::new() };
 //! ```
 //! A made-up controller, to get past the check that a segment or effect exists:
 //! ```compile_fail,E0451
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! # fn f(info: Info, state: State) {
 //! let _ = Light { info, state, effects: None };
 //! # }
 //! ```
 //! Brightness 0, which would be "off" in disguise:
 //! ```compile_fail,E0423
-//! # use controlspawn_wled::*;
+//! # use wled::*;
 //! let _ = Brightness(std::num::NonZeroU8::MIN);
 //! ```
 
 mod change;
 mod light;
+mod net;
 mod pace;
+pub mod plugin;
 mod request;
 mod text;
 mod value;
