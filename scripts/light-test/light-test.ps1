@@ -179,7 +179,7 @@ if (!$me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 
 $back = $false
 $second = $null
-$wasOpen = (Find-Program $today).Count -gt 0
+$wasOpen = [bool](Find-Program $today)
 $clock.Start()
 try {
     Say ''

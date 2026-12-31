@@ -130,7 +130,7 @@ try {
     Assert (($names -join '|') -eq 'Off for the user|Off for today''s app') 'and what was off is off'
     Send-Line $test ''
     Complete-Test $test
-    Assert ((Get-Helper).Count -eq 0) 'the helper is gone too'
+    Assert (@(Get-Helper).Count -eq 0) 'the helper is gone too'
 
     Write-Host 'A fan that does not turn'
     $test = Start-UntilQuestion
@@ -160,8 +160,8 @@ try {
     $test = Start-UntilQuestion
     Send-Line $test 'y'
     Wait-Said $test 'when you are done'
-    Assert ((Get-Helper).Count -eq 1) 'there is one helper'
-    Stop-Process -Id (Get-Helper)[0].ProcessId -Force
+    Assert (@(Get-Helper).Count -eq 1) 'there is one helper'
+    Stop-Process -Id (@(Get-Helper)[0].ProcessId) -Force
     Wait-Said $test 'helper closed by itself'
     Complete-Test $test
 
