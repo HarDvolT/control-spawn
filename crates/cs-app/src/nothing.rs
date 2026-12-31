@@ -4,6 +4,7 @@ use std::fmt::Debug;
 
 use serde_json::json;
 
+use crate::health::Service;
 use crate::lighting;
 use crate::state::State;
 
@@ -58,7 +59,7 @@ const UNFOUND: &[&str] = &["lamp", "lamps", "bulb", "router", "fryer"];
 pub(crate) fn states() -> [State; 2] {
     let core = json!({ "devices": [], "plugins": [], "lights": {
         "on": false, "look": { "effect": "Static", "color": "#FF5A1F", "speed": 1.0, "brightness": 1.0 } } });
-    let mut alone = State { core: serde_json::from_value(core).ok(), alone: true, ..State::default() };
+    let mut alone = State { core: serde_json::from_value(core).ok(), service: Service::Absent, ..State::default() };
     assert!(alone.core.is_some(), "the made-up news of the core can't be read");
     lighting::use_core(&mut alone);
     [State::default(), alone]

@@ -1,25 +1,27 @@
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Button, Slider, Switch } from "parts.slint";
 import { ColourPicker } from "lighting.slint";
+import { EmptyCard, EmptyRow } from "health.slint";
 
 // A thing in the room. Its place is in the picture's own 1440 by 1040, and without a width it has none.
-export struct DeviceRow { name: string, value: string, trouble: bool, x: float, y: float, width: float, height: float }
+export struct DeviceRow { name: string, value: string, trouble: bool, dim: bool, x: float, y: float, width: float, height: float }
 export struct LineRow { name: string, value: string }
 export struct PanelRow {
     name: string, says: string, source: string, note: string, big: string, unit: string, bars: int, lines: [LineRow],
     pc: bool, lamp: bool, on: bool, brightness: float, colour: color, code: string, hue: float, matches: bool,
-    can-match: bool, can-turn-off: bool, asks: bool,
+    can-match: bool, can-turn-off: bool, asks: bool, dim: bool, can-retry: bool,
 }
 
 // The thing itself is the button, with its name above it.
 component Tag inherits Rectangle {
     in property <DeviceRow> device;
     in property <bool> on;
+    in property <length> floor; // the label stays under the banner
     callback chosen();
     x: Stage.x + root.device.x * Stage.scale * 1px;
-    y: Stage.y + root.device.y * Stage.scale * 1px - 86px;
+    y: max(root.floor, Stage.y + root.device.y * Stage.scale * 1px - 86px);
     width: root.device.width * Stage.scale * 1px;
-    height: root.device.height * Stage.scale * 1px + 86px;
+    height: Stage.y + (root.device.y + root.device.height) * Stage.scale * 1px - self.y;
     accessible-role: radio-button;
     accessible-label: root.device.name + ", " + root.device.value;
     accessible-checkable: true;
@@ -47,6 +49,8 @@ component Tag inherits Rectangle {
                 font-size: 14px;
                 horizontal-alignment: center;
                 color: root.on ? #4B5164 : root.device.trouble ? Look.bad : Look.muted;
+                // Not on the white label: faded there, it can't be read.
+                opacity: root.device.dim && !root.on ? 0.7 : 1;
             }
         }
         if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: #fff; }
@@ -63,6 +67,9 @@ component Tag inherits Rectangle {
 
 export component DevicesPage inherits Rectangle {
     in property <bool> low;
+    in property <length> top; // under the tabs, and under the banner when there is one
+    in property <EmptyRow> empty;
+    callback retry();
     in property <bool> desk;
     in property <[DeviceRow]> devices;
     in property <int> picked; // -1 is none
@@ -86,34 +93,25 @@ export component DevicesPage inherits Rectangle {
         for device[i] in root.devices: Rectangle {
             if device.width > 0: Tag {
                 device: device;
+                floor: root.top;
                 on: root.picked == i;
                 chosen => { root.pick(i); }
             }
         }
     }
 
-    if root.desk && root.devices.length == 0: Glass {
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        width: 480px;
-        height: nothing.preferred-height;
-        nothing := VerticalLayout {
-            padding: 32px;
-            spacing: 12px;
-            Label { text: "Nothing on your desk yet"; font-size: 24px; font-weight: 500; }
-            Label {
-                text: "A mouse that Control Spawn knows shows up here by itself when you move it. Keyboards, headsets and other mice come later.";
-                font-size: 16px;
-                color: Look.soft;
-                wrap: word-wrap;
-                overflow: clip;
-            }
-        }
+    // In the room it stands aside: the PC is in the middle of it.
+    if root.empty.button != "" && root.picked < 0: EmptyCard {
+        x: root.desk ? (root.width - self.width) / 2 : root.width - self.width - 32px;
+        y: root.desk ? (root.height - self.height) / 2 : root.top;
+        width: root.desk ? 480px : 300px;
+        empty: root.empty;
+        act => { root.open-page(root.empty.page); }
     }
 
     Glass {
         x: 32px;
-        y: root.low ? 84px : 104px;
+        y: root.top;
         width: halves.preferred-width;
         height: 56px;
         border-radius: 18px;
@@ -127,7 +125,7 @@ export component DevicesPage inherits Rectangle {
 
     if root.picked >= 0: Glass {
         x: root.width - self.width - 32px;
-        y: root.low ? 84px : 104px;
+        y: root.top;
         width: 340px;
         height: root.height - self.y - 28px;
         TouchArea { }
@@ -145,6 +143,7 @@ export component DevicesPage inherits Rectangle {
                 if root.panel.lamp: Switch { name: root.panel.name; on: root.panel.on; flipped(on) => { root.power(on); } }
             }
             if root.panel.bars >= 0: HorizontalLayout {
+                opacity: root.panel.dim ? 0.55 : 1;
                 alignment: start;
                 spacing: 9px;
                 height: root.low ? 60px : 110px;
@@ -161,6 +160,7 @@ export component DevicesPage inherits Rectangle {
                 }
             }
             if root.panel.big != "": HorizontalLayout {
+                opacity: root.panel.dim ? 0.55 : 1;
                 alignment: start;
                 spacing: 8px;
                 Label { text: root.panel.big; font-size: 56px; font-weight: 300; letter-spacing: -2px; }
@@ -202,6 +202,7 @@ export component DevicesPage inherits Rectangle {
                 turned(h) => { root.hue(h); }
             }
             for line in root.panel.lines: HorizontalLayout {
+                opacity: root.panel.dim ? 0.55 : 1;
                 Label { text: line.name; font-size: 16px; color: Look.muted; horizontal-stretch: 1; }
                 Label { text: line.value; font-size: 16px; font-weight: 500; }
             }
@@ -209,6 +210,7 @@ export component DevicesPage inherits Rectangle {
             if root.panel.note != "": Label { text: root.panel.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             if root.panel.pc: Button { text: "Readings and history"; clicked => { root.open-page(6); } }
             if root.panel.pc: Button { text: "Open Lighting"; clicked => { root.open-page(3); } }
+            if root.panel.can-retry: Button { text: "Retry"; main: true; clicked => { root.retry(); } }
             if root.panel.can-turn-off && !root.panel.asks: Button { text: "Turn off"; clicked => { root.ask-off(); } }
             if root.panel.asks: Label { text: "Turn it off? You can only turn it on at the plug or in its own app."; font-size: 16px; wrap: word-wrap; overflow: clip; }
             // Cancel is where the first button was, so a double click turns nothing off.
