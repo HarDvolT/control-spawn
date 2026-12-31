@@ -237,7 +237,6 @@ impl Hub {
         Ok(())
     }
 
-<<<<<<< HEAD
     /// Before any device: who was in control, and what the lamps showed.
     pub fn restore(&mut self, saved: Saved) {
         self.remembered = saved.lamps.into_iter().map(|(id, lamp)| (id, lamp.into())).collect();
@@ -257,7 +256,8 @@ impl Hub {
         let others = self.remembered.iter().map(|(id, memory)| (id, memory.kept()));
         let lamps = known.chain(others).filter(|(_, lamp)| *lamp != Remembered::default());
         standing::write(self.control.standing(), self.control.scene_rule(), lamps, &self.unused)
-=======
+    }
+
     /// What the user should know. The hub only passes them on.
     pub fn notes(&mut self, notes: Vec<String>) {
         self.changed |= self.notes != notes;
@@ -267,7 +267,6 @@ impl Hub {
     /// As the user knows the plugin.
     pub fn name_of(&self, plugin: &PluginId) -> &str {
         self.plugins.get(plugin).map_or("a plugin", |known| known.name.as_str())
->>>>>>> origin/main
     }
 
     /// The scenes the window can show. The hub only passes them on.

@@ -19,17 +19,10 @@ use crate::rules::{Journal, SavedRules};
 use crate::scenes::{SavedScenes, check_name};
 use crate::standing;
 
-<<<<<<< HEAD
-/// Far more than [`SavedScenes`] can hold of its own.
-const LONGEST_SCENES: u64 = 1024 * 1024;
-/// The same for `control.json`.
-const LONGEST_CONTROL: u64 = 1024 * 1024;
-=======
 /// Far more than any of our files can hold of its own.
 const LONGEST: u64 = 1024 * 1024;
 /// Behind the name of a file that is damaged.
 const ASIDE: [&str; 3] = ["damaged", "damaged-2", "damaged-3"];
->>>>>>> origin/main
 
 /// Locks a text for this account. On Windows that is Windows' own key.
 pub trait Vault: Send + Sync {
@@ -306,21 +299,18 @@ impl Store {
         save(&self.folder.join("rules.json"), text.as_bytes())
     }
 
-    /// Who is in control. No file is nobody. One that is damaged as a whole is set aside as `control.damaged`. An error
-    /// means that it couldn't be read, or is from another version, and it mustn't be written.
+    /// Who is in control. No file is nobody. One from another version is an error: it stays where it is.
     pub fn control(&self) -> io::Result<standing::Saved> {
-        let file = self.folder.join("control.json");
-        let Some(text) = read_up_to(&file, LONGEST_CONTROL)? else { return Ok(standing::Saved::default()) };
-        let whole = Some(&text).filter(|text| text.len() as u64 <= LONGEST_CONTROL);
-        let value = whole.and_then(|text| serde_json::from_slice(text).ok()).unwrap_or_default();
-        match standing::Saved::read(value) {
-            Ok(saved) => Ok(saved),
-            Err(standing::Unread::OtherVersion) => Err(io::Error::other("control.json is from another version")),
-            Err(standing::Unread::Damaged) => {
-                fs::rename(&file, file.with_extension("damaged"))?;
-                Ok(standing::Saved::default())
+        let now = "Your lamps stay as they are, and nobody is in control of them.";
+        let control = self.load(&self.folder.join("control.json"), "Who set each of your lamps", now, |text| {
+            // What isn't JSON reads as null, which is damage.
+            match standing::Saved::read(serde_json::from_slice(text).unwrap_or_default()) {
+                Ok(saved) => Ok(Some(saved)),
+                Err(standing::Unread::OtherVersion) => Err(io::Error::other("control.json is from another version")),
+                Err(standing::Unread::Damaged) => Ok(None),
             }
-        }
+        });
+        control.map(Option::unwrap_or_default)
     }
 
     pub fn save_control(&self, control: &Value) -> io::Result<()> {
@@ -388,14 +378,10 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text))
 }
 
-<<<<<<< HEAD
 fn write_control(folder: &Path, control: &Value) -> io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(control)?;
-    if bytes.len() as u64 > LONGEST_CONTROL {
-        return Err(io::Error::other("there is too much in control.json"));
-    }
-    replace(&folder.join("control.json"), &bytes)
-=======
+    save(&folder.join("control.json"), &serde_json::to_vec_pretty(control)?)
+}
+
 /// Gives a damaged file another name, and says which. Three are kept, then the oldest makes way.
 fn set_aside(file: &Path) -> io::Result<String> {
     let written = |to: &PathBuf| fs::metadata(to).and_then(|there| there.modified()).ok();
@@ -412,7 +398,6 @@ fn save(file: &Path, bytes: &[u8]) -> io::Result<()> {
         return Err(io::Error::other("there is too much in it"));
     }
     replace(file, bytes)
->>>>>>> origin/main
 }
 
 /// The old file stays whole until the new one is, also when the power goes.
