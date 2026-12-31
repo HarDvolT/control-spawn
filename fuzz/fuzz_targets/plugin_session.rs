@@ -11,6 +11,7 @@ use std::time::Duration;
 use control_spawn_fuzz::assert_shown;
 use cs_ipc::line::MAX_LINE;
 use cs_ipc::rpc::{Message, RpcError};
+use cs_model::zones::{MOST_LIGHTS, MOST_ZONES};
 use cs_model::{CapabilityKind, DeviceId, LightSet, PluginId};
 use cs_plugin_host::{Allowed, Ask, Event, Session};
 use cs_plugin_protocol::{code, limits};
@@ -82,6 +83,14 @@ impl Seen {
                 assert!(state.set_to_celsius().is_none_or(|heat| heat <= 400));
                 assert!(state.minutes_left().is_none_or(|left| left <= 2 * 24 * 60));
             }
+            Event::Zones { device, state } => {
+                assert!(self.devices.contains(&device));
+                assert!(state.zones().len() <= MOST_ZONES && state.lights() <= MOST_LIGHTS);
+            }
+            Event::Switch { device, state } => {
+                assert!(self.devices.contains(&device));
+                assert!(state.watts().is_none_or(|w| w <= 100_000));
+            }
             Event::Happened { event, device } => {
                 assert_shown(&event, 80);
                 assert!(device.is_none_or(|d| self.devices.contains(&d)));
@@ -115,6 +124,7 @@ fn answer(ask: &Ask) -> Value {
         Ask::SecretGet(_) => json!({ "value": "made-up-secret" }),
         Ask::HidList => json!({ "devices": [] }),
         Ask::HidRequest(_) => json!({ "message": "00" }),
+        Ask::Service(_) => json!({ "received": "00" }),
         Ask::SecretSet(_) | Ask::Notify(_) => json!({}),
     }
 }
@@ -130,10 +140,12 @@ fuzz_target!(|data: &[u8]| {
             CapabilityKind::Pointer,
             CapabilityKind::Network,
             CapabilityKind::Appliance,
+            CapabilityKind::Zones,
         ],
         secrets: BTreeSet::from(["token".to_owned()]),
         notifications: true,
         hid: true,
+        service: true,
     };
     let set: LightSet = serde_json::from_value(json!({ "on": true })).expect("a change");
     let mut now = Duration::ZERO;
