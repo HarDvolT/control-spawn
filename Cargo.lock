@@ -1069,6 +1069,7 @@ dependencies = [
 name = "cs"
 version = "0.0.0"
 dependencies = [
+ "cs-import",
  "cs-ipc",
  "cs-model",
  "cs-plugin-host",
