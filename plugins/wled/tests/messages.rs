@@ -1,11 +1,12 @@
 //! Every answer here is made up from the field lists in WLED's public documentation. None was recorded from a device.
+#![allow(clippy::unwrap_used)] // Clippy lets #[test] functions unwrap, but not the helpers beside them.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use controlspawn_wled::*;
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use wled::*;
 
 fn bytes(value: &Value) -> Vec<u8> {
     value.to_string().into_bytes()
@@ -411,9 +412,8 @@ fn one_request_at_a_time_with_a_pause() {
 #[test]
 fn the_latest_change_wins() {
     let (light, mut changes) = (light(), Changes::new());
-    let next = |changes: &mut Changes| -> Value {
-        serde_json::from_slice(changes.take(&light).unwrap().unwrap().body()).unwrap()
-    };
+    let next =
+        |changes: &mut Changes| -> Value { serde_json::from_slice(changes.take(&light).unwrap().unwrap().body()).unwrap() };
     let bri = |b| Change::new().brightness(Brightness::new(b).unwrap());
     for b in 1..=200 {
         changes.push(Target::WholeLight, bri(b));
@@ -474,8 +474,7 @@ fn anything() -> impl Strategy<Value = Value> {
         any::<f64>().prop_map(Value::from),
         any::<String>().prop_map(Value::from),
     ];
-    let names =
-        "state|info|on|bri|seg|id|start|stop|col|fx|sel|mainseg|ver|name|leds|count|seglc|rgbw|fxcount|error|success";
+    let names = "state|info|on|bri|seg|id|start|stop|col|fx|sel|mainseg|ver|name|leds|count|seglc|rgbw|fxcount|error|success";
     leaf.prop_recursive(6, 200, 12, move |inner| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..12).prop_map(Value::from),

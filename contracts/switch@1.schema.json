@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "switch@1",
+  "description": "A plug that can only be turned off: there may be a heater behind it. A field that is missing from the state is unknown. switch.off names the device and nothing else.",
+  "$defs": {
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": { "type": "boolean" },
+        "watts": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "What it draws now" },
+        "celsius": { "type": "integer", "minimum": -50, "maximum": 200, "description": "How hot the plug itself is" }
+      }
+    },
+    "off": {
+      "description": "The parameters of switch.off. There is no way to say on",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device"],
+      "properties": {
+        "device": { "type": "string" }
+      }
+    }
+  },
+  "$ref": "#/$defs/state"
+}

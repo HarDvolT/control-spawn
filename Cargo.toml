@@ -1,7 +1,7 @@
 # Control Spawn 2 in Rust. The plan is in docs/rust/. The C# app beside it is still the one that ships.
 [workspace]
 resolver = "3"
-members = ["crates/*", "plugins/logitech", "plugins/mihome", "plugins/openrgb", "plugins/yeelight", "plugins/zlt"]
+members = ["crates/*", "plugins/logitech", "plugins/mihome", "plugins/openrgb", "plugins/wled", "plugins/yeelight", "plugins/zlt"]
 # A plugin may be a project of its own. Ours join `members` one by one when they are ready.
 exclude = ["plugins"]
 
@@ -16,6 +16,7 @@ publish = false
 
 [workspace.dependencies]
 cs-device-protocols = { path = "crates/cs-device-protocols" }
+cs-import = { path = "crates/cs-import" }
 cs-ipc = { path = "crates/cs-ipc" }
 cs-lighting = { path = "crates/cs-lighting" }
 cs-model = { path = "crates/cs-model" }
@@ -31,6 +32,8 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 thiserror = "2.0.27"
 tokio = { version = "1.55.1", default-features = false }
+# Only deflate: a case file needs no other packing and no passwords.
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 # Only cs-hw-pawnio, cs-hw-adl and cs-win may opt out. scripts/check-rust-policy.py checks that.
