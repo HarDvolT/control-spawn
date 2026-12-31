@@ -335,6 +335,8 @@ fn work(data: PathBuf, on: Option<bool>, jobs: &mpsc::Receiver<Job>) {
 
 #[cfg(test)]
 mod tests {
+    use cs_ipc::history::Keep;
+
     use super::*;
     use crate::store::{Store, Vault};
 
@@ -526,5 +528,18 @@ mod tests {
         assert_eq!(list.series, [battery()]);
         drop(recorder);
         assert_eq!(folder.files().len(), 2);
+    }
+
+    #[test]
+    fn the_thread_doesn_t_write_over_a_choice_that_couldn_t_be_read() {
+        let folder = Folder::new("thread-unread");
+        let file = folder.0.join("history.json");
+        fs::write(&file, "left").unwrap();
+        let recorder = Recorder::start(folder.0.clone(), None).unwrap();
+        let (answer, answered) = oneshot::channel();
+        recorder.ask(Ask::KeepHistory(Keep { on: true }), answer);
+        assert!(answered.blocking_recv().unwrap().is_err());
+        drop(recorder);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "left");
     }
 }

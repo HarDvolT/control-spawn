@@ -402,11 +402,7 @@ fn purpose(plugin: &PluginId, name: &str) -> String {
 }
 
 /// None when there is no file. Never takes more than one byte beyond `longest`.
-<<<<<<< HEAD
 pub(crate) fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
-    let open = match File::open(file) {
-=======
-fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     let mut open = File::open(file);
     for _ in 0..5 {
         // Windows' words for a file that another program has open, such as a virus scanner: 32 and 33.
@@ -417,7 +413,6 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
         open = File::open(file);
     }
     let open = match open {
->>>>>>> 93445940ffb0783ba22b8d8193de03cef4ddf8bf
         Ok(open) => open,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -427,15 +422,13 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text))
 }
 
-<<<<<<< HEAD
-/// Read by [`Store::keeps_history`], and written from the history's own thread.
+/// Read by [`Store::keeps_history`], and written from the history's own thread. Only for a caller that could read the
+/// file: [`Store::keeps_history`] stops at an error, and [`crate::history::Keeper`] refuses after one. What is written
+/// is far below [`LONGEST`].
 pub(crate) fn save_keeps_history(folder: &Path, on: bool) -> io::Result<()> {
-    save(&folder.join("history.json"), &serde_json::to_vec(&json!({ "on": on }))?)
+    replace(&folder.join("history.json"), &serde_json::to_vec(&json!({ "on": on }))?)
 }
 
-fn write_control(folder: &Path, control: &Value) -> io::Result<()> {
-    save(&folder.join("control.json"), &serde_json::to_vec_pretty(control)?)
-=======
 fn locked(unread: &Mutex<BTreeSet<PathBuf>>) -> MutexGuard<'_, BTreeSet<PathBuf>> {
     unread.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -454,7 +447,6 @@ fn save_unless_unread(unread: &Mutex<BTreeSet<PathBuf>>, file: &Path, bytes: &[u
 
 fn write_control(unread: &Mutex<BTreeSet<PathBuf>>, folder: &Path, control: &Value) -> io::Result<()> {
     save_unless_unread(unread, &folder.join("control.json"), &serde_json::to_vec_pretty(control)?)
->>>>>>> 93445940ffb0783ba22b8d8193de03cef4ddf8bf
 }
 
 /// Gives a damaged file another name, and says which. Three are kept, then the oldest makes way.
