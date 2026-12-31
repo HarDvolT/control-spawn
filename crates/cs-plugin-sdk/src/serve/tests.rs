@@ -85,6 +85,70 @@ async fn wrong_commands_get_an_error_and_the_plugin_goes_on() {
     app.plugin.await.unwrap().unwrap();
 }
 
+/// A plug that notes what it was told, and a lamp as slow as [`Slow`].
+struct Plug(mpsc::UnboundedSender<String>);
+
+impl Plugin for Plug {
+    const CAPABILITIES: &'static [CapabilityKind] = &[CapabilityKind::Switch, CapabilityKind::Light];
+    async fn discover(&mut self, _: &Host) -> Result<()> {
+        Ok(())
+    }
+    async fn light(&mut self, _: &Host, _: &str, _: LightSet) -> Result<()> {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        Ok(())
+    }
+    async fn switch_off(&mut self, _: &Host, device: &str) -> Result<()> {
+        let _ = self.0.send(device.into());
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plug_is_turned_off_and_nothing_can_say_on() {
+    let (told, mut offs) = mpsc::unbounded_channel();
+    let mut app = App::start(Plug(told));
+    app.hello(1).await;
+    let command = json!({"device":"p","capability":"switch@1","action":"set","args":{"on":true}});
+    for (method, params) in [
+        ("switch.off", json!({"device":"p","on":true})),
+        ("switch.off", json!({"on":true})),
+        ("switch.on", json!({"device":"p"})),
+        ("device.command", command),
+    ] {
+        app.says(json!({"id":2,"method":method,"params":params})).await;
+        assert!(app.hears().await["error"]["code"].is_i64(), "{method} {params}");
+    }
+    app.says(json!({"id":3,"method":"switch.off","params":{"device":"p"}})).await;
+    assert_eq!(app.hears().await["result"], json!({}));
+    assert_eq!((offs.try_recv().ok().as_deref(), offs.try_recv().ok()), (Some("p"), None), "only the last one");
+}
+
+/// The host has long told the person that it didn't work.
+#[tokio::test(start_paused = true)]
+async fn a_switch_off_that_waited_too_long_is_dropped() {
+    let (told, mut offs) = mpsc::unbounded_channel();
+    let mut app = App::start(Plug(told));
+    app.hello(1).await;
+    let args = json!({"device":"p","capability":"light@1","action":"set","args":{"on":true}});
+    app.says(json!({"id":2,"method":"device.command","params":args})).await;
+    app.says(json!({"id":3,"method":"switch.off","params":{"device":"p"}})).await;
+    assert_eq!(app.hears().await["id"], 2);
+    let late = app.hears().await;
+    assert_eq!(late["id"], 3);
+    assert!(late["error"]["message"].as_str().unwrap().contains("busy"), "{late}");
+    assert!(offs.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plugin_without_its_own_switch_off_refuses() {
+    let mut app = App::start(Slow);
+    app.hello(1).await;
+    let add = app.hears().await;
+    app.says(json!({"id":add["id"],"result":{"device":"com.example.slow:1"}})).await;
+    app.says(json!({"id":2,"method":"switch.off","params":{"device":"1"}})).await;
+    assert_eq!(app.hears().await["error"]["code"], cs_plugin_protocol::code::NOT_ALLOWED);
+}
+
 /// The host counts 20 requests and 100 notifications in a second, and ends a plugin that doesn't stop.
 #[tokio::test(start_paused = true)]
 async fn the_kit_keeps_a_chatty_plugin_inside_the_limits() {

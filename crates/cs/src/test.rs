@@ -519,6 +519,7 @@ impl Talk {
                 | Event::Pointer { .. }
                 | Event::Network { .. }
                 | Event::Zones { .. }
+                | Event::Switch { .. }
                 | Event::Appliance { .. }
                 | Event::Happened { .. } => {}
             }

@@ -1,7 +1,8 @@
 //! The JSON Schemas in `contracts/` and the Rust types must say the same thing.
 
-use cs_model::{Appliance, Battery, CapabilityKind, LightSet, LightState, Network, Pointer, Zones};
+use cs_model::{Appliance, Battery, CapabilityKind, LightSet, LightState, Network, Pointer, Switch, Zones};
 use cs_plugin_protocol::manifest::{Manifest, Trust};
+use cs_plugin_protocol::messages::SwitchOff;
 use jsonschema::Validator;
 use serde_json::{Value, json};
 
@@ -104,6 +105,36 @@ fn readings() {
         (json!({ "part": "memory", "zones": vec![json!({ "name": "a", "lights": 1 }); 65] }), false),
     ];
     agree(&zones, |v| serde_json::from_value::<Zones>(v.clone()).is_ok(), &cases);
+}
+
+#[test]
+fn switch() {
+    let switch = schema(include_str!("../../../contracts/switch@1.schema.json"));
+    let state = jsonschema::validator_for(&switch).unwrap();
+    let mut only_off = switch.clone();
+    only_off["$ref"] = json!("#/$defs/off");
+    let off = jsonschema::validator_for(&only_off).unwrap();
+    let cases = [
+        (json!({}), true),
+        (json!({ "on": false, "watts": 0, "celsius": -50 }), true),
+        (json!({ "on": true, "watts": 100_000, "celsius": 200 }), true),
+        (json!({ "watts": 100_001 }), false),
+        (json!({ "watts": -1 }), false),
+        (json!({ "watts": 4.5 }), false),
+        (json!({ "celsius": -51 }), false),
+        (json!({ "celsius": 201 }), false),
+        (json!({ "on": "off" }), false),
+        (json!({ "set": true }), false),
+    ];
+    agree(&state, |v| serde_json::from_value::<Switch>(v.clone()).is_ok(), &cases);
+    let cases = [
+        (json!({ "device": "plug" }), true),
+        (json!({}), false),
+        (json!({ "on": true }), false),
+        (json!({ "device": "plug", "on": true }), false),
+        (json!({ "device": "plug", "on": false }), false),
+    ];
+    agree(&off, |v| serde_json::from_value::<SwitchOff>(v.clone()).is_ok(), &cases);
 }
 
 #[test]

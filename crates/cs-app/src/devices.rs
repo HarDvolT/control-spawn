@@ -31,6 +31,8 @@ pub struct Panel {
     pub note: &'static str,
     pub source: &'static str,
     pub lamp: Option<LampPanel>,
+    /// The plug that "Turn off" is offered for.
+    pub plug: Option<DeviceId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +94,46 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
         device
     });
     let router = the_router(state);
-    lamps.chain(appliances(state)).chain(router).collect()
+    lamps.chain(appliances(state)).chain(router).chain(plugs(state)).collect()
+}
+
+/// Only plugins know plugs. One that is also a lamp or a fryer is shown as that.
+fn plugs(state: &State) -> impl Iterator<Item = Device> {
+    let devices = state.core.iter().flat_map(|core| &core.devices);
+    devices
+        .filter(|d| d.capabilities.contains(&CapabilityKind::Switch))
+        .filter(|d| !is_lamp(d) && !d.capabilities.contains(&CapabilityKind::Appliance))
+        .map(plug)
+}
+
+fn plug(device: &wire::Device) -> Device {
+    let here = is_here(device);
+    // What it said before it went away may not be true any more.
+    let state = device.switch.filter(|_| here).unwrap_or_default();
+    let words = match state.on {
+        _ if !here => "Not responding",
+        Some(true) => "On",
+        Some(false) => "Off",
+        None => "Connected",
+    };
+    let value = match state.watts() {
+        Some(watts) if state.on != Some(false) => format!("{watts} W"),
+        _ => words.into(),
+    };
+    Device {
+        thing: Thing::Box,
+        row: Row { icon: Icon::Plug, name: device.name.clone(), note: String::new(), value, colour: Rgb::DARK, trouble: !here },
+        colours: vec![if here { READY } else { Rgb::DARK }],
+        panel: Panel {
+            says: device.reason.clone().filter(|_| !here).unwrap_or_else(|| words.into()),
+            lines: state.celsius().map(|c| ("Plug temperature", format!("{c} °C"))).into_iter().collect(),
+            big: state.watts().map(|watts| (watts.to_string(), "watts")),
+            note: "Control Spawn can turn it off, never on.",
+            source: "Through a plugin",
+            plug: (here && state.on != Some(false)).then(|| device.id.clone()),
+            ..Panel::default()
+        },
+    }
 }
 
 /// Ours when a plugin reads one of the same name, or when nobody else does.
@@ -414,6 +455,7 @@ fn router(router: &Router, state: &State, source: &'static str) -> Device {
                 note: "Readings only. Control Spawn never changes your router.",
                 source,
                 lamp: None,
+                plug: None,
             }
         } else {
             Panel { says: "Not responding".into(), source, ..Panel::default() }
@@ -574,6 +616,33 @@ mod tests {
 
         let room = core("offline", "online");
         assert_eq!((room.len(), room[1].panel.source), (3, "Through today's app"), "whoever reaches it");
+    }
+
+    #[test]
+    fn a_plug_says_what_it_draws_and_can_only_go_off() {
+        let room = |health: &str, switch: serde_json::Value| {
+            let device = json!({ "id": "com.example.plug:1", "name": "Kettle plug", "capabilities": ["switch@1"],
+                "health": health, "switch": switch });
+            let core = json!({ "devices": [device], "plugins": [] });
+            let state = State { core: Some(serde_json::from_value(core).unwrap()), ..State::default() };
+            in_the_room(&state).remove(0)
+        };
+        let id: DeviceId = "com.example.plug:1".parse().unwrap();
+        let on = room("online", json!({ "on": true, "watts": 1800, "celsius": 41 }));
+        assert_eq!((on.thing, on.row.value.as_str(), on.panel.says.as_str()), (Thing::Box, "1800 W", "On"));
+        assert_eq!(on.panel.big, Some(("1800".into(), "watts")));
+        assert_eq!(on.panel.lines, [("Plug temperature", "41 °C".to_owned())]);
+        assert_eq!(on.panel.plug, Some(id.clone()));
+
+        let off = room("online", json!({ "on": false, "watts": 0 }));
+        assert_eq!((off.row.value.as_str(), off.panel.plug), ("Off", None));
+
+        let silent = room("online", json!({}));
+        assert_eq!((silent.row.value.as_str(), silent.panel.big, silent.panel.plug), ("Connected", None, Some(id)));
+
+        let away = room("offline", json!({ "on": true, "watts": 1800 }));
+        assert_eq!((away.row.value.as_str(), away.row.trouble), ("Not responding", true));
+        assert_eq!((away.panel.big, away.panel.plug), (None, None), "an old reading isn't shown as if it were now");
     }
 
     #[test]
