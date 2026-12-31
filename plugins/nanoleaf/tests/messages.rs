@@ -2,7 +2,7 @@
 // The helpers outside the tests may unwrap too.
 #![allow(clippy::unwrap_used)]
 
-use controlspawn_nanoleaf::*;
+use nanoleaf::*;
 use proptest::prelude::*;
 
 fn token() -> Token {
