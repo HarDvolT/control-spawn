@@ -2,7 +2,7 @@
 //! picture stands still for now and shows an effect with several colours by spreading them over the parts.
 
 use cs_ipc::core::{Ask, EveryPart, Health, LightPart, Lights, LightsLook, PartLook};
-use cs_model::Place;
+use cs_model::{PartKind, Place};
 
 use crate::scene::{Colours, LIGHTS, Light, Rgb};
 use crate::state::{LightDevice, Lighting, Look, State};
@@ -90,6 +90,11 @@ pub fn of_core(state: &State) -> Option<&Lights> {
 /// Whether the core has found no lights for this part.
 pub fn missing(state: &State, part: Light) -> bool {
     of_core(state).is_some_and(|lights| !lights.parts.contains(&named(part)))
+}
+
+/// Whether this part has lights that keep the colours they have, whatever is picked.
+pub fn left_alone(state: &State, part: Light) -> bool {
+    of_core(state).is_some_and(|lights| lights.left_alone.contains(&named(part)))
 }
 
 /// Puts the core's looks in the place of today's.
@@ -182,6 +187,7 @@ pub struct Found {
 /// Real parts, by the names they give themselves. The six of the picture are what today's app makes of them.
 pub fn found(state: &State) -> Vec<Found> {
     let devices = state.core.iter().flat_map(|core| &core.devices);
+    let spares_memory = left_alone(state, Light::Memory);
     let parts = devices.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == Place::Lighting);
     let found = parts.map(|device| {
         let here = matches!(device.health, Health::Online | Health::Slow);
@@ -193,6 +199,7 @@ pub fn found(state: &State) -> Vec<Found> {
                 };
                 // A connector says 0 until somebody told OpenRGB what hangs on it. Often that is nothing.
                 match zones.zones().iter().filter(|zone| zone.lights == 0).count() {
+                    0 if spares_memory && zones.part == PartKind::Memory => format!("{lights}, own colours for now"),
                     0 => lights,
                     1 => format!("{lights}, one free connector"),
                     free => format!("{lights}, {free} free connectors"),
@@ -354,6 +361,11 @@ mod tests {
         use_core(&mut state);
         assert_eq!(blue_of(&state), [31, 31, 255, 31, 31, 31]);
         assert!(missing(&state, Light::Radiator) && !missing(&state, Light::Pump));
+        assert!(!PARTS.iter().any(|part| left_alone(&state, *part)));
+        let lights = state.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap();
+        lights.left_alone.push(LightPart::Memory);
+        assert!(left_alone(&state, Light::Memory));
+        assert_eq!(found(&state).iter().filter(|found| found.words.ends_with("own colours for now")).count(), 2);
 
         let dimmer = Change { brightness: Some(0.5), ..Change::default() };
         let half = |look: &LightsLook| LightsLook { brightness: 0.5, ..look.clone() };

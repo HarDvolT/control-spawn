@@ -157,7 +157,19 @@ fn nothing_is_sent_that_a_device_would_save() {
     let settings = client.devices()[0].modes[0].settings.clone();
     assert_eq!(client.set_mode(0, 0, settings), Err(Error::SavesToDevice));
     assert_eq!(client.set_direct_mode(0).unwrap(), packet(0, 1100, &[]));
-    assert!(client.set_colors(0, &light).is_ok());
+    // Only OpenRGB itself can say that it switched.
+    for (active, colours) in [(0, Err(Error::SavesToDevice)), (1, Ok(()))] {
+        assert_eq!(client.set_colors(0, &light), Err(Error::SavesToDevice));
+        assert_eq!(client.check(0).unwrap(), packet(0, 1, &3u32.to_le_bytes()));
+        assert_eq!(client.set_colors(0, &light), Err(Error::NoDeviceList), "the answer isn't there yet");
+        let answer = packet(0, 1, &board(&[static_saves, DIRECT], active, &[(1, 1, 1)]));
+        assert_eq!(client.receive(&answer).unwrap().events, [Event::Checked { device: 0 }]);
+        assert_eq!(client.set_colors(0, &light).map(drop), colours);
+    }
+
+    // An older OpenRGB says that it switched, and the device stays in its mode.
+    let mut client = try_connected(5, &[board(&[static_saves, DIRECT], 0, &[(1, 1, 1)])]).unwrap();
+    assert_eq!(client.set_direct_mode(0), Err(Error::SavesToDevice));
 
     // OpenRGB would pick a mode that saves.
     for modes in [&[static_saves][..], &[("Direct", 1 << 5 | SAVES), DIRECT], &[("Direct", SAVES), static_saves]] {
@@ -169,6 +181,32 @@ fn nothing_is_sent_that_a_device_would_save() {
     let mut client = with(&[("Rainbow", SAVES)], 0);
     let _ = client.set_direct_mode(0).unwrap();
     assert_eq!(client.set_colors(0, &light), Err(Error::SavesToDevice));
+}
+
+#[test]
+fn a_device_is_looked_at_again() {
+    let one = |lights| packet(0, 1, &board(&[DIRECT], 0, &[(lights, lights, lights)]));
+    let mut client = connected(&[board(&[DIRECT], 0, &[(1, 1, 1)])]);
+    let _ = client.check(0).unwrap();
+    assert!(client.reply_timeout().is_some());
+    assert_eq!(client.check(0), Err(Error::NoDeviceList), "one at a time");
+    assert_eq!(client.receive(&one(1)).unwrap().events, [Event::Checked { device: 0 }]);
+    assert_eq!((client.devices().len(), client.reply_timeout()), (1, None));
+    // Another device has the number now, so nothing of the list is right.
+    let _ = client.check(0).unwrap();
+    assert_eq!(client.receive(&one(2)).unwrap().events, [Event::ListChanged]);
+    assert!(client.devices().is_empty());
+
+    // The list changes while we wait. The answer that is still to come is about the old one.
+    let mut client = connected(&[board(&[DIRECT], 0, &[(1, 1, 1)])]);
+    let _ = client.check(0).unwrap();
+    assert_eq!(client.receive(&packet(0, 100, &[])).unwrap().events, [Event::ListChanged]);
+    assert!(client.receive(&one(1)).unwrap().events.is_empty());
+
+    // No answer comes: the whole list is read again.
+    let mut client = connected(&[board(&[DIRECT], 0, &[(1, 1, 1)])]);
+    let _ = client.check(0).unwrap();
+    assert_eq!(client.no_answer().unwrap(), packet(0, 0, &[]));
 }
 
 /// OpenRGB goes by what a mode is set to now, not by what it could do.

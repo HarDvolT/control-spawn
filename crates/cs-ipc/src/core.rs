@@ -44,6 +44,9 @@ pub struct Lights {
     /// The parts that have lights on this PC.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<LightPart>,
+    /// These have lights too, but keep the colours they have, whatever is picked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_alone: Vec<LightPart>,
     /// It is on, but nothing is sent, and this is why. For the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits: Option<String>,

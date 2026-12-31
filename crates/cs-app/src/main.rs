@@ -829,6 +829,7 @@ fn put_look(window: &MainWindow, state: &State) {
         speed: (look.speed / FASTEST) as f32,
         own: own.is_some(),
         missing: part(window).is_some_and(|part| lighting::missing(state, part)),
+        left_alone: part(window).is_some_and(|part| lighting::left_alone(state, part)),
     });
 }
 

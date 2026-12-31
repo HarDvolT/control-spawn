@@ -295,6 +295,7 @@ fn plugins() -> Snapshot {
             look: core::LightsLook::default(),
             own: Default::default(),
             parts: crate::lighting::PARTS.map(crate::lighting::named).to_vec(),
+            left_alone: Vec::new(),
             waits: None,
         }),
     }
