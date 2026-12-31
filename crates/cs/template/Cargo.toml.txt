@@ -1,0 +1,12 @@
+[package]
+name = "plugin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+cs-plugin-sdk = @SDK@
+
+# A project of its own, wherever its folder lies.
+[workspace]

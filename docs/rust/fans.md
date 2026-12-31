@@ -129,6 +129,8 @@ Test L0 decides if it all works. 1.0.8 isn't released, and no Rust code writes a
 
 **GPU.** Start with ADL, which works today. [ADLX](https://gpuopen.com/adlx/) is newer and MIT, but how it behaves in a service is not confirmed. The [`adlx` crate](https://crates.io/crates/adlx) is one alpha from May 2024. Don't depend on it.
 
+**`cs-hw-sensors`.** It decodes CPU Tctl and CCD1, fan mode, duty and speed, six board temperatures, and memory, disk and network values. It reads no hardware by itself, and nothing in it was tried on the PC. Where LHM and Linux differ it says "unknown": Tctl with bits 17:16 set and bit 19 clear, and the fan chip's temperature slot at 0x4A0.
+
 **PawnIO crate.** [`pawnio-rs`](https://crates.io/crates/pawnio-rs) 0.1.0 appeared on 2026-12-24 and doesn't know chip 0xD806. Write our own small wrapper with the [`windows`](https://crates.io/crates/windows) crate.
 
 **Licences** (not legal advice):
@@ -175,6 +177,12 @@ impl Chip<Armed> {
 // cs-guardian
 enum State { Probing, ReadOnly(Reason), WaitingForGuard, Driving(Chip<Armed>), HandingBack, Backoff(Duration) }
 ```
+
+**`cs-fan-logic` is written, and nothing uses it yet.** It also holds the fan test and the stall warnings. It is stricter than the text here and than C# in these places:
+- It arms only with a CPU and a GPU core temperature, also when no curve follows the GPU. "Maximum" needs CPU, GPU core and board.
+- A tick whose time stands still, goes back or jumps more than 5 s is at full speed.
+- Heat or a failed reading ends a fan test, and so does a missing rpm. The test runs only on a header that is already set up, so the first-start test (below) still needs its own rule for unconfirmed headers.
+- A temperature of 0 °C or below, or above 150 °C, is a failed reading.
 
 **Pump below 100%:** no public type or function pairs header 7 with a speed. **Unverified board:** `apply` exists only on `Chip<Armed>`, and arming needs a `VerifiedBoard`. Types can't stop wrong code inside the hardware crates, so those stay small and reviewed. A second board would have its pump elsewhere. Then the pump comes from the board profile, and these types change first ([other-pcs.md](other-pcs.md#3-fan-control-on-another-board)).
 

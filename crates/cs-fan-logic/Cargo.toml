@@ -1,0 +1,18 @@
+[package]
+name = "cs-fan-logic"
+description = "Curves, response, limits and failsafe for fans. No I/O and no clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
