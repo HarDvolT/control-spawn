@@ -74,8 +74,22 @@ impl Want {
     fn is_empty(&self) -> bool {
         *self == Want::default()
     }
+    /// Its own fields, and those of `other` where it has none.
+    #[must_use]
+    pub fn or(self, other: Want) -> Want {
+        Want { on: self.on.or(other.on), brightness: self.brightness.or(other.brightness), tone: self.tone.or(other.tone) }
+    }
+    /// Only the fields that `other` sets too.
+    #[must_use]
+    pub fn only(self, other: &Want) -> Want {
+        Want {
+            on: self.on.filter(|_| other.on.is_some()),
+            brightness: self.brightness.filter(|_| other.brightness.is_some()),
+            tone: self.tone.filter(|_| other.tone.is_some()),
+        }
+    }
     /// Forgets the fields that `newer` sets as well.
-    fn yield_to(&mut self, newer: &Want) {
+    pub fn yield_to(&mut self, newer: &Want) {
         if newer.on.is_some() {
             self.on = None;
         }
@@ -108,6 +122,14 @@ pub struct Standing {
     pub until: Until,
     /// A hand change that a running scene rule has set aside.
     pub waiting: bool,
+}
+
+/// Everything that was asked of one device, to compare it later or to put it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    requests: Vec<Request>,
+    /// What waits for this rule must not come back without it.
+    scene_rule: Option<String>,
 }
 
 /// The value that shows, and who asked for it.
@@ -216,6 +238,42 @@ impl Control {
         let before = self.requests.len();
         self.requests.retain(|r| r.device != *device || r.source.tier() != Tier::Hand);
         self.requests.len() != before
+    }
+
+    /// For each field that `fields` sets, takes it out of the request that shows now, so the one below shows again.
+    pub fn drop_shown(&mut self, device: &DeviceId, fields: &Want) {
+        if fields.on.is_some()
+            && let Some(r) = self.showing(device, |w| w.on.is_some())
+        {
+            r.want.on = None;
+        }
+        if fields.brightness.is_some()
+            && let Some(r) = self.showing(device, |w| w.brightness.is_some())
+        {
+            r.want.brightness = None;
+        }
+        if fields.tone.is_some()
+            && let Some(r) = self.showing(device, |w| w.tone.is_some())
+        {
+            r.want.tone = None;
+        }
+        self.requests.retain(|r| !r.want.is_empty());
+    }
+
+    fn showing(&mut self, device: &DeviceId, has: impl Fn(&Want) -> bool) -> Option<&mut Request> {
+        let shows = self.requests.iter_mut().filter(|r| r.device == *device && !r.waiting && has(&r.want));
+        shows.max_by_key(|r| (r.source.tier(), r.order))
+    }
+
+    pub fn asked_of(&self, device: &DeviceId) -> Asked {
+        let requests = self.requests.iter().filter(|r| r.device == *device).cloned().collect();
+        Asked { requests, scene_rule: self.scene_rule.clone() }
+    }
+
+    /// As it was then. Only right when nobody but the user asked anything of the device since.
+    pub fn put_back(&mut self, device: &DeviceId, asked: Asked) {
+        self.forget(device);
+        self.requests.extend(asked.requests);
     }
 
     /// This device isn't a lamp any more. Whatever was asked of the lamp, by hand too, isn't meant for what it is now.
@@ -344,6 +402,18 @@ mod tests {
         assert_eq!(brightness(&c), Some(80));
         assert_eq!(c.outcome(&lamp(2)).brightness.unwrap().value.get(), 10, "only this lamp was given back");
         assert!(!c.give_back(&lamp(1)));
+    }
+
+    #[test]
+    fn a_dropped_field_shows_what_is_below() {
+        let mut c = Control::default();
+        c.pick_scene("Work", [(lamp(1), both(true, 80))]);
+        c.ask(lamp(1), dim(20), Source::App, Until::GiveBack);
+        c.drop_shown(&lamp(1), &dim(1));
+        assert_eq!(brightness(&c), Some(80));
+        assert!(c.outcome(&lamp(1)).on.is_some(), "only the field that was named");
+        c.drop_shown(&lamp(1), &dim(1));
+        assert_eq!(brightness(&c), None);
     }
 
     #[test]

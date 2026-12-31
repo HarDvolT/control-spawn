@@ -1,7 +1,7 @@
 //! The PC's lights: which part shows what, and what a change does. The effects themselves run in the service. The
 //! picture stands still for now and shows an effect with several colours by spreading them over the parts.
 
-use cs_ipc::core::{Ask, Asked, ConnectorLights, EveryPart, Health, LightPart, Lights, LightsLook, PartLook, Tried};
+use cs_ipc::core::{Ask, Asked, ConnectorLights, EveryPart, Health, LightPart, Lights, LightsLook, PartLook, PluginState, Tried};
 use cs_model::{DeviceId, PartKind, Place};
 
 use crate::health::Service;
@@ -91,9 +91,21 @@ pub fn of_core(state: &State) -> Option<&Lights> {
     (state.service == Service::Absent || (lights.on && lights.waits.is_none())).then_some(lights)
 }
 
+/// Whether the plugin runs, or starts, and no list has come yet. Then nobody can say that there are no lights. Once it
+/// has said what is wrong, such as that OpenRGB isn't running, that counts.
+pub fn looking(state: &State) -> bool {
+    let plugin = state.core.iter().flat_map(|core| &core.plugins).find(|p| p.id.as_str() == "com.controlspawn.openrgb");
+    let waits = plugin.is_some_and(|plugin| match plugin.state {
+        PluginState::Starting | PluginState::Restarting => true,
+        PluginState::Running => plugin.why.is_none(),
+        PluginState::Off | PluginState::GaveUp => false,
+    });
+    waits && found(state).is_empty()
+}
+
 /// Whether the core has found no lights for this part.
 pub fn missing(state: &State, part: Light) -> bool {
-    of_core(state).is_some_and(|lights| !lights.parts.contains(&named(part)))
+    !looking(state) && of_core(state).is_some_and(|lights| !lights.parts.contains(&named(part)))
 }
 
 /// Whether this part has lights that keep the colours they have, whatever is picked.
@@ -483,6 +495,31 @@ mod tests {
         let free = connectors(&state);
         assert!(free[0].trouble && free[0].words.contains("30 didn't work"), "{}", free[0].words);
         assert_eq!(connectors(&State::default()), []);
+    }
+
+    #[test]
+    fn it_looks_for_lights_until_the_first_list() {
+        let mut state = demo::state("Gaming");
+        assert!(!looking(&state), "they are there");
+        let core = state.core.as_mut().unwrap();
+        core.devices.clear();
+        core.lights.as_mut().unwrap().parts.clear();
+        let openrgb = |state: &mut State, to: PluginState, why: Option<&str>| {
+            let plugins = &mut state.core.as_mut().unwrap().plugins;
+            let plugin = plugins.iter_mut().find(|p| p.id.as_str() == "com.controlspawn.openrgb").unwrap();
+            (plugin.state, plugin.why) = (to, why.map(str::to_owned));
+        };
+        for (to, why, wanted) in [
+            (PluginState::Starting, None, true),
+            (PluginState::Running, None, true),
+            (PluginState::Running, Some("OpenRGB isn't running on this PC."), false),
+            (PluginState::Running, Some("OpenRGB is running, but it found no lights."), false),
+            (PluginState::Off, None, false),
+        ] {
+            openrgb(&mut state, to, why);
+            assert_eq!(looking(&state), wanted, "{to:?} {why:?}");
+            assert_eq!(missing(&state, Light::Board), !wanted);
+        }
     }
 
     #[test]

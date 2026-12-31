@@ -512,6 +512,7 @@ async fn a_silent_light_is_offline_asked_rarely_and_found_at_its_new_address() {
     new.told.lock().unwrap().silent = false;
     core.discover().await;
     core.health(1, HealthState::Online).await;
+    core.shows("said again, though nothing changed", |s| s.on == Some(false) && brightness(s) == Some(50)).await;
     core.light(1, json!({ "on": true })).await.unwrap();
     core.shows("on", |s| s.on == Some(true)).await;
     sleep(TICK * 8).await;

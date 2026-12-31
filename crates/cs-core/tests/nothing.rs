@@ -377,10 +377,9 @@ async fn what_is_asked_of_nothing_is_refused_in_plain_words() {
     again.end().await;
 }
 
-/// The core has no word for a broken file yet. It starts as if there were none, and leaves the file as it is until
-/// something new is saved over it.
+/// It starts as if there were none. The old files are kept, and the user hears of them.
 #[tokio::test]
-async fn broken_files_do_not_stop_the_start_and_are_left_alone() {
+async fn broken_files_do_not_stop_the_start_and_are_kept() {
     const PLUGIN: &str = "com.example.box";
     const FILES: [&str; 3] = ["lights.json", "settings/com.example.box.json", "secrets/com.example.box/password"];
     let form = json!({
@@ -416,11 +415,34 @@ async fn broken_files_do_not_stop_the_start_and_are_left_alone() {
         // An empty form is all the user gets to see of it.
         let filled: Vec<_> = window.newest.plugins[0].setup.iter().map(|field| field.filled.clone()).collect();
         assert_eq!(filled, [Filled::Text(String::new()), Filled::Secret(false)], "{name}");
-        assert!(data.holds() == before, "{name}: a file was changed by starting");
+        // What is locked can only be typed in again, so nobody needs the old one.
+        let aside = |name: String| if name.contains("secrets") { name } else { name.replace(".json", ".damaged") };
+        let kept: BTreeMap<_, _> = match contents {
+            Some(_) => before.into_iter().map(|(name, holds)| (aside(name), holds)).collect(),
+            None => before,
+        };
+        assert!(data.holds() == kept, "{name}: something was lost by starting");
+        let notes = window.newest.notes.clone();
+        let says = if contents.is_some() { "couldn't be read." } else { "can't be read." };
+        assert!(notes.len() == 2 && notes.iter().all(|note| note.contains(says)), "{name}: {notes:?}");
+        assert!(notes[1].starts_with("What you typed in for Pretend"));
+        window.says("note.close", json!({ "text": notes[0] })).await.unwrap();
+        window.until(|s| s.notes == notes[1..]).await;
 
-        if contents.is_none() {
+        let answers = json!({ "plugin": PLUGIN, "answers": { "address": "192.0.2.1", "password": "pretend" } });
+        let lights = json!({ "on": false, "look": look("Fire") });
+        if contents.is_some() {
+            window.says("lights.set", lights).await.unwrap();
+            window.says("plugin.setUp", answers).await.unwrap();
+            let after = data.holds();
+            // The password was typed in again.
+            let mut old = kept.iter().filter(|(name, _)| !name.contains("password"));
+            assert!(old.all(|(name, holds)| after.get(name) == Some(holds)), "{name}");
+            assert_eq!(after.len(), kept.len() + 2);
+        } else {
+            assert!(window.says("plugin.setUp", answers).await.unwrap_err().message.starts_with("It couldn't be saved: "));
             // Saving over a folder can't work, and it says so.
-            let error = window.says("lights.set", json!({ "on": false, "look": look("Fire") })).await.unwrap_err();
+            let error = window.says("lights.set", lights).await.unwrap_err();
             assert!(error.message.starts_with("It couldn't be saved: "), "{error}");
             assert_eq!(fs::read(data.0.join("lights.json/keep.txt")).unwrap(), b"keep");
         }

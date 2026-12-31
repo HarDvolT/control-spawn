@@ -43,6 +43,64 @@ pub struct Snapshot {
     /// The user's rules, in their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<SeenRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<CanUndo>,
+    /// What the user should know once, in whole sentences. Each stays until [`Ask::CloseNote`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// The user's last change of a lamp or of the PC's lights, or the scene they picked, as long as it can be taken back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanUndo {
+    /// For [`Ask::Undo`]. Each change has another one.
+    pub number: u32,
+    pub changed: Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "camelCase")]
+pub enum Changed {
+    Lamp {
+        device: DeviceId,
+        change: LampChange,
+    },
+    Lights {
+        /// None for the whole PC.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<LightPart>,
+        change: LookChange,
+        /// The parts had looks of their own, and the change of the whole PC threw them away.
+        #[serde(rename = "partsLostTheirs", default)]
+        parts_lost_theirs: bool,
+    },
+    /// The scene that was started, as the list writes it.
+    Scene {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LampChange {
+    On,
+    Off,
+    Brightness,
+    /// A colour or a white.
+    Tone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LookChange {
+    /// The part follows the whole PC again.
+    Follows,
+    Effect,
+    Color,
+    Brightness,
+    Speed,
+    /// More than one of them.
+    Look,
 }
 
 /// One rule, and what became of it. Whether it is on is in the rule.
@@ -81,6 +139,9 @@ pub enum RuleNow {
 #[serde(deny_unknown_fields)]
 pub struct RuleSave {
     pub rule: Rule,
+    /// The rule as the window knows it, or nothing for a new one. If the core has another one by now, it keeps that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Rule>,
 }
 
 /// Which rule. Anything more is refused.
@@ -478,16 +539,22 @@ pub enum Ask {
     SetConnector(ConnectorLights),
     #[serde(rename = "device.giveBack")]
     GiveBack { device: DeviceId },
+    /// Takes back what [`Snapshot::undo`] offers. Refused when anything else changed it since.
+    #[serde(rename = "undo")]
+    Undo(UndoStep),
+    #[serde(rename = "note.close")]
+    CloseNote(ClosedNote),
     /// Answered with [`Started`].
     #[serde(rename = "scene.start")]
     StartScene(SceneName),
-    /// Adds it, or takes the place of the one with that name.
+    /// Also how a scene gets a new name.
     #[serde(rename = "scene.save")]
     SaveScene(SceneSave),
-    #[serde(rename = "scene.rename")]
-    RenameScene(SceneRename),
     #[serde(rename = "scene.delete")]
     DeleteScene(SceneName),
+    /// Puts it before all others. The window shows the first ones on Overview.
+    #[serde(rename = "scene.first")]
+    PutSceneFirst(SceneName),
     /// Also how a rule is switched on or off.
     #[serde(rename = "rule.save")]
     SaveRule(RuleSave),
@@ -522,6 +589,13 @@ impl Ask {
     }
 }
 
+/// Which change. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UndoStep {
+    pub number: u32,
+}
+
 /// Which plug, and nothing else. Anything more is refused, so no "on" can slip in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -536,19 +610,21 @@ pub struct SceneName {
     pub name: String,
 }
 
-/// Anything more is refused.
+/// One of [`Snapshot::notes`], word for word. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClosedNote {
+    pub text: String,
+}
+
+/// A scene to add, or to put in the place of `was`. Anything more is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneSave {
     pub scene: Scene,
-}
-
-/// Anything more is refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SceneRename {
-    pub name: String,
-    pub to: String,
+    /// The scene as the window knows it, or nothing for a new one. If the core has another one by now, it keeps that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Scene>,
 }
 
 /// By the name of the field. A field that is missing stays as it is, and an empty one is forgotten.
@@ -571,7 +647,11 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
+<<<<<<< HEAD
         const METHODS: [&str; 21] = [
+=======
+        const METHODS: [&str; 19] = [
+>>>>>>> claude/who-is-in-control
             "hello",
             "history.list",
             "history.range",
@@ -581,14 +661,16 @@ impl Ask {
             "rule.delete",
             "scene.start",
             "scene.save",
-            "scene.rename",
             "scene.delete",
+            "scene.first",
+            "note.close",
             "light.set",
             "lights.set",
             "lights.all",
             "lights.part",
             "lights.connector",
             "device.giveBack",
+            "undo",
             "switch.off",
             "devices.find",
             "plugin.turn",
@@ -644,6 +726,7 @@ mod tests {
                 Ask::SwitchOff(Plug { device: lamp.clone() }),
                 r#"{"jsonrpc":"2.0","id":3,"method":"switch.off","params":{"device":"com.example.lamp:aa:bb"}}"#,
             ),
+            (Ask::Undo(UndoStep { number: 7 }), r#"{"jsonrpc":"2.0","id":3,"method":"undo","params":{"number":7}}"#),
             (Ask::FindDevices {}, r#"{"jsonrpc":"2.0","id":3,"method":"devices.find","params":{}}"#),
             (
                 Ask::TurnPlugin { plugin: lamp.plugin().clone(), on: false },
@@ -748,8 +831,10 @@ mod tests {
             ("scene.start", json!({ "name": "Night" })),
             ("scene.save", json!({ "scene": scene() })),
             ("scene.save", json!({ "scene": { "name": "Nothing" } })),
-            ("scene.rename", json!({ "name": "Night", "to": "Sleep" })),
+            ("scene.save", json!({ "scene": { "name": "Sleep" }, "was": scene() })),
             ("scene.delete", json!({ "name": "Night" })),
+            ("scene.first", json!({ "name": "Night" })),
+            ("note.close", json!({ "text": "Your scenes couldn't be read." })),
         ] {
             let ask = Ask::from_request(method, params.clone()).unwrap();
             assert_eq!(ask.into_request(1), Message::Request { id: 1, method: method.into(), params });
@@ -762,16 +847,14 @@ mod tests {
             let code = Ask::from_request(method, params.clone()).map_err(|error| error.code);
             assert_eq!(code, Err(code::INVALID_PARAMS), "{method} {params}");
         };
-        for method in ["scene.start", "scene.delete"] {
+        for method in ["scene.start", "scene.delete", "scene.first"] {
             refused(method, json!({}));
             refused(method, json!({ "name": 1 }));
             refused(method, json!({ "name": "Night", "fans": "Silent" }));
         }
-        refused("scene.rename", json!({ "name": "Night" }));
-        refused("scene.rename", json!({ "to": "Sleep" }));
-        refused("scene.rename", json!({ "name": "Night", "to": "Sleep", "also": true }));
         refused("scene.save", json!({}));
         refused("scene.save", json!({ "scene": scene(), "fans": "Silent" }));
+        refused("scene.save", json!({ "scene": scene(), "was": "Night" }));
         refused("scene.save", json!({ "scene": { "lights": {} } }));
 
         // There is no place for a fan mode, an appliance or a plug, at any depth.
@@ -835,7 +918,11 @@ mod tests {
 
     #[test]
     fn rule_requests_read_back_as_they_were_written() {
-        for (method, params) in [("rule.save", json!({ "rule": rule() })), ("rule.delete", json!({ "id": "r1" }))] {
+        for (method, params) in [
+            ("rule.save", json!({ "rule": rule() })),
+            ("rule.save", json!({ "rule": rule(), "was": rule() })),
+            ("rule.delete", json!({ "id": "r1" })),
+        ] {
             let ask = Ask::from_request(method, params.clone()).unwrap();
             assert_eq!(ask.into_request(1), Message::Request { id: 1, method: method.into(), params });
         }
@@ -849,6 +936,7 @@ mod tests {
         };
         refused("rule.save", json!({}));
         refused("rule.save", json!({ "rule": rule(), "fans": "Silent" }));
+        refused("rule.save", json!({ "rule": rule(), "was": { "id": "r1" } }));
         refused("rule.delete", json!({}));
         refused("rule.delete", json!({ "id": "no spaces" }));
         refused("rule.delete", json!({ "id": "r1", "also": true }));

@@ -66,6 +66,8 @@ Open `src/main.rs`.
 - `light` runs when the user changes a lamp. Only the fields that are there changed. Tell the lamp, and when it says yes, say what it shows now with `host.shows`. Never report what you only hope for.
 - An error you return is shown to the user. `Error::Offline` says the device didn't answer.
 - The calls come one at a time, and a change has 5 seconds. For a lasting connection, start a task in `discover` and hand it the work.
+- **When you lose a lamp, forget every change that still waits for it,** in a queue of yours too, and refuse new ones with `Error::Offline`. Kept, a change would come true hours later, over what somebody did at the switch. The app remembers what was asked and decides what to send when the lamp is back.
+- **When it is back, say `host.online` first and then `host.shows`,** even if nothing changed. Until you do, the app sends it nothing that was waiting. Say only what you have just read from the lamp, never what you remember. If you call `shows` only on a change, forget what you said last when you lose the lamp.
 
 What else there is (battery, mouse, router and appliance readings, events, notifications, secrets) is in [`Host`](../../crates/cs-plugin-sdk/src/host.rs) and [`Plugin`](../../crates/cs-plugin-sdk/src/lib.rs). The [Yeelight plugin](../../plugins/yeelight) is a real one to read.
 

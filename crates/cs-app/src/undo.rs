@@ -1,10 +1,12 @@
 //! Ten seconds to take back a change of a look, a lamp or a scene.
 //!
-//! Only on the pretend PC. The core will take its own changes back: only it knows whether a rule, the wall switch or
-//! another app was there in between, and whether the lamp is still one. There is no way in here to say anything about a
-//! plug or about heat: [`Revert`] only knows lights.
+//! The core takes its own changes back: only it knows whether a rule, the wall switch or another app was there in
+//! between, and whether the lamp is still one. Here is only the line for it. The rest is for the pretend PC, and has no
+//! way to say anything about a plug or about heat: [`Revert`] only knows lights.
 
 use std::time::{Duration, Instant};
+
+use cs_ipc::core::{Changed, LampChange as CoreLamp, LookChange, Snapshot};
 
 use crate::demo;
 use crate::devices::{self, LampChange, Which};
@@ -72,6 +74,45 @@ impl Undo {
     }
 }
 
+/// The line for what the core can take back. Empty when that is nothing.
+pub fn of_core(core: Option<&Snapshot>) -> String {
+    let Some((core, undo)) = core.and_then(|core| core.undo.as_ref().map(|undo| (core, undo))) else {
+        return String::new();
+    };
+    match &undo.changed {
+        Changed::Lamp { device, change } => {
+            let Some(lamp) = core.devices.iter().find(|known| known.id == *device) else { return String::new() };
+            let name = &lamp.name;
+            match change {
+                CoreLamp::On => format!("{name} is on."),
+                CoreLamp::Off => format!("{name} is off."),
+                CoreLamp::Brightness => format!("Brightness of {name} changed."),
+                CoreLamp::Tone => format!("Colour of {name} changed."),
+            }
+        }
+        Changed::Lights { part, change, parts_lost_theirs } => {
+            let at = part.and_then(|part| PARTS.iter().position(|known| lighting::named(*known) == part));
+            let name = at.map_or("the whole PC", |at| PART_NAMES[at]);
+            let what = match change {
+                LookChange::Follows => return format!("{name} follows the whole PC."),
+                LookChange::Effect => "Effect",
+                LookChange::Color => "Colour",
+                LookChange::Brightness => "Brightness",
+                LookChange::Speed => "Speed",
+                LookChange::Look => "Look",
+            };
+            what_changed(what, name, *parts_lost_theirs)
+        }
+        Changed::Scene { name } => format!("{name} scene is on."),
+    }
+}
+
+/// A change of the whole PC throws the parts' own looks away, and undo brings them back.
+fn what_changed(what: &str, name: &str, parts_lost_theirs: bool) -> String {
+    let parts = if parts_lost_theirs { ". The parts' own looks are gone" } else { "" };
+    format!("{what} of {name} changed{parts}.")
+}
+
 /// Takes it back.
 pub fn apply(revert: Revert, state: &mut State) {
     match revert {
@@ -87,6 +128,10 @@ pub fn apply(revert: Revert, state: &mut State) {
         }
         // Only what a scene changes. A plug that was turned off since stays off.
         Revert::Scene(before) => {
+            let lights = before.core.and_then(|core| core.lights);
+            if let Some(core) = &mut state.core {
+                core.lights = lights;
+            }
             (state.lighting, state.lamps, state.automations) = (before.lighting, before.lamps, before.automations);
             // Fans that something forced to full speed since are left as they are.
             if state.health == before.health {
@@ -131,9 +176,7 @@ pub fn look(before: &State, part: Option<Light>, change: Option<&Change>) -> Opt
                 Change { brightness: Some(_), .. } => ("brightness", "Brightness"),
                 _ => ("speed", "Speed"),
             };
-            // A change of the whole PC throws the parts' own looks away, and undo brings them back.
-            let parts = if part.is_none() && any_own { ". The parts' own looks are gone" } else { "" };
-            (field, format!("{what} of {name} changed{parts}."))
+            (field, what_changed(what, name, part.is_none() && any_own))
         }
     };
     let revert = Revert::Lighting(Box::new(lighting.clone()));
@@ -247,6 +290,34 @@ mod tests {
         assert_eq!((&state.fan_mode, &state.automations), (&before.fan_mode, &before.automations));
         assert_eq!(state.core, off);
         assert_eq!(scene(&before, &demo::choose(&before, "Gaming"), "Gaming"), None);
+        // The core's own scenes, without today's service.
+        let before = demo::in_state("no-guardian", "Gaming").unwrap();
+        let mut state = demo::choose(&before, "Night");
+        apply(scene(&before, &state, "Night").unwrap().revert, &mut state);
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn the_cores_offer_gets_its_line() {
+        let mut core = demo::state("Gaming").core.unwrap();
+        assert_eq!((of_core(None), of_core(Some(&core))), (String::new(), String::new()));
+        let id = serde_json::to_value(&core.devices[0].id).unwrap();
+        let name = core.devices[0].name.clone();
+        for (changed, line) in [
+            (json!({ "what": "lamp", "device": id, "change": "off" }), format!("{name} is off.")),
+            (json!({ "what": "lamp", "device": id, "change": "tone" }), format!("Colour of {name} changed.")),
+            (json!({ "what": "lamp", "device": "com.example.lamp:gone", "change": "on" }), String::new()),
+            (json!({ "what": "lights", "part": "pump", "change": "follows" }), "Pump follows the whole PC.".into()),
+            (json!({ "what": "lights", "part": "board", "change": "effect" }), "Effect of Board sign changed.".into()),
+            (
+                json!({ "what": "lights", "change": "brightness", "partsLostTheirs": true }),
+                "Brightness of the whole PC changed. The parts' own looks are gone.".into(),
+            ),
+            (json!({ "what": "scene", "name": "Night" }), "Night scene is on.".into()),
+        ] {
+            core.undo = Some(serde_json::from_value(json!({ "number": 1, "changed": changed })).unwrap());
+            assert_eq!(of_core(Some(&core)), line);
+        }
     }
 
     #[test]

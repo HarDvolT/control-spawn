@@ -185,7 +185,10 @@ jobs:
       # In Windows PowerShell, as on the owner's PC.
       - name: the light test puts everything back
         shell: powershell
-        run: scripts/light-test/test-on-github.ps1 out
+        run: |
+          scripts/light-test/test-on-github.ps1 out
+          # It must not pass for the report of somebody who runs this download. After a failure it stays, to read it.
+          Remove-Item -Recurse -Force out/light-test-report -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
         with:

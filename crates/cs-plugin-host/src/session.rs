@@ -172,6 +172,10 @@ struct Known {
     id: DeviceId,
     capabilities: Vec<CapabilityKind>,
     light: LightState,
+    /// Not reachable: its last health said neither online nor slow. The core counts the same states.
+    away: bool,
+    /// The next light state is passed on even if it is the same. The core waits for it after an absence.
+    again: bool,
 }
 
 #[derive(Debug)]
@@ -479,8 +483,10 @@ impl Session {
         let name = Some(self.text(&add.name, 80)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Unnamed device".into());
         let model = add.model.map(|m| self.text(&m, 80)).filter(|m| !m.is_empty());
         // Found again: what we knew about its light still holds.
-        let light = self.devices.remove(&add.id).map(|known| known.light).unwrap_or_default();
-        self.devices.insert(add.id, Known { id: id.clone(), capabilities: add.capabilities.clone(), light });
+        let before = self.devices.remove(&add.id).map(|known| (known.light, known.away, known.again));
+        let (light, away, again) = before.unwrap_or_default();
+        let known = Known { id: id.clone(), capabilities: add.capabilities.clone(), light, away, again };
+        self.devices.insert(add.id, known);
         let full = json!(msg::Added { device: id.to_string() });
         self.events.push_back(Event::Added { device: id, name, model, capabilities: add.capabilities });
         Ok(full)
@@ -496,7 +502,10 @@ impl Session {
             }
             ToHost::DeviceHealth => {
                 let health: msg::DeviceHealth = params(value)?;
-                let device = self.devices.get(&health.device).ok_or_else(not_yours)?.id.clone();
+                let known = self.devices.get_mut(&health.device).ok_or_else(not_yours)?;
+                known.away = !matches!(health.state, HealthState::Online | HealthState::Slow);
+                known.again |= known.away;
+                let device = known.id.clone();
                 let reason = health.reason.map(|r| self.text(&r, 200)).filter(|r| !r.is_empty());
                 self.events.push_back(Event::Health { device, state: health.state, reason });
             }
@@ -511,9 +520,12 @@ impl Session {
                 match update.capability {
                     CapabilityKind::Light => {
                         let news: LightSet = params(state)?;
-                        if merge(&mut known.light, news.get()) {
+                        // Merged first: what the lamp leaves out is still what we knew.
+                        if merge(&mut known.light, news.get()) || known.again {
                             self.events.push_back(Event::Light { device, state: known.light.clone() });
                         }
+                        // One said while it is still away doesn't count: the first after it is back must get through.
+                        known.again = known.away;
                     }
                     // These are read whole each time, so there is nothing to keep from before.
                     CapabilityKind::Battery => self.events.push_back(Event::Battery { device, state: params(state)? }),

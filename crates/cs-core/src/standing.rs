@@ -23,10 +23,27 @@ const MOST_LAMPS: usize = 256;
 /// own app while we were away would look like how it has always been, and be painted over.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Left {
+pub struct Remembered {
     pub shows: LightState,
     #[serde(default)]
     pub told: LightState,
+    #[serde(default, skip_serializing_if = "Waiting::is_nothing")]
+    pub waiting: Waiting,
+}
+
+/// The fields somebody asked for that the lamp never confirmed. When is not kept: after a restart it is long ago.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Waiting {
+    pub on: bool,
+    pub brightness: bool,
+    pub tone: bool,
+}
+
+impl Waiting {
+    fn is_nothing(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// What the file holds and this version can't use.
@@ -51,7 +68,7 @@ pub struct Saved {
     /// Oldest first.
     pub wishes: Vec<Standing>,
     pub scene_rule: Option<String>,
-    pub lamps: BTreeMap<DeviceId, Left>,
+    pub lamps: BTreeMap<DeviceId, Remembered>,
     pub unused: Unused,
 }
 
@@ -144,9 +161,9 @@ impl Saved {
         }
         if let Some(Value::Object(lamps)) = other.remove("lamps") {
             for (name, entry) in lamps {
-                let left = serde_json::from_value::<Left>(entry.clone()).ok();
-                match name.parse::<DeviceId>().ok().zip(left) {
-                    Some((id, left)) if saved.lamps.len() < MOST_LAMPS => drop(saved.lamps.insert(id, left)),
+                let lamp = serde_json::from_value::<Remembered>(entry.clone()).ok();
+                match name.parse::<DeviceId>().ok().zip(lamp) {
+                    Some((id, lamp)) if saved.lamps.len() < MOST_LAMPS => drop(saved.lamps.insert(id, lamp)),
                     _ => drop(saved.unused.lamps.insert(name, entry)),
                 }
             }
@@ -162,14 +179,14 @@ impl Saved {
 pub fn write<'a>(
     wishes: impl Iterator<Item = Standing>,
     scene_rule: Option<&str>,
-    lamps: impl Iterator<Item = (&'a DeviceId, Left)>,
+    lamps: impl Iterator<Item = (&'a DeviceId, Remembered)>,
     unused: &Unused,
 ) -> Value {
     let wishes: Vec<Value> = wishes.filter_map(Wish::of).map(|wish| json!(wish)).collect();
     let too_many = wishes.len().saturating_sub(MOST_WISHES);
     let wishes: Vec<Value> = wishes.into_iter().skip(too_many).chain(unused.wishes.iter().cloned()).collect();
     let mut all = unused.lamps.clone();
-    all.extend(lamps.take(MOST_LAMPS).map(|(id, left)| (id.to_string(), json!(left))));
+    all.extend(lamps.take(MOST_LAMPS).map(|(id, lamp)| (id.to_string(), json!(lamp))));
     let mut file = unused.other.clone();
     file.insert("version".into(), VERSION.into());
     file.insert("wishes".into(), wishes.into());
@@ -185,7 +202,7 @@ mod tests {
     use super::*;
 
     fn again(saved: &Saved) -> Value {
-        let lamps = saved.lamps.iter().map(|(id, left)| (id, left.clone()));
+        let lamps = saved.lamps.iter().map(|(id, lamp)| (id, lamp.clone()));
         write(saved.wishes.iter().cloned(), saved.scene_rule.as_deref(), lamps, &saved.unused)
     }
 
@@ -211,7 +228,7 @@ mod tests {
             json!({ "device": lamp, "by": "app", "want": { "on": true }, "heat": true }),
             json!(7),
         ];
-        let left = json!({ "shows": { "on": true }, "told": {} });
+        let left = json!({ "shows": { "on": true }, "told": {}, "waiting": { "brightness": true } });
         let wishes: Vec<Value> = good.iter().chain(&bad).cloned().collect();
         let saved = Saved::read(json!({
             "version": 1,
@@ -224,6 +241,8 @@ mod tests {
         assert_eq!(saved.wishes.len(), good.len());
         assert_eq!(saved.lamps.keys().map(ToString::to_string).collect::<Vec<_>>(), [lamp]);
         assert_eq!(saved.scene_rule, None);
+        let waiting = Waiting { brightness: true, ..Waiting::default() };
+        assert_eq!(saved.lamps.values().next().map(|lamp| lamp.waiting), Some(waiting));
         let written = again(&saved);
         assert_eq!(written["wishes"], Value::Array(wishes), "what we can't use stays as it was");
         assert_eq!(written["lamps"].as_object().unwrap().len(), 4);
