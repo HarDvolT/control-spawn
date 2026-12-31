@@ -1,8 +1,8 @@
 //! The PC's lights: which part shows what, and what a change does. The effects themselves run in the service. The
 //! picture stands still for now and shows an effect with several colours by spreading them over the parts.
 
-use cs_ipc::core::{Ask, EveryPart, Health, LightPart, Lights, LightsLook, PartLook};
-use cs_model::{PartKind, Place};
+use cs_ipc::core::{Ask, Asked, ConnectorLights, EveryPart, Health, LightPart, Lights, LightsLook, PartLook, Tried};
+use cs_model::{DeviceId, PartKind, Place};
 
 use crate::scene::{Colours, LIGHTS, Light, Rgb};
 use crate::state::{LightDevice, Lighting, Look, State};
@@ -176,12 +176,73 @@ pub fn colours(state: &State) -> Colours {
     })
 }
 
+/// A connector where the user can say how many lights hang on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Free {
+    /// Tells this one from the others.
+    pub key: String,
+    pub device: DeviceId,
+    pub zone: u8,
+    pub most: u16,
+    /// The part and the connector, as they name themselves.
+    pub name: String,
+    pub words: String,
+    pub trouble: bool,
+}
+
+impl Free {
+    /// What to ask the core for what was typed in, or what to tell the user.
+    pub fn ask(&self, typed: &str) -> Result<Ask, String> {
+        let lights = typed.trim().parse::<u16>().ok().filter(|lights| *lights <= self.most);
+        let lights = lights.ok_or_else(|| format!("Type a number from 0 to {}.", self.most))?;
+        Ok(Ask::SetConnector(ConnectorLights { device: self.device.clone(), zone: self.zone, lights }))
+    }
+}
+
+pub fn connectors(state: &State) -> Vec<Free> {
+    let Some(core) = &state.core else { return Vec::new() };
+    let Some(lights) = &core.lights else { return Vec::new() };
+    let found = lights.connectors.iter().filter_map(|connector| {
+        let device = core.devices.iter().find(|device| device.id == connector.device)?;
+        let zone = device.zones.as_ref()?.zones().get(usize::from(connector.zone))?;
+        let most = zone.most?;
+        let words = match connector.asked {
+            None => "No lights yet.".to_owned(),
+            Some(Asked { lights: n, state: Tried::Waiting }) if !lights.on => {
+                format!("{n} saved. It's sent when the colours are set here.")
+            }
+            Some(Asked { lights: n, state: Tried::Waiting }) => match &lights.waits {
+                Some(why) => format!("{n} saved, and it waits. {why}"),
+                None => format!("{n} saved. It's sent in a moment."),
+            },
+            Some(Asked { lights: n, state: Tried::Trying }) => format!("Setting it to {n}…"),
+            Some(Asked { lights: n, state: Tried::Taken }) if n == zone.lights => format!("Set to {n}."),
+            Some(Asked { lights: n, state: Tried::Taken }) => format!("It has {} now. You saved {n}.", zone.lights),
+            Some(Asked { lights: n, state: Tried::Refused }) => {
+                format!("Setting it to {n} didn't work. It isn't tried again unless you save a number.")
+            }
+        };
+        Some(Free {
+            key: format!("{}/{}", connector.device, connector.zone),
+            device: connector.device.clone(),
+            zone: connector.zone,
+            most,
+            name: format!("{}, {}", device.name, zone.name),
+            words,
+            trouble: connector.asked.is_some_and(|asked| asked.state == Tried::Refused),
+        })
+    });
+    found.collect()
+}
+
 /// A part of the PC whose lights a plugin found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub name: String,
     pub words: String,
     pub trouble: bool,
+    /// It has a connector to ask about.
+    pub asks: bool,
 }
 
 /// Real parts, by the names they give themselves. The six of the picture are what today's app makes of them.
@@ -207,7 +268,9 @@ pub fn found(state: &State) -> Vec<Found> {
             }
             None => device.reason.clone().unwrap_or_else(|| "Not responding".into()),
         };
-        Found { name: device.name.clone(), words, trouble: !here }
+        let lights = state.core.as_ref().and_then(|core| core.lights.as_ref());
+        let asks = here && lights.is_some_and(|lights| lights.connectors.iter().any(|c| c.device == device.id));
+        Found { name: device.name.clone(), words, trouble: !here, asks }
     });
     found.collect()
 }
@@ -393,6 +456,27 @@ mod tests {
         let card = found(&state).pop().unwrap();
         assert_eq!((card.words.as_str(), card.trouble), ("OpenRGB isn't running on this PC.", true));
         assert_eq!(found(&State::default()), []);
+    }
+
+    #[test]
+    fn a_free_connector_takes_a_number_up_to_its_limit() {
+        let mut state = demo::state("Gaming");
+        let free = connectors(&state);
+        assert_eq!(free.len(), 1);
+        assert_eq!((free[0].name.as_str(), free[0].most), ("ASUS ROG STRIX B850-F, Connector 3", 120));
+        assert_eq!((free[0].words.as_str(), free[0].trouble), ("No lights yet.", false));
+        assert_eq!(found(&state).iter().map(|part| part.asks).collect::<Vec<_>>(), [true, false, false, false]);
+        for wrong in ["", "-1", "121", "1.5", "many", "70000"] {
+            assert_eq!(free[0].ask(wrong), Err("Type a number from 0 to 120.".to_owned()), "{wrong}");
+        }
+        let wanted = ConnectorLights { device: free[0].device.clone(), zone: 3, lights: 120 };
+        assert_eq!(free[0].ask(" 120 "), Ok(Ask::SetConnector(wanted)));
+
+        let lights = state.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap();
+        lights.connectors[0].asked = Some(Asked { lights: 30, state: Tried::Refused });
+        let free = connectors(&state);
+        assert!(free[0].trouble && free[0].words.contains("30 didn't work"), "{}", free[0].words);
+        assert_eq!(connectors(&State::default()), []);
     }
 
     #[test]

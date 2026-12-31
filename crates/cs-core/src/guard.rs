@@ -140,6 +140,7 @@ const LIST_CHANGED: u32 = 100;
 const COLORS: u32 = 1050;
 const ZONE_COLORS: u32 = 1051;
 const DIRECT_MODE: u32 = 1100;
+const CONNECTOR: u32 = 1000;
 
 const NOT_WHOLE: &str = "That isn't a whole message.";
 const NOT_LISTED: &str = "Plugins may not send that to OpenRGB.";
@@ -148,6 +149,7 @@ const WRONG_LIGHTS: &str = "The device or zone has another number of lights.";
 const SAVES: &str = "The device would save that to its own memory.";
 const TOO_OLD: &str = "Update OpenRGB: this version doesn't say what a device saves to its own memory.";
 const UNSURE: &str = "OpenRGB has to be asked again first whether the device saves its colours.";
+const WRONG_COUNT: &str = "That many lights can't hang on this connector.";
 const SPARED: &str = "The lights of the PC's memory are left alone for now.";
 const UNREADABLE: &str = "OpenRGB sent something that can't be read.";
 
@@ -171,13 +173,21 @@ const MEMORY: u32 = 1;
 #[derive(Debug, PartialEq, Eq)]
 struct Shape {
     kind: u32,
-    zones: Vec<u32>,
+    zones: Vec<Zone>,
     lights: u32,
     direct: Direct,
     /// The mode that is on saves by itself, so colours would be saved too.
     saves: bool,
     /// It has any mode that saves.
     could_save: bool,
+}
+
+/// Some lights of a device. On a connector somebody has to say how many there are, from the fewest to the most.
+#[derive(Debug, PartialEq, Eq)]
+struct Zone {
+    lights: u32,
+    fewest: u32,
+    most: u32,
 }
 
 /// What we know about a device.
@@ -220,6 +230,17 @@ pub struct OpenRgb {
     skip: usize,
 }
 
+/// A new number of lights on a connector, and how it looked until then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resize {
+    pub zone: u32,
+    pub lights: u32,
+    pub before: u32,
+    pub most: u32,
+    /// The lights of all other zones of the device.
+    pub others: u32,
+}
+
 /// The number at this place, if the bytes are there.
 fn number(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
@@ -229,7 +250,9 @@ impl OpenRgb {
     /// Before bytes go out: whole messages, all of them fine, or none is sent. Without `colours`, nothing that changes
     /// a light passes.
     pub fn outgoing(&mut self, mut bytes: &[u8], colours: bool) -> Result<(), &'static str> {
-        let (mut counting, mut asked) = (false, Vec::new());
+        let (mut counting, mut asked, mut sized) = (false, Vec::new(), None);
+        // Nobody knows the device after a new number of lights, so nothing else can come with that.
+        let alone = bytes.len() == HEADER + 8;
         while !bytes.is_empty() {
             let (head, rest) = bytes.split_first_chunk::<HEADER>().ok_or(NOT_WHOLE)?;
             let field = |at: usize| number(head, at).unwrap_or_default();
@@ -264,10 +287,24 @@ impl OpenRgb {
                     let lights = says(data, 4)?;
                     let zone = number(data, 4).ok_or(NOT_LISTED)?;
                     let known = self.known(device)?;
-                    if *known.shape.zones.get(zone as usize).ok_or(NOT_THERE)? != lights {
+                    if known.shape.zones.get(zone as usize).ok_or(NOT_THERE)?.lights != lights {
                         return Err(WRONG_LIGHTS);
                     }
                     self.takes_colours(known)?;
+                }
+                // How many lights hang on a connector. OpenRGB sets the whole device up again, so its lights are written.
+                CONNECTOR if colours && alone && size == 8 => {
+                    let zone = number(data, 0).ok_or(NOT_LISTED)?;
+                    let lights = number(data, 4).ok_or(NOT_LISTED)?;
+                    let known = self.known(device)?;
+                    let old = known.shape.zones.get(zone as usize).ok_or(NOT_THERE)?;
+                    let others = known.shape.lights.saturating_sub(old.lights);
+                    let fits = old.fewest < old.most && (old.fewest..=old.most).contains(&lights);
+                    if !fits || others.saturating_add(lights) > MOST_LIGHTS as u32 {
+                        return Err(WRONG_COUNT);
+                    }
+                    self.takes_colours(known)?;
+                    sized = Some(device);
                 }
                 // Take our colours from now on. That alone never lets colours pass: when a mode was on that saves, OpenRGB
                 // has to say first that another one is on now.
@@ -285,7 +322,24 @@ impl OpenRgb {
         }
         self.counting |= counting;
         self.asked.extend(asked);
+        if let Some(device) = sized {
+            // Also a question from before that: its answer may still have the old number.
+            self.asked.remove(&device);
+            self.devices.remove(&device);
+        }
         Ok(())
+    }
+
+    /// What a message says about a connector, if it is one and we know the device. It doesn't say that it may pass.
+    pub fn resize(&self, message: &[u8]) -> Option<Resize> {
+        if message.len() != HEADER + 8 || number(message, 8) != Some(CONNECTOR) {
+            return None;
+        }
+        let shape = &self.devices.get(&number(message, 4)?)?.shape;
+        let (zone, lights) = (number(message, HEADER)?, number(message, HEADER + 4)?);
+        let old = shape.zones.get(zone as usize)?;
+        let most = old.most.min(u16::MAX.into());
+        Some(Resize { zone, lights, before: old.lights, most, others: shape.lights.saturating_sub(old.lights) })
     }
 
     fn known(&self, device: u32) -> Result<&Known, &'static str> {
@@ -469,10 +523,10 @@ fn shape(data: &[u8], version: u32) -> Option<Shape> {
     let zones = (0..b.u16()?)
         .map(|_| {
             b.text()?;
-            b.skip(12)?; // kind, fewest, most
-            let lights = b.u32()?;
+            b.skip(4)?; // kind
+            let (fewest, most, lights) = (b.u32()?, b.u32()?, b.u32()?);
             b.text()?; // the grid
-            Some(lights)
+            Some(Zone { lights, fewest, most })
         })
         .collect::<Option<Vec<_>>>()?;
     for _ in 0..b.u16()? {
@@ -576,13 +630,13 @@ mod tests {
                 let mut both = [for_device(0, 3), for_zone(0, 0, 3)];
                 both.iter_mut().for_each(|m| m[8..12].copy_from_slice(&u32::to_le_bytes(kind)));
                 let [device, zone] = both;
-                [message(kind, 0), message(kind, 4), device, zone]
+                [message(kind, 0), message(kind, 4), message(kind, 8), device, zone]
             };
             let passes = |m: Vec<u8>| knows(3, &[&[3]]).outgoing(&m, colours).is_ok();
             (0..2000).filter(|kind| shapes(*kind).into_iter().any(passes)).collect()
         };
         assert_eq!(passes(false), [0, 1, 40, 50]);
-        assert_eq!(passes(true), [0, 1, 40, 50, 1050, 1051, 1100]);
+        assert_eq!(passes(true), [0, 1, 40, 50, 1000, 1050, 1051, 1100]);
         let mut guard = OpenRgb::default();
         assert_eq!(guard.outgoing(&[message(40, 4), message(50, 14), message(0, 0)].concat(), false), Ok(()));
         assert_eq!(guard.outgoing(&[], false), Ok(()));
@@ -696,6 +750,75 @@ mod tests {
             guard.incoming(&packet(0, DESCRIBE, &described(saving))).unwrap();
             assert!(all.iter().all(|m| guard.outgoing(m, true).is_ok()), "it was asked again");
         }
+    }
+
+    fn connector(device: u32, zone: u32, lights: u32) -> Vec<u8> {
+        packet(device, CONNECTOR, &[zone, lights].map(u32::to_le_bytes).concat())
+    }
+
+    #[test]
+    fn a_connector_takes_a_number_and_then_nothing_is_known() {
+        // Each of these zones is a connector for 0 to 48 lights.
+        let mut guard = knows(3, &[&[2, 48], &[5]]);
+        let good = connector(0, 1, 36);
+        assert_eq!(guard.resize(&good), Some(Resize { zone: 1, lights: 36, before: 48, most: 48, others: 2 }));
+        let [mut longer, mut other_size] = [good.clone(), good.clone()];
+        longer.push(0);
+        other_size[12] = 9;
+        for bad in [
+            [good.clone(), for_device(0, 50)].concat(),
+            [message(0, 0), good.clone()].concat(),
+            [good.clone(), good.clone()].concat(),
+            good[..23].to_vec(),
+            longer,
+            other_size,
+        ] {
+            assert!(guard.outgoing(&bad, true).is_err(), "{bad:?}");
+        }
+        for (wrong, why) in [
+            (connector(0, 1, 49), WRONG_COUNT),
+            (connector(0, 2, 1), NOT_THERE),
+            (connector(2, 0, 1), NOT_THERE),
+            (connector(1, 0, u32::MAX), WRONG_COUNT),
+        ] {
+            assert_eq!(guard.outgoing(&wrong, true), Err(why));
+        }
+        assert_eq!(guard.outgoing(&good, false), Err(NOT_LISTED), "somebody else has the lights");
+        assert_eq!(guard.outgoing(&for_device(0, 50), true), Ok(()), "none of that changed anything");
+
+        // A question from before that is answered late.
+        guard.outgoing(&packet(0, DESCRIBE, &3u32.to_le_bytes()), true).unwrap();
+        assert_eq!(guard.outgoing(&good, true), Ok(()));
+        for lights in [38, 50] {
+            assert_eq!(guard.outgoing(&for_device(0, lights), true), Err(NOT_THERE));
+        }
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[2, 48]))).unwrap();
+        assert_eq!(guard.outgoing(&for_device(0, 50), true), Err(NOT_THERE));
+        assert_eq!(guard.outgoing(&for_device(1, 5), true), Ok(()), "the others are still known");
+        guard.outgoing(&packet(0, DESCRIBE, &3u32.to_le_bytes()), true).unwrap();
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[2, 36]))).unwrap();
+        assert_eq!(guard.outgoing(&for_device(0, 38), true), Ok(()));
+    }
+
+    /// OpenRGB writes the lights of the device again, so the same rules hold as for colours.
+    #[test]
+    fn a_connector_follows_the_rules_for_colours() {
+        let mut memory = description(3, &[3]);
+        memory[4..8].copy_from_slice(&MEMORY.to_le_bytes());
+        let saves = description_with(3, &[3], &[("Breathing", SAVES_ITSELF, 1), ("Direct", 0, 1)], 0);
+        let mut old = knows(2, &[&[3]]);
+        assert_eq!(old.outgoing(&connector(0, 0, 1), true), Err(TOO_OLD));
+        for (described, why) in [(memory, SPARED), (saves, SAVES)] {
+            let mut guard = knows(3, &[&[3]]);
+            guard.incoming(&packet(0, DESCRIBE, &described)).unwrap();
+            assert_eq!(guard.outgoing(&connector(0, 0, 1), true), Err(why));
+        }
+        // More than a device may have, and lights that nobody can change the number of.
+        let mut full = knows(3, &[&[1000, 24]]);
+        full.devices.get_mut(&0).unwrap().shape.zones[1].most = 48;
+        assert_eq!(full.outgoing(&connector(0, 1, 25), true), Err(WRONG_COUNT));
+        full.devices.get_mut(&0).unwrap().shape.zones[1].fewest = 48;
+        assert_eq!(full.outgoing(&connector(0, 1, 48), true), Err(WRONG_COUNT));
     }
 
     #[test]

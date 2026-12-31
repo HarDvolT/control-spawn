@@ -6,8 +6,8 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use cs_ipc::core::{LightPart, LightsLook};
-use cs_model::PluginId;
+use cs_ipc::core::{Asked, LightPart, LightsLook};
+use cs_model::{DeviceId, MOST_LIGHTS, MOST_ZONES, PluginId};
 pub use cs_plugin_protocol::limits::LONGEST_SECRET;
 use serde_json::{Map, Value, json};
 
@@ -32,6 +32,10 @@ pub struct SavedLights {
     /// `pumpLights` in the file: how many lights at the start of the board's first connector are the pump's. 0 says
     /// there is none. Only written there by hand. Without it, [`crate::places::pieces`] guesses.
     pub pump_lights: Option<u16>,
+    /// How many lights the user said hang on a connector, by device and zone.
+    pub connectors: BTreeMap<(DeviceId, u8), Asked>,
+    /// Entries of `connectors` that can't be used here. Written back as they were, and never sent.
+    other_connectors: Map<String, Value>,
     /// Entries of `parts` that can't be used here, written back as they were.
     other_parts: Map<String, Value>,
     /// The same for everything else in the file.
@@ -79,6 +83,17 @@ impl SavedLights {
             }
             file.remove("parts");
         }
+        if let Some(Value::Object(connectors)) = file.get("connectors") {
+            for (name, value) in connectors {
+                let asked = serde_json::from_value::<Asked>(value.clone()).ok();
+                let asked = asked.filter(|asked| usize::from(asked.lights) <= MOST_LIGHTS);
+                match connector(name).zip(asked) {
+                    Some((at, asked)) => drop(saved.connectors.insert(at, asked)),
+                    None => drop(saved.other_connectors.insert(name.clone(), value.clone())),
+                }
+            }
+            file.remove("connectors");
+        }
         saved.other = file;
         saved
     }
@@ -99,8 +114,23 @@ impl SavedLights {
         if let Some(lights) = self.pump_lights {
             file.insert("pumpLights".into(), lights.into());
         }
+        let mut connectors = self.other_connectors.clone();
+        for ((device, zone), asked) in &self.connectors {
+            connectors.insert(format!("{device}/{zone}"), json!(asked));
+        }
+        if !connectors.is_empty() {
+            file.insert("connectors".into(), connectors.into());
+        }
         file.into()
     }
+}
+
+/// `<device>/<zone>`, written the one way we write it.
+fn connector(name: &str) -> Option<(DeviceId, u8)> {
+    let (device, zone) = name.rsplit_once('/')?;
+    let number: u8 = zone.parse().ok()?;
+    let ours = usize::from(number) < MOST_ZONES && number.to_string() == zone;
+    ours.then_some((device.parse().ok()?, number))
 }
 
 pub struct Store {
@@ -268,6 +298,31 @@ mod tests {
         for damaged in [json!(null), json!("on"), json!([]), json!({ "parts": [1] })] {
             assert!(!SavedLights::read(damaged).on);
         }
+    }
+
+    #[test]
+    fn a_bad_connector_loses_no_other() {
+        let good = json!({ "lights": 30, "state": "taken" });
+        let file = json!({
+            "on": false,
+            "look": look("Static"),
+            "connectors": {
+                "com.example.lights:board/1": good,
+                "com.example.lights:board/2": { "lights": 1025, "state": "waiting" },
+                "com.example.lights:board/3": { "lights": 30, "state": "again" },
+                "com.example.lights:board/4": { "lights": 30, "state": "waiting", "more": 1 },
+                "com.example.lights:board/5": { "lights": -1, "state": "waiting" },
+                "com.example.lights:board/6": 30,
+                "com.example.lights:board/64": good,
+                "com.example.lights:board/07": good,
+                "com.example.lights:board": good,
+                "no colon/1": good,
+            },
+        });
+        let saved = SavedLights::read(file.clone());
+        let used: Vec<_> = saved.connectors.keys().map(|(device, zone)| (device.local(), *zone)).collect();
+        assert_eq!(used, [("board", 1)]);
+        assert_eq!(saved.write(), file, "what we can't use stays as it was");
     }
 
     #[test]

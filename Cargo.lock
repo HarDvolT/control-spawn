@@ -3953,6 +3953,8 @@ name = "openrgb"
 version = "0.1.0"
 dependencies = [
  "cs-plugin-sdk",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

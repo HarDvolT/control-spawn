@@ -101,7 +101,7 @@ JSON-RPC 2.0. A request has `id`, `method` and `params`, and gets one reply with
 | `device.command` | request | Run one capability action on one device the plugin owns, such as `light@1` `set` |
 | `zones.colors` | request | What every light of a `zones@1` device shows from now on, three bytes a light. The next one comes after the answer, so a slow plugin gets fewer frames and never old ones |
 | `switch.off` | request | Turn a `switch@1` plug off. Carries the device and nothing else, so nothing turns one on. Sent once, when a person pressed the button |
-| `settings.changed` | notification | The user pressed Save in this plugin's form. Carries all settings. It also comes when only a secret is new, or nothing: then the user wants the plugin to try again |
+| `settings.changed` | notification | The user pressed Save in this plugin's form. Carries all settings. It also comes when only a secret is new, or nothing: then the user wants the plugin to try again. For the OpenRGB plugin core adds `resize`, once for each try to [set a connector's lights](rust/lighting.md#how-many-lights-hang-on-a-connector) |
 
 ### 5.2 Plugin to host
 

@@ -51,7 +51,7 @@ fn a_changed_list_stops_every_command_until_it_is_read_again() {
     assert_eq!(client.reply_timeout(), None);
     // Three in a row are one piece of news.
     let received = client.receive(&packet(0, 100, &[]).repeat(3)).unwrap();
-    assert_eq!(received, Received { send: vec![], events: vec![Event::ListChanged] });
+    assert_eq!(received, Received { send: vec![], events: vec![Event::ListChanged], changed: true });
     assert!(client.devices().is_empty());
     assert_eq!(client.set_direct_mode(0), Err(Error::NoDeviceList));
     assert_eq!(client.set_colors(0, &[rgb(0, 0, 0)]), Err(Error::NoDeviceList));

@@ -4,7 +4,7 @@ OpenRGB is a separate program that knows how to drive the lights of many PC part
 
 It opens no connection. The app connects to OpenRGB, sends the bytes and hands the answers back.
 
-**As a plugin it finds the lights and passes on the colours that the core draws.** The core lets colour messages through only when the user switched that on and today's app doesn't run: two programs at once would make the lights flicker.
+**As a plugin it finds the lights, passes on the colours that the core draws, and tells OpenRGB how many lights hang on a connector when the user said so.** The core lets colour and resize messages through only when the user switched that on and today's app doesn't run: two programs at once would make the lights flicker.
 
 **When Windows won't show the core which program listens,** such as one started by today's app or by Windows, the lights are found and shown but can't be changed. The core then passes on only the messages that ask about them ([how](../../docs/rust/lighting.md#who-listens)).
 
@@ -58,14 +58,14 @@ Version 6 gives each device a fixed number, so a device can't be mixed up when t
 
 ## How to use the messages
 
-`plugin.rs` does all of these except the last.
+`plugin.rs` does all of these. It resizes only when core asks, [once for each try](../../docs/rust/lighting.md#how-many-lights-hang-on-a-connector).
 
 1. `Client::connect` gives the first bytes. Everything that comes back goes into `receive`, which says what to send and what happened.
 2. If nothing comes within `reply_timeout`, call `no_answer`. `NoGreeting` means: new connection, then `connect_oldest`.
 3. After `Event::ListChanged`: `refresh`, at most once a second. Don't reconnect, that makes the lights flash.
 4. An error from `receive` or `no_answer`, or `NoAnswer` from `refresh`, ends the connection. Wait 5 s, as today, and start over.
-5. For colours, after `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`.
-6. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses. Don't try again and again: each try sets the device up again.
+5. For colours, after `Event::Devices`: `set_direct_mode` once for each device, then `set_colors`. A device with a mode that saves is asked again first, with `check`, when its last answer is 2 s old.
+6. After `resize_zone`: `refresh`, then check the zone. OpenRGB says nothing when it refuses, and nothing when it needs longer, so look a few times. Don't try again and again: each try sets the device up again.
 
 Names and serial numbers come from the server as they are. The plugin makes a device's name from them that stays the same after a restart, and never passes on a serial number.
 

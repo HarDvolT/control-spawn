@@ -22,7 +22,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::desk::Question;
-use crate::guard::OpenRgb;
+use crate::guard::{OpenRgb, Resize};
 
 /// Where OpenRGB listens, for programs on this PC only.
 pub const OPENRGB: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 6742);
@@ -35,6 +35,7 @@ const HANGS_UP_AFTER: Duration = Duration::from_secs(15);
 /// How often we look again at a hidden program. Each look reads Windows' tables, so not for every message.
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(5);
 /// What the user reads while OpenRGB is only asked.
+const NOT_NOW: &str = "Nobody asked for that number of lights on this connector.";
 pub const HIDDEN: &str = "The lights are shown, but can't be changed yet: OpenRGB was started by today's app or by Windows.";
 
 /// What a check found out about the program that listens. A wrong one is a [`No`].
@@ -156,14 +157,41 @@ struct Line {
     looks_again_at: Instant,
 }
 
+/// The one message about a connector that may go out. Each one sets the whole device up again, so the guard alone isn't
+/// enough: the core names the connector and the number, and one message with exactly those uses that up.
+#[derive(Debug, Default)]
+pub struct Resizes(Mutex<Option<Resize>>);
+
+impl Resizes {
+    pub fn allow(&self, resize: Resize) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(resize);
+    }
+
+    /// Takes back what wasn't used. True if there was something: then nothing went out.
+    pub fn take_back(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take().is_some()
+    }
+
+    fn use_up(&self, resize: Resize) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take_if(|allowed| *allowed == resize).is_some()
+    }
+}
+
+/// What the core lets through right now.
+pub struct Rules<'a> {
+    /// Without it, nothing that changes a light goes out.
+    pub colours: &'a AtomicBool,
+    pub resizes: &'a Resizes,
+    /// Without it, the PC's memory keeps its colours.
+    pub memory_too: bool,
+}
+
 /// Answers one plugin's questions, one after the other, until nobody can ask any more. It waits for OpenRGB, so it
-/// needs a thread of its own. Without `colours`, nothing that changes a light goes out. It sets `hidden` while the
-/// program it talks to is hidden. The PC's memory keeps its colours without `memory_too`.
+/// needs a thread of its own. It sets `hidden` while the program it talks to is hidden.
 pub fn answer(
     address: SocketAddr,
-    colours: &AtomicBool,
+    rules: &Rules<'_>,
     hidden: &AtomicBool,
-    memory_too: bool,
     questions: &Receiver<Question>,
     answers: &mpsc::Sender<Order>,
 ) {
@@ -175,14 +203,13 @@ pub fn answer(
                 line.take_if(|old| old.run != run);
                 let result = match ask {
                     Ask::Service(request) => {
-                        let colours = colours.load(Ordering::Relaxed);
                         let check = check_of(address);
-                        talk(address, &check, run, &mut line, &request, colours, hidden).map(|received| json!(received))
+                        talk(address, &check, run, &mut line, &request, rules, hidden).map(|received| json!(received))
                     }
                     _ => Err(RpcError::new(rpc::code::INTERNAL, "That isn't about a program.")),
                 };
                 if let Some(line) = &mut line {
-                    line.knows.memory_too = memory_too;
+                    line.knows.memory_too = rules.memory_too;
                 }
                 if answers.blocking_send(Order::Answer { run, id, result }).is_err() {
                     return;
@@ -216,7 +243,7 @@ fn talk(
     run: u64,
     line: &mut Option<Line>,
     ask: &ServiceRequest,
-    colours: bool,
+    rules: &Rules<'_>,
     hidden: &AtomicBool,
 ) -> Result<ServiceAnswer, RpcError> {
     if ask.fresh {
@@ -247,7 +274,13 @@ fn talk(
         open.early.extend(waiting);
     }
     let proven = open.program == Program::Proven;
-    match open.knows.outgoing(message, colours && proven) {
+    // Before the guard forgets the device for it.
+    let resize = open.knows.resize(message);
+    let fits = open.knows.outgoing(message, rules.colours.load(Ordering::Relaxed) && proven);
+    // The last look, so that what was allowed is only used up when it goes out.
+    let allowed =
+        fits.and_then(|()| if resize.is_none_or(|resize| rules.resizes.use_up(resize)) { Ok(()) } else { Err(NOT_NOW) });
+    match allowed {
         Ok(()) => open.open.write_all(message).map_err(|error| offline(&error))?,
         // Not sent. The plugin reads in the answer that the list changed, and asks for the new one.
         Err(_) if changed => {}
@@ -331,6 +364,20 @@ mod tests {
 
     use super::*;
 
+    /// With nothing allowed for a connector.
+    fn talk(
+        address: SocketAddr,
+        check: &dyn Fn(SocketAddr) -> Result<(Program, Again), No>,
+        run: u64,
+        line: &mut Option<Line>,
+        ask: &ServiceRequest,
+        colours: bool,
+        hidden: &AtomicBool,
+    ) -> Result<ServiceAnswer, RpcError> {
+        let rules = Rules { colours: &AtomicBool::new(colours), resizes: &Resizes::default(), memory_too: false };
+        super::talk(address, check, run, line, ask, &rules, hidden)
+    }
+
     /// How many devices there are: a question that may always go out.
     fn question(fresh: bool) -> ServiceRequest {
         let message = [&b"ORGB"[..], &[0; 12]].concat();
@@ -375,7 +422,7 @@ mod tests {
         device.extend([0; 6]);
         device.extend([1, 0, 1, 0, 0]);
         // The zone: its kind, the fewest, the most and its lights now.
-        device.extend([1, 1, 1, 1].map(u32::to_le_bytes).concat());
+        device.extend([1, 0, 1, 1].map(u32::to_le_bytes).concat());
         // No grid, no names of lights, and one colour.
         device.extend([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
         let device = [&(device.len() as u32 + 4).to_le_bytes()[..], &device].concat();
@@ -432,6 +479,48 @@ mod tests {
             let expected: &[u32] = if told { &[40, 1, 1100, 1050] } else { &[40, 1] };
             assert_eq!(heard.iter().collect::<Vec<_>>(), expected);
         }
+    }
+
+    #[test]
+    fn a_connector_is_set_once_and_only_as_it_was_named() {
+        let (address, heard, long) = one_light(3);
+        let resizes = Resizes::default();
+        let colours = AtomicBool::new(true);
+        let rules = Rules { colours: &colours, resizes: &resizes, memory_too: false };
+        let hidden = AtomicBool::new(false);
+        let named = Resize { zone: 0, lights: 0, before: 1, most: 1, others: 0 };
+        let message = || send(packet(1000, &[0; 8]), false);
+        // Nobody asked for it, it's about another connector, or OpenRGB is hidden.
+        for (allowed, check) in
+            [(None, yes as Check), (Some(Resize { before: 0, ..named }), yes as Check), (Some(named), unseen as Check)]
+        {
+            let mut line = None;
+            learn(address, check, &mut line, &hidden, long, true);
+            if let Some(allowed) = allowed {
+                resizes.allow(allowed);
+            }
+            let error = super::talk(address, &check, 1, &mut line, &message(), &rules, &hidden).unwrap_err();
+            assert_eq!(error.code, code::NOT_ALLOWED);
+            assert_eq!(resizes.take_back(), allowed.is_some(), "it wasn't used up");
+            if allowed == Some(named) {
+                break;
+            }
+        }
+        assert_eq!(heard.try_iter().filter(|kind| *kind == 1000).count(), 0);
+
+        let (address, heard, long) = one_light(1);
+        let mut line = None;
+        learn(address, yes, &mut line, &hidden, long, true);
+        resizes.allow(named);
+        super::talk(address, &yes, 1, &mut line, &message(), &rules, &hidden).unwrap();
+        assert!(!resizes.take_back());
+        let [_, colour] = writes();
+        for after in [send(colour, false), message()] {
+            let error = super::talk(address, &yes, 1, &mut line, &after, &rules, &hidden).unwrap_err();
+            assert_eq!(error.code, code::NOT_ALLOWED, "the device has to be described again first");
+        }
+        drop(line);
+        assert_eq!(heard.iter().collect::<Vec<_>>(), [40, 1, 1000]);
     }
 
     #[test]

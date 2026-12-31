@@ -272,6 +272,7 @@ export component Entry inherits Rectangle {
     in property <string> name;
     in property <string> hint; // shown while it is empty
     in property <bool> secret;
+    in property <bool> digits; // takes a number
     in property <bool> first; // ready to type in as soon as it is there
     in-out property <string> text <=> input.text;
     callback edited(string);
@@ -290,7 +291,7 @@ export component Entry inherits Rectangle {
         width: parent.width - 32px;
         height: 100%;
         single-line: true;
-        input-type: root.secret ? InputType.password : InputType.text;
+        input-type: root.secret ? InputType.password : root.digits ? InputType.number : InputType.text;
         color: Look.text;
         font-size: 16px;
         vertical-alignment: center;
