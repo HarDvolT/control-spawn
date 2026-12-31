@@ -10,6 +10,9 @@ use crate::state::{LightDevice, Lighting, Look, State};
 
 pub const PARTS: [Light; LIGHTS] = [Light::CaseFans, Light::Radiator, Light::Pump, Light::Memory, Light::Card, Light::Board];
 
+/// What the parts are called, in the order of [`PARTS`].
+pub const PART_NAMES: [&str; LIGHTS] = ["Case fans", "Radiator", "Pump", "Memory", "Graphics card", "Board sign"];
+
 pub struct Effect {
     /// Its name in the service.
     pub id: &'static str,
@@ -288,7 +291,7 @@ pub struct Change {
 }
 
 impl Change {
-    fn on(&self, mut look: Look) -> Look {
+    pub(crate) fn on(&self, mut look: Look) -> Look {
         look.effect = self.effect.clone().unwrap_or(look.effect);
         look.color = self.color.clone().unwrap_or(look.color);
         look.brightness = self.brightness.unwrap_or(look.brightness);

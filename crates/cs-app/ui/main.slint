@@ -1,7 +1,8 @@
 import "../assets/Geist.ttf";
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Look, Stage } from "tokens.slint";
-import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
+import { Label, Glass, Tab, Option, Button, IconButton, Callout } from "parts.slint";
+import { Search, SearchRow } from "search.slint";
 import { LightingPage, EffectRow, FoundRow, LookRow, ConnectorRow } from "lighting.slint";
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
@@ -10,7 +11,7 @@ import { RulesPage, RuleRow } from "rules.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 import { Banner, EmptyCard, Bone, BannerRow, CardRow, EmptyRow } from "health.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow }
+export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -65,6 +66,29 @@ export component MainWindow inherits Window {
     callback choose-scene(int);
     callback pretend();
     callback look-again();
+    // Search, and taking the last change back
+    in property <bool> searching;
+    in-out property <string> search-text;
+    in property <[SearchRow]> hits;
+    in property <int> search-at;
+    in property <string> search-nothing;
+    callback open-search();
+    callback close-search();
+    callback search-typed(string);
+    callback search-step(int);
+    callback search-run(int);
+    in property <string> undo; // the line that says what is taken back, or empty
+    callback take-back();
+    callback undo-tick();
+    in property <[string]> part-names;
+    // Keys that no control took end up here.
+    forward-focus: keys;
+    // A button that goes away with its page takes the keyboard with it. This brings it back.
+    public function rest-keys() { keys.focus(); }
+    function go-to(to: int) {
+        root.page = to;
+        keys.focus();
+    }
 
     // The whole app is dark, also on a PC set to light.
     init => {
@@ -148,6 +172,15 @@ export component MainWindow inherits Window {
     private property <length> top: root.warned ? 124px : root.low ? 84px : 104px;
     private property <bool> old: root.seen != "";
 
+    // Everything is inside, so that Ctrl+K and Ctrl+Z work from any control. Not indented, to leave the pages as they were.
+    keys := FocusScope {
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K")) { root.open-search(); return accept; }
+        if (event.modifiers.control && !event.modifiers.alt && (event.text == "z" || event.text == "Z") && root.undo != "") { root.take-back(); return accept; }
+        reject
+    }
+
     Image {
         x: Stage.x;
         y: Stage.y;
@@ -172,7 +205,8 @@ export component MainWindow inherits Window {
         top: root.top;
         locked: root.lights-locked;
         empty: root.empty;
-        open-page(i) => { root.page = i; }
+        open-page(i) => { root.go-to(i); }
+        names: root.part-names;
         effects: root.effects;
         look: root.look;
         found: root.found;
@@ -211,7 +245,7 @@ export component MainWindow inherits Window {
         colour(c) => { root.colour-lamp(c); }
         hue(h) => { root.turn-lamp(h); }
         match(on) => { root.match-lamp(on); }
-        open-page(i) => { root.page = i; }
+        open-page(i) => { root.go-to(i); }
         ask-off() => { root.ask-off(); }
         turn-off(yes) => { root.turn-off(yes); }
     }
@@ -223,7 +257,7 @@ export component MainWindow inherits Window {
         top: root.top;
         old: root.old;
         empty: root.empty;
-        open-page(i) => { root.page = i; }
+        open-page(i) => { root.go-to(i); }
         temps: root.temps;
         fans: root.fans;
         mode: root.cooling-mode;
@@ -238,7 +272,7 @@ export component MainWindow inherits Window {
         low: root.low;
         top: root.top;
         card: root.empty;
-        open-page(i) => { root.page = i; }
+        open-page(i) => { root.go-to(i); }
         words: root.rules-words;
         count: root.rules-count;
         empty: root.rules-empty;
@@ -348,7 +382,7 @@ export component MainWindow inherits Window {
                 // Beside the numbers, so the block gets no taller and stays clear of the pump's label.
                 VerticalLayout {
                     alignment: center;
-                    Button { text: "History"; clicked => { root.page = 6; root.hint = ""; } }
+                    Button { text: "History"; clicked => { root.hint = ""; root.go-to(6); } }
                 }
             }
         }
@@ -359,7 +393,7 @@ export component MainWindow inherits Window {
             y: root.top;
             width: root.narrow ? 244px : 300px;
             empty: root.empty;
-            act => { root.page = root.empty.page; }
+            act => { root.go-to(root.empty.page); }
         }
         if root.room.length > 0: Glass {
             x: root.width - self.width - 32px;
@@ -541,6 +575,12 @@ export component MainWindow inherits Window {
             }
             about-touch := TouchArea { mouse-cursor: pointer; clicked => { root.page = -1; } }
         }
+        IconButton {
+            x: about-us.x + about-us.width + 4px;
+            name: "Search, Control and K";
+            icon: @image-url("icons/search.svg");
+            clicked => { root.open-search(); }
+        }
         HorizontalLayout {
             x: (parent.width - self.width) / 2;
             width: self.preferred-width;
@@ -617,9 +657,34 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Ten seconds, by the clock in undo.rs. Beside a panel at the right, never over it.
+    if root.undo != "": Glass {
+        x: root.page == 0 ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
+        y: root.height - 124px - 16px - self.height;
+        width: 440px;
+        height: taking.preferred-height;
+        border-radius: 18px;
+        TouchArea { }
+        taking := HorizontalLayout {
+            padding: 8px;
+            padding-left: 18px;
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                accessible-role: text;
+                accessible-label: root.undo + " Press Control and Z, or the Undo button.";
+                Label { text: root.undo; font-weight: 500; wrap: word-wrap; overflow: clip; }
+            }
+            Button { text: "Undo"; main: true; clicked => { root.take-back(); keys.focus(); } }
+        }
+        Timer { interval: 250ms; running: true; triggered => { root.undo-tick(); } }
+    }
+
     if root.hint != "": Rectangle {
         x: (root.width - self.width) / 2;
-        y: root.height - 124px - 16px - self.height;
+        // Above the line of the undo, when both are there.
+        y: root.height - 124px - 16px - self.height - (root.undo != "" ? 76px : 0px);
         width: hint-words.preferred-width + 40px;
         height: 48px;
         border-radius: 14px;
@@ -628,5 +693,19 @@ export component MainWindow inherits Window {
         accessible-label: root.hint;
         hint-words := Label { text: root.hint; font-weight: 500; color: Look.on-white; }
         Timer { interval: 4s; running: true; triggered => { root.hint = ""; } }
+    }
+
+    if root.searching: Search {
+        width: 100%;
+        height: 100%;
+        text <=> root.search-text;
+        rows: root.hits;
+        at: root.search-at;
+        nothing: root.search-nothing;
+        typed(text) => { root.search-typed(text); }
+        step(by) => { root.search-step(by); }
+        run(i) => { root.search-run(i); }
+        close => { root.close-search(); }
+    }
     }
 }
