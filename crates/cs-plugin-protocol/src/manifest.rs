@@ -168,6 +168,8 @@ pub enum BadManifest {
     BadField(String),
     #[error("only plugins that ship with the app may work with appliances that heat")]
     HeatNeedsOfficial,
+    #[error("only plugins that ship with the app may work with plugs")]
+    PlugNeedsOfficial,
     #[error("this USB protocol is only for plugins that ship with the app")]
     PatternNeedsOfficial,
     #[error("only plugins that ship with the app may talk to another program on this PC")]
@@ -230,6 +232,10 @@ impl Manifest {
         }
         if trust != Trust::Official && self.provides.capabilities.contains(&CapabilityKind::Appliance) {
             return Err(BadManifest::HeatNeedsOfficial);
+        }
+        // There may be a heater behind a plug.
+        if trust != Trust::Official && self.provides.capabilities.contains(&CapabilityKind::Switch) {
+            return Err(BadManifest::PlugNeedsOfficial);
         }
         if trust != Trust::Official && self.permissions.local_service.is_some() {
             return Err(BadManifest::ServiceNeedsOfficial);
@@ -361,6 +367,11 @@ mod tests {
         assert!(read(&fryer, Trust::Official).is_ok());
         for trust in [Trust::Local, Trust::Community] {
             assert!(matches!(read(&fryer, trust), Err(BadManifest::HeatNeedsOfficial)));
+        }
+        let plug = with("/provides/capabilities", json!(["switch@1"]));
+        assert!(read(&plug, Trust::Official).is_ok());
+        for trust in [Trust::Local, Trust::Community] {
+            assert!(matches!(read(&plug, trust), Err(BadManifest::PlugNeedsOfficial)));
         }
         let openrgb = with("/permissions/local.service", json!("openrgb"));
         assert!(read(&openrgb, Trust::Official).is_ok());

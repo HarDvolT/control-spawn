@@ -17,8 +17,10 @@ use crate::places::places;
 pub const FRAME: Duration = Duration::from_micros(16_667);
 /// Frames don't start at the exact time. Without this, one that is a little early would be left out.
 const SLACK: Duration = Duration::from_millis(4);
-/// How long a device that couldn't take its colours is left alone.
+/// How long a device that couldn't take its colours is left alone. Twice as long after each further time, because a try
+/// that goes wrong can make some lights flash.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
+const LONGEST_REST: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default)]
 pub struct Lights {
@@ -41,6 +43,8 @@ struct Lit {
     here: bool,
     busy: bool,
     not_before: Moment,
+    /// How often in a row it couldn't.
+    refused: u32,
     sent: Option<(Moment, Vec<Rgb>)>,
     /// New colours that have to stay the same for a moment first.
     settling: Option<(Moment, Vec<Rgb>)>,
@@ -136,6 +140,7 @@ impl Lights {
                 here: false,
                 busy: false,
                 not_before: Moment::ZERO,
+                refused: 0,
                 sent: None,
                 settling: None,
             });
@@ -196,9 +201,12 @@ impl Lights {
     pub fn done(&mut self, device: &DeviceId, well: bool, now: Moment) {
         let Some(lit) = self.parts.get_mut(device) else { return };
         lit.busy = false;
-        if !well {
+        if well {
+            lit.refused = 0;
+        } else {
             lit.sent = None;
-            lit.not_before = now + TRY_AGAIN_AFTER;
+            lit.not_before = now + (TRY_AGAIN_AFTER * (1 << lit.refused.min(6))).min(LONGEST_REST);
+            lit.refused += 1;
         }
     }
 
@@ -259,6 +267,7 @@ mod tests {
             pointer: None,
             network: None,
             appliance: None,
+            switch: None,
             zones: Some(Zones::new(part, vec![Zone { name: "All".into(), lights, most: None }]).unwrap()),
         }
     }
@@ -362,6 +371,29 @@ mod tests {
         lights.are(&[]);
         lights.done(&id, true, later);
         assert_eq!(lights.next(later + Duration::from_secs(5)), None);
+    }
+
+    #[test]
+    fn who_keeps_saying_no_is_asked_less_and_less() {
+        let mut lights = Lights::default();
+        lights.are(&[device("card", PartKind::GraphicsCard, 1)]);
+        lights.show(Some(&look("Static"))).unwrap();
+        let mut now = START;
+        let mut rests = Vec::new();
+        for _ in 0..9 {
+            let (id, _) = lights.next(now).unwrap();
+            lights.done(&id, false, now);
+            let next = lights.wake_at(now).unwrap();
+            rests.push((next - now).as_secs());
+            now = next;
+        }
+        assert_eq!(rests, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        let (id, _) = lights.next(now).unwrap();
+        lights.done(&id, true, now);
+        now += Duration::from_secs(20);
+        lights.next(now).unwrap();
+        lights.done(&id, false, now);
+        assert_eq!(lights.wake_at(now), Some(now + TRY_AGAIN_AFTER));
     }
 
     #[test]
