@@ -262,6 +262,14 @@ function Stop-SetupHalfway([string]$Version) {
     Assert ((Get-CimInstance Win32_Service -Filter "Name='ControlSpawnCore'").StartMode -eq 'Disabled') 'it had stopped the service, and nothing starts it by itself'
 }
 
+# The core fails, and Windows is about to start it again after one second instead of 5, 15 or 60. Setup puts those back.
+function Stop-CoreByFailure([int]$Wait) {
+    & sc.exe failure ControlSpawnCore reset= 86400 actions= restart/1000/restart/1000/restart/1000 | Out-Host
+    if ($LASTEXITCODE) { throw 'sc.exe failure' }
+    Stop-Process -Name controlspawn-core -Force
+    Start-Sleep -Milliseconds $Wait
+}
+
 # The step of setup that stops the core, and nothing else. Taken out of the installed script, so that it can be run at a
 # chosen moment, and setup itself needs no place to wait.
 function Invoke-StopCore {
@@ -456,17 +464,28 @@ try {
     }
 
     Write-Host '== Windows starts a failed core again at the moment when setup stops it'
+    $slipped = 0
     foreach ($wait in 0, 500, 1000, 1500) {
-        # One second, so that it falls into that moment. Setup puts the real times back.
-        & sc.exe failure ControlSpawnCore reset= 86400 actions= restart/1000/restart/1000/restart/1000 | Out-Host
-        Stop-Process -Name controlspawn-core -Force
-        Start-Sleep -Milliseconds $wait
+        # A plain stop first, as setup had it once. It has to go wrong, or this test misses the moment.
+        Stop-CoreByFailure $wait
+        try {
+            if ((Get-Service ControlSpawnCore).Status -ne 'Stopped') { Stop-Service ControlSpawnCore }
+            Start-Sleep -Seconds 4
+            $came = (Get-Service ControlSpawnCore).Status -ne 'Stopped'
+        } catch { Write-Host "$_"; $came = $true }
+        Write-Host "A plain stop $wait ms after the core failed: $(if ($came) { 'it came back' } else { 'it held' })."
+        if ($came) { $slipped++ }
+
+        if ((Get-Service ControlSpawnCore).Status -eq 'Stopped') { Start-Service ControlSpawnCore }
+        (Get-Service ControlSpawnCore).WaitForStatus('Running', [TimeSpan]::FromMinutes(1))
+        Stop-CoreByFailure $wait
         Invoke-StopCore
         Start-Sleep -Seconds 4
-        Assert ((Get-Service ControlSpawnCore).Status -eq 'Stopped') "stopped $wait ms after it failed, the core stays down"
+        Assert ((Get-Service ControlSpawnCore).Status -eq 'Stopped') "stopped by setup $wait ms after it failed, the core stays down"
         Assert ((Invoke-Setup '0.0.2') -eq 0) 'and setup works'
         Assert-Running 'current' '0.0.2'
     }
+    Assert ($slipped -gt 0) "a plain stop goes wrong at that moment ($slipped of 4 times)"
 
     Write-Host '== a setup that is cut off while it works'
     Stop-SetupHalfway '0.0.1'
