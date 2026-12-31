@@ -205,11 +205,14 @@ impl Guardian {
         (self.now, self.stepped) = (input.now, true);
         (self.safety, self.fault) = (None, None);
         let pending = matches!(self.phase, Phase::HandingBack { .. });
+        let drove = matches!(self.phase, Phase::Driving(_));
         if jumped {
             self.wake(ports);
         }
         self.check_guard(input, ports);
         match std::mem::replace(&mut self.phase, Phase::Probing) {
+            // One handback a step. A wake that has just done one may find another to do, with other values in the files.
+            Phase::Probing if drove => {}
             Phase::Probing => self.probe(input, ports),
             Phase::ReadOnly { why, retry } => {
                 if retry.is_some_and(|at| input.now >= at) {
@@ -220,7 +223,7 @@ impl Guardian {
             }
             Phase::Waiting { to, mark, since } => self.wait(to, mark, since, input, ports),
             Phase::Driving(drive) => self.drive(drive, input, ports),
-            // One handback a step: what a wake or a lost guard has just tried waits for the next.
+            // What a wake or a lost guard has just tried waits for the next step too.
             Phase::HandingBack { to, then } if pending => self.hand_back(to, then, ports),
             just_tried @ Phase::HandingBack { .. } => self.phase = just_tried,
             Phase::Backoff { delay, until } => {

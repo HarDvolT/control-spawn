@@ -222,6 +222,34 @@ async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
 }
 
 #[tokio::test]
+async fn a_window_makes_a_scene_and_starts_it() {
+    let (search, shows) = pretend_lamp().await;
+    let (mut core, door) = Core::new();
+    core.add_plugin(&manifest(), InMemory { search, kill: Arc::default() }, String::new());
+    tokio::spawn(core.run(std::future::pending()));
+    let mut window = Window::hello(&door).await;
+    assert_eq!(window.until(online).await.scenes.len(), 6);
+    let asks = |method: &str, params: Value| Ask::from_request(method, params).unwrap();
+
+    let scene = json!({ "name": "Reading", "lamps": { "all": { "brightness": 33 } } });
+    assert_eq!(window.ask(asks("scene.save", json!({ "scene": scene }))).await, Ok(json!({})));
+    let look = json!({ "effect": "Disco", "color": "#112233", "speed": 1.0, "brightness": 1.0 });
+    let unknown = json!({ "scene": { "name": "Odd", "lights": { "all": look } } });
+    assert!(window.ask(asks("scene.save", unknown)).await.unwrap_err().message.contains("effect"));
+    let start = asks("scene.start", json!({ "name": "reading" }));
+    assert_eq!(window.ask(start).await, Ok(json!({ "skipped": [] })));
+    let started = window.until(|s| s.devices[0].light.brightness.is_some_and(|b| b.get() == 33)).await;
+    assert_eq!(started.devices[0].by, Some(By::Scene("Reading".into())));
+    assert_eq!((shows.lock().unwrap().1, started.scenes.len()), (33, 7));
+
+    window.ask(asks("scene.rename", json!({ "name": "Reading", "to": "Book" }))).await.unwrap();
+    window.until(|s| s.devices[0].by == Some(By::Scene("Book".into()))).await;
+    window.ask(asks("scene.delete", json!({ "name": "Book" }))).await.unwrap();
+    let gone = window.until(|s| s.scenes.len() == 6 && s.devices[0].by.is_none()).await;
+    assert_eq!(gone.devices[0].light.brightness.map(|b| b.get()), Some(33), "the lamp stays as it is");
+}
+
+#[tokio::test]
 async fn whoever_does_not_say_hello_gets_nothing() {
     let (core, door) = Core::new();
     tokio::spawn(core.run(std::future::pending()));

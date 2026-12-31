@@ -16,6 +16,8 @@ pub mod devices;
 pub mod health;
 pub mod history;
 pub mod lighting;
+#[cfg(test)]
+mod nothing;
 pub mod plugins;
 pub mod room;
 pub mod rules;
