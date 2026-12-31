@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use cs_ipc::core::{Asked, FromScene, LightPart, LightsLook};
 use cs_model::{DeviceId, MOST_LIGHTS, MOST_ZONES, PluginId};
@@ -16,8 +18,10 @@ use crate::lights::Lights;
 use crate::rules::{Journal, SavedRules};
 use crate::scenes::{SavedScenes, check_name};
 
-/// Far more than [`SavedScenes`] can hold of its own.
-const LONGEST_SCENES: u64 = 1024 * 1024;
+/// Far more than any of our files can hold of its own.
+const LONGEST: u64 = 1024 * 1024;
+/// Behind the name of a file that is damaged.
+const ASIDE: [&str; 3] = ["damaged", "damaged-2", "damaged-3"];
 
 /// Locks a text for this account. On Windows that is Windows' own key.
 pub trait Vault: Send + Sync {
@@ -167,86 +171,131 @@ fn connector(name: &str) -> Option<(DeviceId, u8)> {
     ours.then_some((device.parse().ok()?, number))
 }
 
+/// A file that is damaged as a whole is set aside, so that nothing writes over it, and the core starts without it. One
+/// that can't be read now is left alone and not written. The user hears of both, in a note.
 pub struct Store {
     folder: PathBuf,
     vault: Box<dyn Vault>,
+    notes: Mutex<Vec<Note>>,
+    lights_unread: AtomicBool,
+}
+
+struct Note {
+    text: String,
+    /// Kept, so that it doesn't come back as long as this core runs.
+    closed: bool,
 }
 
 impl Store {
     pub fn new(folder: PathBuf, vault: impl Vault + 'static) -> Self {
-        Self { folder, vault: Box::new(vault) }
+        Self { folder, vault: Box::new(vault), notes: Mutex::default(), lights_unread: AtomicBool::new(false) }
     }
 
-    /// Nothing typed in yet, or a file that can't be read, are both an empty form. The user fills it in again.
-    pub fn settings(&self, plugin: &PluginId) -> Map<String, Value> {
-        let text = fs::read(self.settings_file(plugin)).unwrap_or_default();
-        serde_json::from_slice(&text).unwrap_or_default()
+    /// What the user should know about files that couldn't be used, until they close it.
+    pub fn notes(&self) -> Vec<String> {
+        self.all_notes().iter().filter(|note| !note.closed).map(|note| note.text.clone()).collect()
+    }
+
+    pub fn close_note(&self, text: &str) {
+        self.all_notes().iter_mut().filter(|note| note.text == text).for_each(|note| note.closed = true);
+    }
+
+    fn all_notes(&self) -> MutexGuard<'_, Vec<Note>> {
+        self.notes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, text: String) {
+        let mut notes = self.all_notes();
+        if notes.iter().all(|note| note.text != text) {
+            notes.push(Note { text, closed: false });
+        }
+    }
+
+    /// None when there is no file, or a damaged one, which is set aside then. With an error it mustn't be written.
+    /// `what` and `now` are for the user: what was in it, and what they have instead.
+    fn load<T>(
+        &self,
+        file: &Path,
+        what: &str,
+        now: &str,
+        read: impl FnOnce(&[u8]) -> io::Result<Option<T>>,
+    ) -> io::Result<Option<T>> {
+        let whole = |text: &Vec<u8>| text.len() as u64 <= LONGEST;
+        let used = read_up_to(file, LONGEST).and_then(|text| {
+            let Some(text) = text else { return Ok(None) };
+            match Some(text).filter(whole).map(|text| read(&text)).transpose()?.flatten() {
+                Some(used) => Ok(Some(used)),
+                None => set_aside(file).map(|aside| {
+                    self.note(format!("{what} couldn't be read. {now} The old file is kept as {aside}."));
+                    None
+                }),
+            }
+        });
+        used.inspect_err(|_| {
+            self.note(format!("{what} can't be read. The file is left as it is, and nothing new is saved in it."));
+        })
+    }
+
+    /// Nothing typed in yet is an empty form. `name` is what the user calls the plugin.
+    pub fn settings(&self, plugin: &PluginId, name: &str) -> io::Result<Map<String, Value>> {
+        let what = format!("What you typed in for {name}");
+        let settings = self.load(&self.settings_file(plugin), &what, "Type it in again on the page Plugins.", |text| {
+            Ok(serde_json::from_slice(text).ok())
+        });
+        settings.map(Option::unwrap_or_default)
     }
 
     pub fn save_settings(&self, plugin: &PluginId, settings: &Map<String, Value>) -> io::Result<()> {
-        replace(&self.settings_file(plugin), &serde_json::to_vec_pretty(settings)?)
+        save(&self.settings_file(plugin), &serde_json::to_vec_pretty(settings)?)
     }
 
-    /// Whether the core sets the lights of the PC, and to what. No file, or one that can't be read, is off.
+    /// Whether the core sets the lights of the PC, and to what. No file, or one that can't be used, is off.
     pub fn lights(&self) -> SavedLights {
-        let text = fs::read(self.folder.join("lights.json")).unwrap_or_default();
-        SavedLights::read(serde_json::from_slice(&text).unwrap_or_default())
+        let now = "Control Spawn leaves them alone until you switch them on again on the page Lighting.";
+        let lights = self.load(&self.folder.join("lights.json"), "The settings of your PC's lights", now, |text| {
+            let file = serde_json::from_slice(text).ok().filter(|file: &Value| file.is_object() || file.is_array());
+            Ok(file.map(SavedLights::read))
+        });
+        self.lights_unread.store(lights.is_err(), Ordering::Relaxed);
+        lights.ok().flatten().unwrap_or_default()
     }
 
     pub fn save_lights(&self, lights: &SavedLights) -> io::Result<()> {
-        replace(&self.folder.join("lights.json"), &serde_json::to_vec_pretty(&lights.write())?)
+        if self.lights_unread.load(Ordering::Relaxed) {
+            return Err(io::Error::other("lights.json couldn't be read, so it is left as it is"));
+        }
+        save(&self.folder.join("lights.json"), &serde_json::to_vec_pretty(&lights.write())?)
     }
 
-    /// No file gives the six to begin with. One that is damaged as a whole is set aside as `scenes.damaged`, so nothing
-    /// writes over it, and gives the six too. An error means that it couldn't be read, and it mustn't be written.
+    /// No file gives the six to begin with.
     pub fn scenes(&self) -> io::Result<SavedScenes> {
-        let file = self.folder.join("scenes.json");
-        let mut text = Vec::new();
-        match File::open(&file) {
-            Ok(open) => {
-                open.take(LONGEST_SCENES + 1).read_to_end(&mut text)?;
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SavedScenes::default()),
-            Err(error) => return Err(error),
-        }
-        let whole = Some(&text).filter(|text| text.len() as u64 <= LONGEST_SCENES);
-        match whole.and_then(|text| serde_json::from_slice(text).ok()).and_then(SavedScenes::read) {
-            Some(scenes) => Ok(scenes),
-            None => {
-                fs::rename(&file, file.with_extension("damaged"))?;
-                Ok(SavedScenes::default())
-            }
-        }
+        let now = "Control Spawn starts with its own six again.";
+        let scenes = self.load(&self.folder.join("scenes.json"), "Your scenes", now, |text| {
+            Ok(serde_json::from_slice(text).ok().and_then(SavedScenes::read))
+        });
+        scenes.map(Option::unwrap_or_default)
     }
 
     pub fn save_scenes(&self, scenes: &SavedScenes) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&scenes.write())?;
-        // What is written must be read back, and not be taken for damaged.
-        if bytes.len() as u64 > LONGEST_SCENES {
-            return Err(io::Error::other("there is too much in scenes.json"));
-        }
-        replace(&self.folder.join("scenes.json"), &bytes)
+        save(&self.folder.join("scenes.json"), &serde_json::to_vec_pretty(&scenes.write())?)
     }
 
-    /// No file is no rules. One that is damaged as a whole is set aside as `rules.damaged`. One from another version
-    /// stays where it is, and then, as when it can't be read, this is an error and it mustn't be written.
+    /// No file is no rules. One from another version is an error: it stays where it is.
     pub fn rules(&self) -> io::Result<SavedRules> {
-        let file = self.folder.join("rules.json");
-        let Some(text) = read_up_to(&file, MAX_TEXT as u64)? else { return Ok(SavedRules::default()) };
-        // Too big is told by the reader itself. Bytes that aren't text are damage.
-        match String::from_utf8(text).map_err(|_| NotLoaded::Broken).and_then(|text| SavedRules::read(&text)) {
-            Ok(rules) => Ok(rules),
-            Err(why @ NotLoaded::OtherVersion(_)) => Err(io::Error::other(why)),
-            Err(_) => {
-                fs::rename(&file, file.with_extension("damaged"))?;
-                Ok(SavedRules::default())
+        let rules = self.load(&self.folder.join("rules.json"), "Your rules", "There are none now.", |text| {
+            // Bytes that aren't text are damage.
+            match std::str::from_utf8(text).map_err(|_| NotLoaded::Broken).and_then(SavedRules::read) {
+                Ok(rules) => Ok(Some(rules)),
+                Err(why @ NotLoaded::OtherVersion(_)) => Err(io::Error::other(why)),
+                Err(_) => Ok(None),
             }
-        }
+        });
+        rules.map(Option::unwrap_or_default)
     }
 
     pub fn save_rules(&self, rules: &SavedRules) -> io::Result<()> {
         let text = rules.write().map_err(io::Error::other)?;
-        replace(&self.folder.join("rules.json"), text.as_bytes())
+        save(&self.folder.join("rules.json"), text.as_bytes())
     }
 
     /// What was running. No file, or one that can't be used, is nothing.
@@ -261,11 +310,7 @@ impl Store {
 
     /// None when there is none.
     pub fn secret(&self, plugin: &PluginId, name: &str) -> io::Result<Option<String>> {
-        let sealed = match fs::read(self.secret_file(plugin, name)) {
-            Ok(sealed) => sealed,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let Some(sealed) = read_up_to(&self.secret_file(plugin, name), LONGEST)? else { return Ok(None) };
         let text = self.vault.open(&sealed, purpose(plugin, name).as_bytes())?;
         String::from_utf8(text).map(Some).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
     }
@@ -308,6 +353,24 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text))
 }
 
+/// Gives a damaged file another name, and says which. Three are kept, then the oldest makes way.
+fn set_aside(file: &Path) -> io::Result<String> {
+    let written = |to: &PathBuf| fs::metadata(to).and_then(|there| there.modified()).ok();
+    let names = ASIDE.map(|end| file.with_extension(end));
+    // None is before any time: a name that is still free.
+    let to = names.iter().min_by_key(|to| written(to)).ok_or(io::ErrorKind::NotFound)?;
+    fs::rename(file, to)?;
+    Ok(to.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+/// What is written must be read back, and not be taken for damaged.
+fn save(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() as u64 > LONGEST {
+        return Err(io::Error::other("there is too much in it"));
+    }
+    replace(file, bytes)
+}
+
 /// The old file stays whole until the new one is, also when the power goes.
 fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = file.parent() {
@@ -342,15 +405,15 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("controlspawn-store-{}", std::process::id()));
         let store = Store::new(folder.clone(), Pretend);
         let (router, other): (PluginId, PluginId) = ("com.example.router".parse().unwrap(), "com.example.other".parse().unwrap());
-        assert!(store.settings(&router).is_empty() && store.secret(&router, "password").unwrap().is_none());
+        assert!(store.settings(&router, "Router").unwrap().is_empty() && store.secret(&router, "password").unwrap().is_none());
 
         let settings = json!({ "address": "192.0.2.1" }).as_object().unwrap().clone();
         store.save_settings(&router, &settings).unwrap();
         store.save_secret(&router, "password", "geheim").unwrap();
         store.save_secret(&router, "password", "geheim2").unwrap();
-        assert_eq!(store.settings(&router), settings);
+        assert_eq!(store.settings(&router, "Router").unwrap(), settings);
         assert_eq!(store.secret(&router, "password").unwrap().as_deref(), Some("geheim2"));
-        assert!(store.settings(&other).is_empty() && store.secret(&other, "password").unwrap().is_none());
+        assert!(store.settings(&other, "Other").unwrap().is_empty() && store.secret(&other, "password").unwrap().is_none());
 
         assert_eq!(store.lights(), SavedLights::default());
         let mut lights = SavedLights { on: true, pump_lights: Some(16), ..SavedLights::default() };
@@ -368,7 +431,7 @@ mod tests {
         store.save_secret(&router, "password", "").unwrap();
         assert!(store.secret(&router, "password").unwrap().is_none());
         fs::write(folder.join("settings").join("com.example.router.json"), "{").unwrap();
-        assert!(store.settings(&router).is_empty());
+        assert!(store.settings(&router, "Router").unwrap().is_empty());
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -434,29 +497,63 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_of_scenes_is_set_aside() {
+    fn a_damaged_file_is_set_aside_and_said_once() {
         let folder = std::env::temp_dir().join(format!("controlspawn-scenes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
         let store = Store::new(folder.clone(), Pretend);
-        let (file, aside) = (folder.join("scenes.json"), folder.join("scenes.damaged"));
+        let file = folder.join("scenes.json");
+        let aside = |end: &str| fs::read_to_string(file.with_extension(end)).ok();
         assert_eq!(store.scenes().unwrap(), SavedScenes::default());
         assert!(!file.exists(), "reading writes nothing");
 
         let mut scenes = SavedScenes::default();
         scenes.delete("Away").unwrap();
         store.save_scenes(&scenes).unwrap();
-        assert_eq!(store.scenes().unwrap(), scenes);
+        assert_eq!((store.scenes().unwrap(), store.notes()), (scenes, vec![]));
 
-        let too_long = format!(r#"{{"scenes":[]{}}}"#, " ".repeat(LONGEST_SCENES as usize));
-        for damaged in ["{", "[]", r#"{"scenes":7}"#, too_long.as_str()] {
-            fs::write(&file, damaged).unwrap();
+        let too_long = format!(r#"{{"scenes":[]{}}}"#, " ".repeat(LONGEST as usize));
+        let damaged = ["{", "[]", r#"{"scenes":7}"#, too_long.as_str(), ""];
+        for (i, text) in damaged.into_iter().enumerate() {
+            fs::write(&file, text).unwrap();
+            // As if a day lay between them.
+            let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400 * (1 + i as u64));
+            File::options().write(true).open(&file).unwrap().set_modified(then).unwrap();
             assert_eq!(store.scenes().unwrap(), SavedScenes::default());
             assert!(!file.exists());
-            assert_eq!(fs::read_to_string(&aside).unwrap(), damaged);
+            assert_eq!(aside(ASIDE[i % 3]).as_deref(), Some(text));
         }
+        assert_eq!(aside("damaged-3").as_deref(), Some(damaged[2]), "the oldest made way");
+        let notes = store.notes();
+        assert_eq!(notes.len(), 3);
+        assert!(notes[0].starts_with("Your scenes couldn't be read.") && notes[0].ends_with("kept as scenes.damaged."));
+        assert!(notes[1].ends_with("scenes.damaged-2."));
 
-        // One that can't be read isn't taken for damaged.
-        fs::create_dir(&file).unwrap();
-        assert!(store.scenes().is_err() && file.exists());
+        // A closed one stays closed.
+        store.close_note(&notes[0]);
+        store.note(notes[0].clone());
+        assert_eq!(store.notes(), notes[1..]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_can_t_be_read_or_set_aside_is_not_written() {
+        let folder = std::env::temp_dir().join(format!("controlspawn-unread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        // A folder can't be read as a file, and a full one can't be written over.
+        let full = |name: &str| {
+            fs::create_dir_all(folder.join(name)).unwrap();
+            fs::write(folder.join(name).join("keep.txt"), "keep").unwrap();
+        };
+        let store = Store::new(folder.clone(), Pretend);
+        full("scenes.json");
+        ASIDE.iter().for_each(|end| full(&format!("lights.{end}")));
+        fs::write(folder.join("lights.json"), "{").unwrap();
+        assert!(store.scenes().is_err() && folder.join("scenes.json").exists());
+        assert_eq!(store.lights(), SavedLights::default());
+        assert!(store.save_lights(&SavedLights::default()).is_err());
+        assert_eq!(fs::read_to_string(folder.join("lights.json")).unwrap(), "{");
+        let notes = store.notes();
+        assert!(notes.len() == 2 && notes.iter().all(|note| note.contains("can't be read. ")), "{notes:?}");
         fs::remove_dir_all(folder).unwrap();
     }
 

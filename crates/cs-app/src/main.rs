@@ -4,7 +4,7 @@
 //! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
 //! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
 //! `no-core`, `core-waits`, `setup-cut-off`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`,
-//! `service-version` or `plugin-stopped`.
+//! `service-version`, `plugin-stopped` or `damaged-files`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
@@ -42,7 +42,7 @@ use cs_app::start;
 use cs_app::state::{Clock, State};
 use cs_app::undo::{self, Undo};
 use cs_app::view::{self, Home, Icon, Mood};
-use cs_ipc::core::{Ask, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
+use cs_ipc::core::{Ask, ClosedNote, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
 use cs_model::DeviceId;
 use cs_rules::{Rule, RuleId};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
@@ -231,6 +231,7 @@ fn open(
     listen_to_plugins(&window, &shown);
     listen_to_rules(&window, &shown);
     listen_to_scenes(&window, &shown);
+    listen_to_notes(&window, &shown);
     listen_to_your_pc(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
@@ -396,6 +397,10 @@ impl Shown {
         self.put_rules(window, &state);
         self.put_rule_form(window, &state);
         self.put_scenes(window, &state);
+        let notes = state.core.iter().flat_map(|core| &core.notes).map(Into::into).collect();
+        if let Some(list) = refill(&window.get_notes(), notes) {
+            window.set_notes(list);
+        }
         put_look(window, &state);
         self.draw(window, &state);
         *self.state() = state;
@@ -1294,6 +1299,19 @@ fn listen_to_rules(window: &MainWindow, shown: &Arc<Shown>) {
             }
             None => shown.put_rule_form(&window, &shown.state()),
         }
+    });
+}
+
+fn listen_to_notes(window: &MainWindow, shown: &Arc<Shown>) {
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_close_notes(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut state = shown.state().clone();
+        let notes = state.core.as_mut().map(|core| std::mem::take(&mut core.notes)).unwrap_or_default();
+        if shown.pretends() {
+            return shown.show(&window, state);
+        }
+        notes.into_iter().for_each(|text| shown.ask(Ask::CloseNote(ClosedNote { text })));
     });
 }
 

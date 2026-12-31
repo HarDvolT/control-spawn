@@ -10,7 +10,7 @@ import { CoolingPage, TempRow, FanRow } from "cooling.slint";
 import { RulesPage, RuleRow, RuleFormRow } from "rules.slint";
 import { ScenesPage, SceneRow, SceneFormRow } from "scenes.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
-import { Banner, EmptyCard, Bone, BannerRow, CardRow, EmptyRow } from "health.slint";
+import { Banner, EmptyCard, Bone, Notes, BannerRow, CardRow, EmptyRow } from "health.slint";
 
 export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
@@ -117,6 +117,8 @@ export component MainWindow inherits Window {
     callback search-typed(string);
     callback search-step(int);
     callback search-run(int);
+    in property <[string]> notes; // what the core has to say once
+    callback close-notes();
     in property <string> undo; // the line that says what can be taken back, or empty
     callback take-back();
     callback undo-tick();
@@ -851,6 +853,13 @@ export component MainWindow inherits Window {
         step(by) => { root.search-step(by); }
         run(i) => { root.search-run(i); }
         close => { root.close-search(); }
+    }
+
+    if root.notes.length > 0: Notes {
+        width: 100%;
+        height: 100%;
+        notes: root.notes;
+        close => { root.close-notes(); keys.focus(); }
     }
     }
 }

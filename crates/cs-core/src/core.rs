@@ -206,6 +206,11 @@ impl Core {
         self.scenes = store.scenes().ok();
         self.load_rules(&store);
         self.store = Some(store);
+        self.tell_notes();
+    }
+
+    fn tell_notes(&mut self) {
+        self.hub.notes(self.store.as_ref().map(Store::notes).unwrap_or_default());
     }
 
     /// Two programs that set the same lights make them flicker. As long as this gives a reason, we don't.
@@ -218,7 +223,8 @@ impl Core {
         let id = manifest.id.clone();
         let (orders, for_runner) = mpsc::channel(ORDERS);
         let (tell, mut told) = mpsc::channel(8);
-        let settings = self.store.as_ref().map(|store| store.settings(&id)).unwrap_or_default();
+        let settings = self.store.as_ref().and_then(|store| store.settings(&id, &manifest.name).ok()).unwrap_or_default();
+        self.tell_notes();
         let runner = Runner::new(launcher, Allowed::from(manifest), data_dir, settings, for_runner, tell);
         self.runners.spawn(runner.run());
         let (everyone, name) = (self.for_plugins.clone(), id.clone());
@@ -453,7 +459,7 @@ impl Core {
     }
 
     fn settings_of(&self, plugin: &PluginId) -> Map<String, Value> {
-        self.store.as_ref().map(|store| store.settings(plugin)).unwrap_or_default()
+        self.store.as_ref().and_then(|store| store.settings(plugin, self.hub.name_of(plugin)).ok()).unwrap_or_default()
     }
 
     fn save_lights(&self) -> Result<(), RpcError> {
@@ -735,6 +741,13 @@ impl Core {
             Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::SetEveryPart(every) => self.set_every_look(every, self.now()),
             Ask::SetPart(part) => self.set_part_look(part, self.now()),
+            Ask::CloseNote(note) => {
+                if let Some(store) = &self.store {
+                    store.close_note(&note.text);
+                }
+                self.tell_notes();
+                Ok(())
+            }
             Ask::Undo(step) => self.undo(step.number, self.now()),
             Ask::SetConnector(connector) => self.set_connector(connector),
             Ask::GiveBack { device } => self.hub.give_back(&device, self.now()).map(|()| self.lamp_given_back(&device)),
@@ -805,7 +818,8 @@ impl Core {
                 return Err(wrong(format!("{} can't be used like that.", field.label)));
             }
         }
-        let mut settings = store.settings(plugin);
+        // With one that can't be read, what else was typed in would be lost.
+        let mut settings = store.settings(plugin, self.hub.name_of(plugin)).map_err(|why| not_kept("saved", &why))?;
         // One that can't be opened counts as kept: better one question too many.
         let kept = |name: &str| !matches!(store.secret(plugin, name), Ok(None));
         if let Some(field) = would_follow(form, &settings, answers, kept) {
@@ -834,7 +848,7 @@ impl Core {
 
     fn show_form(&mut self, plugin: &PluginId) {
         let (Some(store), Some(form)) = (&self.store, self.forms.get(plugin)) else { return };
-        let settings = store.settings(plugin);
+        let settings = self.settings_of(plugin);
         let fields = form.iter().map(|field| Field {
             name: field.name.clone(),
             label: field.label.clone(),

@@ -37,6 +37,7 @@ pub struct Hub {
     /// Part of `lights`, but it follows the devices, so it comes on its own.
     offered: Vec<wire::Connector>,
     scenes: Vec<Scene>,
+    notes: Vec<String>,
     rules: Vec<SeenRule>,
     undo: Option<CanUndo>,
     changed: bool,
@@ -192,6 +193,17 @@ impl Hub {
         self.control.ask(device.clone(), new, Source::App, Until::GiveBack);
         self.changed = true;
         Ok(())
+    }
+
+    /// What the user should know. The hub only passes them on.
+    pub fn notes(&mut self, notes: Vec<String>) {
+        self.changed |= self.notes != notes;
+        self.notes = notes;
+    }
+
+    /// As the user knows the plugin.
+    pub fn name_of(&self, plugin: &PluginId) -> &str {
+        self.plugins.get(plugin).map_or("a plugin", |known| known.name.as_str())
     }
 
     /// The scenes the window can show. The hub only passes them on.
@@ -653,7 +665,8 @@ impl Hub {
         });
         let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
         let (scenes, rules, undo) = (self.scenes.clone(), self.rules.clone(), self.undo.clone());
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo }
+        let notes = self.notes.clone();
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo, notes }
     }
 }
 
