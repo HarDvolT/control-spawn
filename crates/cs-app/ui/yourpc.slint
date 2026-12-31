@@ -1,0 +1,206 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look } from "tokens.slint";
+import { Label, Glass, Tab } from "parts.slint";
+
+export struct ReadingRow { name: string, value: string }
+export struct ChartRow {
+    name: string, now: string, highest: string, lowest: string, high-mark: string, low-mark: string,
+    high-at: float, low-at: float, path: string, empty: string, note: string, from: string, middle: string, spoken: string,
+}
+
+component ReadingTile inherits Rectangle {
+    in property <ReadingRow> reading;
+    in property <bool> on;
+    callback chosen();
+    callback reached(); // by the keyboard
+    min-height: max(52px, body.preferred-height);
+    border-radius: 14px;
+    background: root.on ? Look.text : touch.has-hover ? #FFFFFF12 : #FFFFFF0D;
+    animate background { duration: Look.quick; }
+    accessible-role: radio-button;
+    accessible-label: root.reading.name + ", " + root.reading.value;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.chosen(); }
+    body := VerticalLayout {
+        padding: 8px;
+        padding-left: 14px;
+        alignment: center;
+        Label { text: root.reading.name; font-size: 14px; color: root.on ? Look.on-white : Look.soft; wrap: word-wrap; overflow: clip; }
+        Label { text: root.reading.value; font-size: 17px; font-weight: 500; color: root.on ? Look.on-white : Look.text; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
+            reject
+        }
+        // The list scrolls to whatever the keyboard is on.
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    if focus.has-focus: Rectangle { border-radius: 14px; border-width: 2px; border-color: root.on ? #5B6070 : #fff; }
+}
+
+// One line over time. The path has a gap wherever nothing was read.
+component Plot inherits Rectangle {
+    in property <ChartRow> chart;
+    // The line keeps this far from the top and the bottom, so the two numbers fit.
+    private property <length> edge: 20px;
+    private property <length> tall: root.height - 2 * root.edge;
+    accessible-role: image;
+    accessible-label: root.chart.spoken;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
+    if root.chart.empty != "": Label {
+        width: parent.width;
+        height: parent.height;
+        text: root.chart.empty;
+        font-size: 16px;
+        color: Look.soft;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: clip;
+    }
+    if root.chart.empty == "": Rectangle {
+        Rectangle { y: root.edge + root.chart.high-at * root.tall; height: 1px; background: Look.line; }
+        Rectangle { y: root.edge + root.chart.low-at * root.tall; height: 1px; background: Look.line; }
+        // Path draws half its stroke in from each edge, so it is that much larger.
+        Path {
+            x: -1px;
+            y: root.edge - 1px;
+            width: parent.width + 2px;
+            height: root.tall + 2px;
+            viewbox-width: 1000;
+            viewbox-height: 200;
+            fit: fill;
+            commands: root.chart.path;
+            stroke: Look.text;
+            stroke-width: 2px;
+        }
+        // Over the line, on a ground of their own, so the line never runs through a number.
+        Rectangle {
+            x: 0;
+            y: root.edge + root.chart.high-at * root.tall - self.height - 1px;
+            width: high.preferred-width + 8px;
+            height: high.preferred-height;
+            background: #121521CC;
+            high := Label { text: root.chart.high-mark; font-size: 14px; color: Look.soft; }
+        }
+        if root.chart.low-mark != "": Rectangle {
+            x: 0;
+            y: root.edge + root.chart.low-at * root.tall + 2px;
+            width: low.preferred-width + 8px;
+            height: low.preferred-height;
+            background: #121521CC;
+            low := Label { text: root.chart.low-mark; font-size: 14px; color: Look.soft; }
+        }
+    }
+}
+
+export component YourPcPage inherits Rectangle {
+    in property <bool> low;
+    in property <bool> narrow;
+    in property <[ReadingRow]> readings;
+    in property <int> picked;
+    in property <ChartRow> chart;
+    in property <int> range; // 0 half an hour, 1 a day, 2 a week
+    callback pick(int);
+    callback choose-range(int);
+
+    private property <length> side: root.narrow ? 260px : 320px;
+
+    // Up is negative, as the view moves the other way.
+    function reveal(top: length, tall: length) {
+        if (top < -scroll.content-y) {
+            scroll.content-y = -top;
+        } else if (top + tall > -scroll.content-y + scroll.visible-height) {
+            scroll.content-y = scroll.visible-height - top - tall;
+        }
+    }
+
+    // The readings, at the right. The PC stays in view beside them.
+    Glass {
+        x: root.width - self.width - 32px;
+        y: root.low ? 84px : 104px;
+        width: root.side;
+        height: root.height - self.y - 28px;
+        VerticalLayout {
+            padding: root.low ? 16px : 24px;
+            spacing: 10px;
+            Label { text: "Your PC"; font-size: 24px; font-weight: 500; }
+            Label { text: "Pick a reading to see its history."; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            scroll := ScrollView {
+                vertical-stretch: 1;
+                min-height: 0px;
+                content-width: self.visible-width;
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: scroll.visible-width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    // Room for the focus ring and the scroll bar.
+                    padding: 2px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    for seen[i] in root.readings: ReadingTile {
+                        reading: seen;
+                        on: root.picked == i;
+                        chosen => { root.pick(i); }
+                        reached => { root.reveal(self.y, self.height); }
+                    }
+                }
+            }
+        }
+    }
+
+    // The chart, along the bottom.
+    Glass {
+        x: 32px;
+        y: root.height - self.height - 28px;
+        width: root.width - root.side - 80px;
+        height: root.low ? 292px : 348px;
+        VerticalLayout {
+            padding: root.low ? 16px : 24px;
+            spacing: root.low ? 4px : 8px;
+            HorizontalLayout {
+                spacing: 2px;
+                Label {
+                    text: root.chart.name;
+                    font-size: 20px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+                for name[i] in ["30 minutes", "24 hours", "7 days"]: Tab {
+                    text: name;
+                    current: root.range == i;
+                    chosen => { root.choose-range(i); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+                Label { text: root.chart.now; font-weight: 500; }
+                Label { text: root.chart.highest; color: Look.soft; }
+                Label { text: root.chart.lowest; color: Look.soft; }
+            }
+            Plot {
+                vertical-stretch: 1;
+                min-height: 100px;
+                chart: root.chart;
+            }
+            Rectangle {
+                height: 20px;
+                Label { x: 0; text: root.chart.from; font-size: 14px; color: Look.muted; }
+                Label { x: (parent.width - self.width) / 2; text: root.chart.middle; font-size: 14px; color: Look.muted; }
+                Label { x: parent.width - self.width; text: "Now"; font-size: 14px; color: Look.muted; }
+            }
+            Label { text: root.chart.note; font-size: 14px; color: Look.muted; height: 18px; }
+        }
+    }
+}

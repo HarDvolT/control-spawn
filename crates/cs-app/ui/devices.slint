@@ -207,6 +207,7 @@ export component DevicesPage inherits Rectangle {
             }
             Rectangle { vertical-stretch: 1; min-height: 0px; }
             if root.panel.note != "": Label { text: root.panel.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.panel.pc: Button { text: "Readings and history"; clicked => { root.open-page(6); } }
             if root.panel.pc: Button { text: "Open Lighting"; clicked => { root.open-page(3); } }
             if root.panel.can-turn-off && !root.panel.asks: Button { text: "Turn off"; clicked => { root.ask-off(); } }
             if root.panel.asks: Label { text: "Turn it off? You can only turn it on at the plug or in its own app."; font-size: 16px; wrap: word-wrap; overflow: clip; }

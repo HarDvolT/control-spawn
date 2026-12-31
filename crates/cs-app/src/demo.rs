@@ -1,9 +1,12 @@
 //! A pretend PC, for a look at the window without the service. The window always says that it is pretend.
 
+use std::sync::Arc;
+
 use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
 use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Switch, Zone as LightZone, Zones};
 use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
+use crate::history::{self, History, Reading, WEEK};
 use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
@@ -46,8 +49,12 @@ pub fn state(scene: &str) -> State {
         kelvin: None,
         device_id: None,
     };
-    State {
+    let mut pc = State {
         alone: false,
+        timestamp: String::new(),
+        samples: Vec::new(),
+        history_is_delta: false,
+        history: Default::default(),
         system: System {
             cpu_temp: Some(48.0),
             cpu_load: Some(22.0),
@@ -81,7 +88,37 @@ pub fn state(scene: &str) -> State {
         health: Health { mock: true, fan_failsafe_active: false, handback: Some("Armed".into()) },
         core: Some(plugins()),
         rules: Some(rules(PRETEND_RULES)),
+    };
+    pc.history = Arc::new(readings(&pc, WEEK));
+    pc
+}
+
+/// Made-up readings, a minute apart, that end at what the pretend PC says now. With less than a week they are what
+/// today's service would have.
+pub fn readings(pc: &State, keeps: i64) -> History {
+    let mut now = history::current(pc);
+    if keeps < WEEK {
+        now.retain(|(reading, ..)| reading.in_service_history());
     }
+    let end = 1_800_000_000;
+    let mut all = History::new(keeps, 90);
+    for minute in (0..=keeps / 60).rev() {
+        // The PC slept a few minutes ago, and was off every night.
+        if (12..15).contains(&minute) || (540..1020).contains(&(minute % 1440)) {
+            continue;
+        }
+        let m = minute as f64;
+        // Zero at the last minute, so the chart ends where the numbers are.
+        let wave = (m / 7.0).sin() * 0.6 + (m / 2.3).sin() * 0.25 + (m / 41.0).sin() * 0.5;
+        let values = now.iter().map(|(reading, _, value)| {
+            // The graphics card didn't answer for a moment.
+            let lost = *reading == Reading::GpuTemp && (20..23).contains(&minute);
+            let swing = if *reading == Reading::Board { 0.04 } else { 0.15 };
+            (*reading, value.filter(|_| !lost).map(|v| v * (1.0 + swing * wave)))
+        });
+        all.add(end - minute * 60, values);
+    }
+    all
 }
 
 /// Another scene of the same pretend PC. A plug that was turned off stays off: no scene turns one on.
@@ -321,6 +358,22 @@ mod tests {
             let off = plug(&pc).remove(0);
             assert_eq!((off.row.value.as_str(), off.panel.says.as_str(), off.panel.plug), ("Off", "Off", None));
         }
+    }
+
+    #[test]
+    fn the_pretend_pc_draws_every_range_with_its_gaps() {
+        let pc = state("Gaming");
+        for range in history::RANGES {
+            for reading in [Reading::CpuTemp, Reading::Hotspot, Reading::Fan(7), Reading::Download] {
+                let chart = history::page(&pc, reading, range).chart;
+                assert!(chart.empty.is_empty() && chart.path.matches('M').count() > 1, "{reading:?} {range:?}");
+            }
+        }
+        let short = State { history: Arc::new(readings(&pc, history::HOUR)), ..pc };
+        let day = history::page(&short, Reading::CpuTemp, history::Range::Day).chart;
+        assert!(day.path.is_empty() && day.empty.contains("one hour"), "{}", day.empty);
+        let hotspot = history::page(&short, Reading::Hotspot, history::Range::HalfHour).chart;
+        assert!(hotspot.empty.contains("no history of this reading"), "{}", hotspot.empty);
     }
 
     #[test]
