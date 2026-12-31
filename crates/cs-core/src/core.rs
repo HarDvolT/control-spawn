@@ -64,7 +64,12 @@ pub struct Door {
 impl Door {
     /// Answered when the wish is noted, not when the lamp has done it. How the lamp is comes with the snapshots. Only
     /// `switch.off` waits for the plugin, because nobody will try it again.
-    pub async fn ask(&self, ask: Ask) -> Result<Value, RpcError> {
+    pub async fn ask(&self, ask: Ask) -> Result<(), RpcError> {
+        self.reply(ask).await.map(drop)
+    }
+
+    /// The same, with what the pipe sends back.
+    pub async fn reply(&self, ask: Ask) -> Result<Value, RpcError> {
         let closing = || RpcError::new(rpc::code::INTERNAL, "The core is closing.");
         let (answer, answered) = oneshot::channel();
         self.asks.send((ask, answer)).await.map_err(|_| closing())?;
@@ -451,7 +456,7 @@ impl Core {
         if !self.chosen.on {
             return leave("Control Spawn doesn't set them. Switch that on in Lighting.");
         }
-        let Some(here) = self.lights.here() else { return leave("None of them is there right now.") };
+        let Some(here) = self.lights.here() else { return leave("None of them can be set right now.") };
         let mut named: BTreeSet<LightPart> = lights.parts.keys().copied().collect();
         if let Some(look) = &lights.all {
             named.extend(self.chosen.own.keys());
@@ -459,8 +464,11 @@ impl Core {
             self.chosen.from_scene.all = Some(name.to_owned());
             here.iter().for_each(|part| self.chosen.follow(Some(*part)));
         }
-        let why = "It isn't there right now.";
-        skipped.extend(named.difference(&here).map(|part| Skipped::Part { part: *part, why: why.into() }));
+        let left_alone = self.lights.left_alone();
+        skipped.extend(named.difference(&here).map(|part| {
+            let why = if left_alone.contains(part) { "It is left alone for now." } else { "It isn't there right now." };
+            Skipped::Part { part: *part, why: why.into() }
+        }));
         for (part, look) in lights.parts.iter().filter(|(part, _)| here.contains(*part)) {
             self.chosen.follow(Some(*part));
             self.chosen.own.insert(*part, look.clone());
@@ -848,6 +856,7 @@ mod tests {
     /// Lights on: memory, and a board without connectors.
     fn lit() -> Core {
         let (mut core, _) = Core::new();
+        core.colour_memory_too();
         core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
         core.set_lights(true, LightsLook::default()).unwrap();
         core
@@ -891,6 +900,19 @@ mod tests {
         core.start_scene("Dim").unwrap();
         core.set_every_part(dimmed(0.5)).unwrap();
         assert_eq!(from(&core), (None, BTreeMap::new()), "also when they pick the same");
+    }
+
+    #[test]
+    fn a_scene_doesn_t_touch_memory_that_is_left_alone() {
+        let (mut core, _) = Core::new();
+        core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        let lights = SceneLights { all: None, parts: [(LightPart::Memory, dimmed(0.6))].into() };
+        core.save_scene(Scene { lights, ..named("Memory") }).unwrap();
+        let started = core.start_scene("Memory").unwrap();
+        let why = "It is left alone for now.".to_owned();
+        assert_eq!(started.skipped, [Skipped::Part { part: LightPart::Memory, why }]);
+        assert!(core.chosen.own.is_empty() && core.chosen.from_scene.is_empty());
     }
 
     #[test]

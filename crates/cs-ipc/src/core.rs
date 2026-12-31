@@ -698,9 +698,7 @@ mod tests {
 
         // There is no place for a fan mode, an appliance or a plug, at any depth.
         let whole = scene();
-        for at in
-            ["", "/lights", "/lights/all", "/lights/parts/pump", "/lamps", "/lamps/all", "/lamps/own/com.example.lamp:1"]
-        {
+        for at in ["", "/lights", "/lights/all", "/lights/parts/pump", "/lamps", "/lamps/all", "/lamps/own/com.example.lamp:1"] {
             for name in ["fans", "fanMode", "appliance", "heat", "plug", "switch"] {
                 let mut scene = whole.clone();
                 scene.pointer_mut(at).unwrap()[name] = json!("Silent");

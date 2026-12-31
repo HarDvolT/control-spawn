@@ -169,7 +169,8 @@ fn a_scene_names_what_isn_t_there_and_leaves_plugs_and_appliances_alone() {
 
     // By name: they are refused, and so is one nobody knows. An empty entry says nothing.
     let on = set(json!({ "on": true }));
-    let own = [(lamp(2), on.clone()), (lamp(3), on.clone()), (lamp(4), on.clone()), (lamp(5), on), (lamp(6), LightSet::default())];
+    let own =
+        [(lamp(2), on.clone()), (lamp(3), on.clone()), (lamp(4), on.clone()), (lamp(5), on), (lamp(6), LightSet::default())];
     let skipped = room.hub.start_scene("On", &SceneLamps { all: None, own: own.into() });
     let named: Vec<_> = skipped
         .iter()

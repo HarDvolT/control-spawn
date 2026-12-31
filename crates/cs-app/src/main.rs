@@ -913,7 +913,7 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
             let shown = its.clone();
             for_core
                 .upgrade_in_event_loop(move |window| match news {
-                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(snapshot)),
+                    core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot)),
                     core::News::Gone => shown.heard_core(&window, None),
                     core::News::Refused(why) => window.set_hint(why.into()),
                 })

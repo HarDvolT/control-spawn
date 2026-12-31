@@ -14,7 +14,8 @@ use crate::lights::Lights;
 /// Why a scene or a name is refused, for the user.
 pub type Refused = String;
 
-/// A name is shown on screen and written by rules, so it has no spaces around it and nothing that can't be seen.
+/// A name is shown on screen and written by rules, so it has no spaces around it, no control characters and no marks
+/// that turn text around.
 pub fn check_name(name: &str) -> Result<(), Refused> {
     let fine = !name.is_empty()
         && name == name.trim()
@@ -203,7 +204,8 @@ mod tests {
             json!({ "name": "GOOD" }),
             json!(7),
         ];
-        let entries: Vec<Value> = [json!({ "name": "Good" })].into_iter().chain(bad.clone()).chain([json!({ "name": "Also" })]).collect();
+        let entries: Vec<Value> =
+            [json!({ "name": "Good" })].into_iter().chain(bad.clone()).chain([json!({ "name": "Also" })]).collect();
         let saved = SavedScenes::read(json!({ "scenes": entries, "later": 1 })).unwrap();
         assert_eq!(names(&saved), ["Good", "Also"]);
         let written = saved.write();
@@ -228,7 +230,7 @@ mod tests {
 
         assert_eq!(check_name(&"ä".repeat(LONGEST_SCENE_NAME)), Ok(()));
         let mut scene = named("Lamps");
-        let lamp = |n: usize| (format!("com.example.lamp:{n}").parse().unwrap(), LightSet::default());
+        let lamp = |n: usize| (format!("com.example.lamp:{n}").parse::<cs_model::DeviceId>().unwrap(), LightSet::default());
         scene.lamps.own = (0..MOST_SCENE_LAMPS).map(lamp).collect();
         assert_eq!(check(&scene), Ok(()));
         scene.lamps.own.extend([lamp(MOST_SCENE_LAMPS)]);

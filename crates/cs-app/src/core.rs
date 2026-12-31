@@ -13,7 +13,8 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
-    Snapshot(Snapshot),
+    /// Boxed: it is far larger than the other news.
+    Snapshot(Box<Snapshot>),
     /// It said no, in words for the user.
     Refused(String),
     Gone,
@@ -83,7 +84,7 @@ where
                 lines.push(&chunk[..n]);
                 while let Some(line) = lines.next_line().map_err(io::Error::other)? {
                     let news = match Message::parse(&line).map_err(io::Error::other)? {
-                        Message::Notification { params, .. } => News::Snapshot(serde_json::from_value(params)?),
+                        Message::Notification { params, .. } => News::Snapshot(Box::new(serde_json::from_value(params)?)),
                         Message::Reply { result: Err(error), .. } => News::Refused(error.message),
                         // A newer core may say more than we know.
                         Message::Reply { .. } | Message::Request { .. } => continue,
@@ -205,7 +206,7 @@ mod tests {
         let (own, parts, left_alone, connectors, from_scene) = Default::default();
         let lights = Lights { on: false, look, own, parts, left_alone, waits: None, connectors, from_scene };
         let first = Snapshot { lights: Some(lights), scenes: cs_core::scenes::six(), ..Snapshot::default() };
-        assert_eq!(heard, [News::Snapshot(first), News::Refused("That device isn't there any more.".into())]);
+        assert_eq!(heard, [News::Snapshot(Box::new(first)), News::Refused("That device isn't there any more.".into())]);
         core.abort();
     }
 }
