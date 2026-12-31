@@ -1,8 +1,9 @@
 //! The states of FanGuard.
 //!
 //! Starting: take the fan owner mutex, load the BIOS values, hand back, say `ready`, and `waiting` until then. Watching:
-//! answer `armed` and beats, and count silence while the guardian is armed. Taking over: end the guardian and hand back. Stopping: the guardian is done, so
-//! hand back if the chip differs. Taking over and stopping end only when the chip was read back.
+//! answer `armed` and beats, and count silence while the guardian is armed. Taking over: end the guardian and hand back.
+//! Stopping: the guardian is done, so hand back if the chip differs. Taking over and stopping end only when the chip was
+//! read back.
 
 use std::time::Duration;
 
