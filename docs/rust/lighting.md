@@ -72,8 +72,8 @@ OpenRGB stays a separate, unchanged program with its own background service ([wh
 
 So core opens the connection and passes the bytes through:
 1. The manifest asks for `"local.service": "openrgb"`. That name is fixed in core's code, with one address: 127.0.0.1, port 6742. Official plugins only.
-2. Core checks that the program behind the port is the OpenRGB we installed. Any other program on the port gets nothing.
-3. **Core lets through lighting messages only.** It reads the header of each message (kind, device, size) and refuses a kind that isn't on the list, a device that isn't there, or a size that doesn't fit the device. The list is what today's client sends: say hello, list devices, set the size of a light connector, switch to direct colours, choose a mode, set colours. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused.
+2. Core checks that the program behind the port is the OpenRGB we installed. Any other program on the port gets nothing. **Not yet:** today core talks to whatever answers there. This has to come before colours are on by default.
+3. **Core lets through lighting messages only.** It reads the header of each message (kind, device, size) and refuses a kind that isn't on the list, a device that isn't there, or a size that doesn't fit the device. **Not yet:** core checks that a message is whole and has 1,024 lights at most, but not the device's number or how many lights it has. The list is what today's client sends: say hello, list devices, set the size of a light connector, switch to direct colours, choose a mode, set colours. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused.
 
 If that turns out too slow in a game, core builds the colour messages itself from the finished frame, and the plugin keeps the rest. The sandbox stays closed either way: we don't use Windows' switch.
 

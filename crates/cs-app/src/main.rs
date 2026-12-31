@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use cs_app::cooling::{self, Cooling};
 use cs_app::core;
 use cs_app::demo;
 use cs_app::devices::{self, Device, LampChange, Which};
@@ -28,7 +29,10 @@ mod ui {
     #![allow(clippy::all, clippy::unwrap_used)]
     slint::include_modules!();
 }
-use ui::{DeviceRow, EffectRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage};
+use ui::{
+    DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, Stage,
+    TempRow,
+};
 
 /// How long the lights take to change colour.
 const FADE: Duration = Duration::from_millis(600);
@@ -229,6 +233,7 @@ impl Shown {
         }
         put_plugins(window, &state);
         put(window, view::home(&state));
+        put_cooling(window, cooling::cooling(&state));
         put_look(window, &state);
         self.draw(window, &state);
         *self.state() = state;
@@ -552,6 +557,36 @@ fn put_plugins(window: &MainWindow, state: &State) {
         waits: row.waits,
     });
     window.set_plugins(ModelRc::new(rows.collect::<VecModel<_>>()));
+}
+
+/// The Cooling page. It has no callbacks: nothing on it can be changed.
+fn put_cooling(window: &MainWindow, cooling: Cooling) {
+    let temps = cooling.temperatures.into_iter();
+    let temps =
+        temps.map(|temp| TempRow { name: temp.name.into(), value: temp.value.into(), note: temp.note.into(), hot: temp.hot });
+    window.set_temps(ModelRc::new(temps.collect::<VecModel<_>>()));
+    let fans = cooling.fans.into_iter().map(|fan| {
+        let chart = fan.chart.unwrap_or_default();
+        FanRow {
+            name: fan.name.into(),
+            value: fan.value.into(),
+            words: fan.words.into(),
+            trouble: fan.trouble,
+            unknown: fan.unknown,
+            setting: fan.setting.into(),
+            power: fan.power.into(),
+            curve: chart.path.into(),
+            note: fan.note.into(),
+            low: chart.low.into(),
+            high: chart.high.into(),
+            summary: chart.summary.into(),
+            now: chart.now.into(),
+            now_x: chart.now_x.map_or(-1.0, |x| x as f32),
+            spoken: fan.spoken.into(),
+        }
+    });
+    window.set_fans(ModelRc::new(fans.collect::<VecModel<_>>()));
+    window.set_cooling_mode(cooling.mode.into());
 }
 
 /// The half of the Devices page that is open.
