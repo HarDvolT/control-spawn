@@ -5,9 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use cs_ipc::core::{
-    Ask, Health, Lights, LightsLook, Scene, SceneLamps, SceneLights, SceneName, SceneRename, SceneSave, Snapshot,
-};
+use cs_ipc::core::{Ask, Health, Lights, LightsLook, Scene, SceneLamps, SceneLights, SceneName, SceneSave, Snapshot};
 use cs_model::{DeviceId, LightSet, LightState};
 use cs_rules::Do;
 
@@ -20,6 +18,8 @@ use crate::state::State;
 const NO_CORE: &str = "The part that keeps your scenes isn't there, so this wasn't saved.";
 const CHANGED: &str = "This scene was changed meanwhile, so it wasn't saved. Cancel and open it again to see it.";
 const DELETED: &str = "This scene was deleted meanwhile, so it wasn't saved.";
+const LOST: &str = "The part that keeps your scenes went away, so nobody knows if this was saved. Press Save again.";
+const ONLY_BEFORE: &str = "Saved, but not what you changed after pressing Save. Press Save again for that.";
 const NO_NAME: &str = "Give the scene a name.";
 const TAKEN: &str = "There is a scene with that name already.";
 const NOTHING: &str = "This scene would change nothing. Let it keep your PC's lights or your lamps.";
@@ -48,13 +48,19 @@ impl Takes {
 pub struct Draft {
     /// The scene as the core had it when the form was opened. None for a new one.
     opened: Option<Scene>,
+    /// What was sent last, and wasn't refused.
+    sent: Option<Scene>,
+    /// The core hasn't answered yet.
+    pub waiting: bool,
+    /// Something was changed while it waited.
+    changed: bool,
     pub name: String,
     pub lights: Takes,
     pub lamps: Takes,
     /// "Delete this scene?" is on the page.
     pub asks: bool,
     /// Why it wasn't saved. Gone with the next change.
-    pub said: Option<&'static str>,
+    pub said: Option<String>,
 }
 
 /// One half of the form: what can be picked, which is, and what the scene would have then.
@@ -69,13 +75,28 @@ impl Draft {
     pub fn new(state: &State) -> Self {
         let takes = |now: bool| if now { Takes::Now } else { Takes::Nothing };
         let (lights, lamps) = (takes(lights_now(state).is_some()), takes(!lamps_now(state).0.is_empty()));
-        Self { opened: None, name: String::new(), lights, lamps, asks: false, said: None }
+        Self { lights, lamps, ..Self::empty() }
     }
 
     pub fn of(scene: &Scene) -> Self {
         let takes = |empty: bool| if empty { Takes::Nothing } else { Takes::Kept };
         let (lights, lamps) = (takes(scene.lights.is_empty()), takes(scene.lamps.is_empty()));
-        Self { opened: Some(scene.clone()), name: scene.name.clone(), lights, lamps, asks: false, said: None }
+        Self { opened: Some(scene.clone()), name: scene.name.clone(), lights, lamps, ..Self::empty() }
+    }
+
+    const fn empty() -> Self {
+        let (lights, lamps) = (Takes::Nothing, Takes::Nothing);
+        Self {
+            opened: None,
+            sent: None,
+            waiting: false,
+            changed: false,
+            name: String::new(),
+            lights,
+            lamps,
+            asks: false,
+            said: None,
+        }
     }
 
     pub fn is_known(&self) -> bool {
@@ -136,45 +157,81 @@ impl Draft {
         Scene { name: self.name.trim().to_owned(), lights, lamps }
     }
 
-    /// Save was pressed. What to ask the core for, or None with the reason in `said`.
-    pub fn save(&mut self, state: &State) -> Option<Vec<Ask>> {
-        match self.asks_for(state) {
-            Ok(asks) => Some(asks),
+    /// The name, the lights or the lamps were changed in the form.
+    pub fn was_changed(&mut self) {
+        (self.changed, self.said) = (self.waiting, None);
+    }
+
+    /// Save was pressed. What to send, or None with the reason in `said`.
+    pub fn save(&mut self, state: &State) -> Option<SceneSave> {
+        if self.waiting {
+            return None;
+        }
+        match self.ready(state) {
+            Ok(save) => {
+                (self.sent, self.waiting, self.changed, self.said) = (Some(save.scene.clone()), true, false, None);
+                Some(save)
+            }
             Err(why) => {
-                self.said = Some(why);
+                self.said = Some(why.into());
                 None
             }
         }
     }
 
-    fn asks_for(&self, state: &State) -> Result<Vec<Ask>, &'static str> {
+    fn ready(&self, state: &State) -> Result<SceneSave, &'static str> {
         let core = state.core.as_ref().ok_or(NO_CORE)?;
-        self.is_as_opened(core)?;
-        let mut scene = self.scene(state);
+        let was = self.replaces(core)?;
+        let scene = self.scene(state);
         if scene.name.is_empty() {
             return Err(NO_NAME);
         }
-        let old = self.opened.as_ref().map(|old| old.name.as_str());
         let name = scene.name.to_lowercase();
-        let others = core.scenes.iter().filter(|other| Some(other.name.as_str()) != old);
-        if others.map(|other| other.name.to_lowercase()).any(|other| other == name) {
+        let mut others = core.scenes.iter().filter(|other| Some(*other) != was);
+        if others.any(|other| other.name.to_lowercase() == name) {
             return Err(TAKEN);
         }
         if scene.lights.is_empty() && scene.lamps.is_empty() {
             return Err(NOTHING);
         }
-        let Some(old) = old.filter(|old| old.to_lowercase() != name) else { return Ok(vec![keep(scene)]) };
-        // Saved under its old name first: should the core refuse the new one, no other scene is written over.
-        let rename = SceneRename { name: old.to_owned(), to: std::mem::replace(&mut scene.name, old.to_owned()) };
-        Ok(vec![keep(scene), Ask::RenameScene(rename)])
+        Ok(SceneSave { scene, was: was.cloned() })
     }
 
-    fn is_as_opened(&self, core: &Snapshot) -> Result<(), &'static str> {
-        let Some(opened) = &self.opened else { return Ok(()) };
+    /// The scene whose place this one takes, if it is still as the form knows it.
+    fn replaces<'a>(&self, core: &'a Snapshot) -> Result<Option<&'a Scene>, &'static str> {
+        // An earlier try may have arrived, though the answer didn't.
+        if let Some(sent) = core.scenes.iter().find(|scene| Some(*scene) == self.sent.as_ref()) {
+            return Ok(Some(sent));
+        }
+        let Some(opened) = &self.opened else { return Ok(None) };
         match core.scenes.iter().find(|scene| scene.name == opened.name) {
-            Some(now) if now == opened => Ok(()),
+            Some(now) if now == opened => Ok(Some(now)),
             Some(_) => Err(CHANGED),
             None => Err(DELETED),
+        }
+    }
+
+    /// The core's word on a save. None when it isn't about what this form waits for, else whether the form is done.
+    pub fn answered(&mut self, scene: &Scene, refused: Option<&str>) -> Option<bool> {
+        if !self.waiting || self.sent.as_ref() != Some(scene) {
+            return None;
+        }
+        self.waiting = false;
+        if let Some(why) = refused {
+            (self.sent, self.said) = (None, Some(why.into()));
+            return Some(false);
+        }
+        if !self.changed {
+            return Some(true);
+        }
+        (self.opened, self.said) = (self.sent.take(), Some(ONLY_BEFORE.into()));
+        Some(false)
+    }
+
+    /// The core went away.
+    pub fn lost(&mut self) {
+        if std::mem::take(&mut self.waiting) {
+            self.said = Some(LOST.into());
         }
     }
 
@@ -193,10 +250,6 @@ impl Draft {
             more => format!("Delete this scene? It can't be brought back, and the {more} rules that use it stop working."),
         }
     }
-}
-
-fn keep(scene: Scene) -> Ask {
-    Ask::SaveScene(SceneSave { scene })
 }
 
 fn half(picked: Takes, kept: bool, now: bool, words: String) -> Half {
@@ -355,13 +408,6 @@ mod tests {
         format!("com.example.lamp:{local}").parse().unwrap()
     }
 
-    fn saved(asks: Option<Vec<Ask>>) -> Scene {
-        match asks.unwrap().remove(0) {
-            Ask::SaveScene(save) => save.scene,
-            other => panic!("{other:?}"),
-        }
-    }
-
     fn set(value: Value) -> LightSet {
         serde_json::from_value(value).unwrap()
     }
@@ -381,7 +427,7 @@ mod tests {
         assert_eq!(lamps.words, "Lamps: Lamp 1 off, Lamp 2 30%. 2 lamps don't answer, so nothing new is kept for them.");
         assert_eq!((lamps.choices, lamps.picked), (vec![Takes::Now, Takes::Nothing], Some(0)));
 
-        let scene = saved(draft.save(&state));
+        let scene = draft.save(&state).unwrap().scene;
         let lights = state.core.as_ref().unwrap().lights.as_ref().unwrap();
         assert_eq!(
             (scene.name.as_str(), &scene.lights.all, &scene.lights.parts),
@@ -400,10 +446,11 @@ mod tests {
         assert_eq!(draft.lamps(&state).choices, [Takes::Kept, Takes::Now, Takes::Nothing]);
         assert_eq!(draft.lamps(&state).words, "Lamps: all 10%.");
         // Nothing was picked: it is as it was.
-        assert_eq!(saved(draft.save(&state)), state.core.as_ref().unwrap().scenes[0]);
+        let night = &state.core.as_ref().unwrap().scenes[0];
+        assert_eq!(draft.clone().save(&state), Some(SceneSave { scene: night.clone(), was: Some(night.clone()) }));
         draft.lamps = Takes::Now;
         let own = [(id("1"), set(json!({ "on": true, "brightness": 70 }))), (id("2"), set(json!({ "brightness": 10 })))];
-        assert_eq!(saved(draft.save(&state)).lamps, SceneLamps { all: None, own: own.into() });
+        assert_eq!(draft.save(&state).unwrap().scene.lamps, SceneLamps { all: None, own: own.into() });
     }
 
     #[test]
@@ -413,15 +460,15 @@ mod tests {
         let named = |name: &str| Draft { name: name.into(), ..Draft::of(night) };
         for (name, why) in [("work", TAKEN), ("  ", NO_NAME)] {
             let mut draft = named(name);
-            assert_eq!((draft.save(&state), draft.said), (None, Some(why)));
+            assert_eq!((draft.save(&state), draft.said.as_deref()), (None, Some(why)));
         }
-        let asks = named("Late").save(&state).unwrap();
-        let rename = SceneRename { name: "Night".into(), to: "Late".into() };
-        assert_eq!(asks, [keep(night.clone()), Ask::RenameScene(rename)]);
         // Other capitals are the same name.
-        assert_eq!(named("NIGHT").save(&state).unwrap(), [keep(Scene { name: "NIGHT".into(), ..night.clone() })]);
+        for name in ["Late", "NIGHT"] {
+            let scene = Scene { name: name.into(), ..night.clone() };
+            assert_eq!(named(name).save(&state), Some(SceneSave { scene, was: Some(night.clone()) }));
+        }
         let mut new = Draft { name: "night".into(), ..Draft::new(&state) };
-        assert_eq!((new.save(&state), new.said), (None, Some(TAKEN)));
+        assert_eq!((new.save(&state), new.said.as_deref()), (None, Some(TAKEN)));
     }
 
     #[test]
@@ -435,10 +482,44 @@ mod tests {
         };
         let other = with(json!([{ "name": "Night", "lamps": { "all": { "on": false } } }]));
         for (state, why) in [(other, CHANGED), (with(json!([])), DELETED), (State::default(), NO_CORE)] {
-            assert_eq!((draft.save(&state), draft.said), (None, Some(why)));
+            assert_eq!((draft.save(&state), draft.said.as_deref()), (None, Some(why)));
         }
         let mut empty = Draft { lamps: Takes::Nothing, ..Draft::of(&before.core.as_ref().unwrap().scenes[0]) };
-        assert_eq!((empty.save(&before), empty.said), (None, Some(NOTHING)));
+        assert_eq!((empty.save(&before), empty.said.as_deref()), (None, Some(NOTHING)));
+    }
+
+    #[test]
+    fn what_was_typed_stays_until_the_core_says_yes() {
+        let state = state(json!([lamp("1", "online", json!({ "on": true }))]));
+        let evening = || Draft { name: "Evening".into(), ..Draft::new(&state) };
+        let mut draft = evening();
+        let sent = draft.save(&state).unwrap().scene;
+        assert!(draft.waiting && draft.save(&state).is_none(), "once is enough");
+        assert_eq!(draft.answered(&Scene::default(), None), None, "about another one");
+        assert_eq!(draft.answered(&sent, Some("No room.")), Some(false));
+        assert_eq!((draft.said.as_deref(), draft.waiting, draft.name.as_str()), (Some("No room."), false, "Evening"));
+        draft.save(&state).unwrap();
+        assert_eq!(draft.answered(&sent, None), Some(true));
+
+        // Changed while it waited: the next Save changes the scene that is there now.
+        let mut with = state.clone();
+        with.core.as_mut().unwrap().scenes.push(sent.clone());
+        let mut draft = evening();
+        draft.save(&state).unwrap();
+        draft.name = "Late".into();
+        draft.was_changed();
+        assert_eq!((draft.answered(&sent, None), draft.said.as_deref()), (Some(false), Some(ONLY_BEFORE)));
+        assert_eq!(draft.save(&with).unwrap().was, Some(sent.clone()));
+
+        // The core went away before it answered, and had saved it or not.
+        let before = &state;
+        for (state, was) in [(before, None), (&with, Some(sent.clone()))] {
+            let mut draft = evening();
+            draft.save(before).unwrap();
+            draft.lost();
+            assert_eq!((draft.said.as_deref(), draft.waiting), (Some(LOST), false));
+            assert_eq!(draft.save(state).unwrap().was, was);
+        }
     }
 
     #[test]

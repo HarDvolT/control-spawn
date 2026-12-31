@@ -14,6 +14,9 @@ use crate::lights::Lights;
 /// Why a scene or a name is refused, for the user.
 pub type Refused = String;
 
+const CHANGED: &str = "This scene was changed meanwhile, so your change wasn't kept. Look at it again.";
+const DELETED: &str = "This scene was deleted meanwhile, so your change wasn't kept.";
+
 /// A name is shown on screen and written by rules, so it has no spaces around it, no control characters and no marks
 /// that turn text around.
 pub fn check_name(name: &str) -> Result<(), Refused> {
@@ -127,34 +130,34 @@ impl SavedScenes {
         self.unusable.retain(|entry| !entry["name"].as_str().is_some_and(|other| same(other, name)));
     }
 
-    /// Adds it, or takes the place of the one with its name. Says what that one was called.
-    pub fn put(&mut self, scene: Scene) -> Result<Option<String>, Refused> {
+    /// Adds it, or puts it in the place of `was`, whatever name it has now. Says what that one was called.
+    pub fn save(&mut self, scene: Scene, was: Option<&Scene>) -> Result<Option<String>, Refused> {
         check(&scene)?;
-        let at = self.at(&scene.name).ok();
+        let named = self.at(&scene.name).ok();
+        // Saved by an earlier try whose answer got lost.
+        let there = named.is_some_and(|at| self.list[at] == scene);
+        let at = match was {
+            Some(was) => match self.at(&was.name).ok() {
+                Some(at) if self.list[at] != *was && self.list[at] != scene => return Err(CHANGED.into()),
+                None if !there => return Err(DELETED.into()),
+                at => at.or(named),
+            },
+            None => named.filter(|_| there),
+        };
+        if named.is_some() && named != at {
+            return Err("There is a scene with that name already.".into());
+        }
         if at.is_none() && self.list.len() >= MOST_SCENES {
             return Err(format!("There is room for {MOST_SCENES} scenes. Delete one first."));
         }
         self.forget(&scene.name);
-        match at {
-            Some(at) => Ok(Some(std::mem::replace(&mut self.list[at], scene).name)),
-            None => {
-                self.list.push(scene);
-                Ok(None)
-            }
-        }
-    }
-
-    /// Says what it was called.
-    pub fn rename(&mut self, name: &str, to: &str) -> Result<String, Refused> {
-        check_name(to)?;
-        let at = self.at(name)?;
-        if self.at(to).is_ok_and(|other| other != at) {
-            return Err("There is a scene with that name already.".into());
-        }
-        self.forget(to);
-        let old = std::mem::replace(&mut self.list[at].name, to.to_owned());
+        let Some(at) = at else {
+            self.list.push(scene);
+            return Ok(None);
+        };
+        let old = std::mem::replace(&mut self.list[at], scene).name;
         self.forget(&old);
-        Ok(old)
+        Ok(Some(old))
     }
 
     /// Says what it was called.
@@ -232,8 +235,8 @@ mod tests {
         let mut saved = SavedScenes::read(json!({ "scenes": many.clone() })).unwrap();
         assert_eq!(saved.list().len(), MOST_SCENES);
         assert_eq!(saved.write()["scenes"], Value::Array(many), "the one too many stays in the file");
-        assert!(saved.put(named("One more")).unwrap_err().contains("32"));
-        assert_eq!(saved.put(named("0")), Ok(Some("0".into())), "changing one is fine");
+        assert!(saved.save(named("One more"), None).unwrap_err().contains("32"));
+        assert_eq!(saved.save(named("One more"), Some(&named("0"))), Ok(Some("0".into())), "changing one is fine");
 
         assert_eq!(check_name(&"ä".repeat(LONGEST_SCENE_NAME)), Ok(()));
         let mut scene = named("Lamps");
@@ -247,18 +250,40 @@ mod tests {
     #[test]
     fn scenes_are_added_renamed_and_deleted() {
         let mut saved = SavedScenes::read(json!({ "scenes": [{ "name": "A" }, { "name": "B", "new": 1 }] })).unwrap();
-        assert_eq!(saved.put(named("C")), Ok(None));
-        assert_eq!(saved.put(named("a")), Ok(Some("A".into())));
+        assert_eq!(saved.save(named("C"), None), Ok(None));
+        assert_eq!(saved.save(named("a"), Some(&named("A"))), Ok(Some("A".into())), "new capitals");
         assert_eq!(names(&saved), ["a", "C"]);
-        assert!(saved.rename("a", "c").unwrap_err().contains("already"));
-        assert!(saved.rename("a", "").is_err() && saved.rename("nobody", "D").is_err() && saved.delete("nobody").is_err());
-        assert_eq!(saved.rename("A", "A"), Ok("a".into()), "new capitals");
+        for (name, was) in [("c", Some(named("a"))), ("A", None)] {
+            assert!(saved.save(named(name), was.as_ref()).unwrap_err().contains("already"));
+        }
+        assert!(saved.save(named(""), Some(&named("a"))).is_err() && saved.delete("nobody").is_err());
         assert_eq!(saved.write()["scenes"].as_array().unwrap().len(), 3);
         // The unusable "B" makes way, or the file would have two.
-        assert_eq!(saved.rename("C", "b"), Ok("C".into()));
-        assert_eq!(saved.write()["scenes"], json!([{ "name": "A" }, { "name": "b" }]));
+        assert_eq!(saved.save(named("b"), Some(&named("C"))), Ok(Some("C".into())));
+        assert_eq!(saved.write()["scenes"], json!([{ "name": "a" }, { "name": "b" }]));
         assert_eq!(saved.delete("B"), Ok("b".into()));
-        assert_eq!(names(&saved), ["A"]);
+        assert_eq!(names(&saved), ["a"]);
+    }
+
+    #[test]
+    fn what_another_window_did_is_not_written_over() {
+        let mut saved = SavedScenes::read(json!({ "scenes": [{ "name": "A" }, { "name": "B" }] })).unwrap();
+        let dark = |name: &str| {
+            let lamps = SceneLamps { all: Some(LightSet::default()), own: BTreeMap::new() };
+            Scene { lamps, ..named(name) }
+        };
+        saved.save(dark("A"), Some(&named("A"))).unwrap();
+        let before = saved.clone();
+        assert_eq!(saved.save(named("New"), Some(&named("A"))), Err(CHANGED.into()));
+        assert_eq!(saved.save(named("New"), Some(&named("Gone"))), Err(DELETED.into()));
+        assert_eq!(saved, before);
+        // The same once more, because the first answer got lost.
+        assert_eq!(saved.save(dark("A"), Some(&named("A"))), Ok(Some("A".into())));
+        saved.save(dark("New"), Some(&dark("A"))).unwrap();
+        for was in [Some(dark("A")), None] {
+            assert_eq!(saved.save(dark("New"), was.as_ref()), Ok(Some("New".into())));
+        }
+        assert_eq!(names(&saved), ["New", "B"]);
     }
 
     #[test]

@@ -528,7 +528,8 @@ impl Shown {
             lights_words: lights.words.into(),
             lamp: at(&lamps),
             lamps_words: lamps.words.into(),
-            said: draft.said.unwrap_or_default().into(),
+            said: draft.said.clone().unwrap_or_default().into(),
+            waiting: draft.waiting,
             asks: draft.asks,
             delete_words: draft.delete_words(state).into(),
         });
@@ -617,10 +618,13 @@ impl Shown {
         if self.pretends() {
             return;
         }
-        if link != CoreLink::Fine
-            && let Some(draft) = self.draft().as_mut()
-        {
-            draft.lost();
+        if link != CoreLink::Fine {
+            if let Some(draft) = self.draft().as_mut() {
+                draft.lost();
+            }
+            if let Some(draft) = self.scene_draft().as_mut() {
+                draft.lost();
+            }
         }
         let state = self.state().clone();
         // Before the service's first word there is nothing to draw it on.
@@ -680,6 +684,22 @@ impl Shown {
                     window.set_hint(why.into());
                 }
             }
+        }
+    }
+
+    /// The same for a scene.
+    fn heard_saved_scene(&self, window: &MainWindow, scene: &cs_ipc::core::Scene, refused: Option<String>) {
+        let ours = self.scene_draft().as_mut().and_then(|draft| draft.answered(scene, refused.as_deref()));
+        match (ours, refused) {
+            (Some(done), _) => {
+                if done {
+                    *self.scene_draft() = None;
+                    window.invoke_rest_keys();
+                }
+                self.put_scenes(window, &self.state());
+            }
+            (None, Some(why)) => window.set_hint(why.into()),
+            (None, None) => {}
         }
     }
 
@@ -1278,20 +1298,20 @@ fn listen_to_rules(window: &MainWindow, shown: &Arc<Shown>) {
 }
 
 fn listen_to_scenes(window: &MainWindow, shown: &Arc<Shown>) {
-    fn ask(window: &MainWindow, shown: &Shown, asks: Vec<Ask>) {
-        *shown.scene_draft() = None;
+    fn ask(window: &MainWindow, shown: &Shown, ask: Ask) {
         if !shown.pretends() {
-            asks.into_iter().for_each(|ask| shown.ask(ask));
+            shown.ask(ask);
             return shown.put_scenes(window, &shown.state());
         }
+        // The pretend PC says yes at once.
+        *shown.scene_draft() = None;
         let mut state = shown.state().clone();
-        asks.iter().for_each(|ask| demo::change_scenes(&mut state, ask));
+        demo::change_scenes(&mut state, &ask);
         shown.show(window, state);
     }
     /// Changes the form, if one is open.
     fn edit(window: &MainWindow, shown: &Shown, change: impl FnOnce(&mut scene_form::Draft)) {
         if let Some(draft) = shown.scene_draft().as_mut() {
-            draft.said = None;
             change(draft);
         }
         shown.put_scenes(window, &shown.state());
@@ -1317,11 +1337,14 @@ fn listen_to_scenes(window: &MainWindow, shown: &Arc<Shown>) {
     on_window(window, MainWindow::on_scene_first, shown, |window, shown, row: i32| {
         let row = usize::try_from(row).ok().and_then(|at| scene_form::rows(&shown.state()).into_iter().nth(at));
         if let Some(row) = row {
-            ask(window, shown, vec![Ask::PutSceneFirst(SceneName { name: row.name })]);
+            ask(window, shown, Ask::PutSceneFirst(SceneName { name: row.name }));
         }
     });
     on_window(window, MainWindow::on_scene_named, shown, |window, shown, name: slint::SharedString| {
-        edit(window, shown, |draft| draft.name = name.into());
+        edit(window, shown, |draft| {
+            draft.name = name.into();
+            draft.was_changed();
+        });
     });
     let (weak, for_pick) = (window.as_weak(), shown.clone());
     window.on_scene_picked(move |half, at| {
@@ -1331,37 +1354,44 @@ fn listen_to_scenes(window: &MainWindow, shown: &Arc<Shown>) {
         let takes = [Takes::Kept, Takes::Now, Takes::Nothing];
         let picked = list.row_data(at).and_then(|words| takes.into_iter().find(|takes| takes.words() == words.as_str()));
         let Some(picked) = picked else { return };
-        edit(&window, &for_pick, |draft| if half == 0 { draft.lights = picked } else { draft.lamps = picked });
+        edit(&window, &for_pick, |draft| {
+            *(if half == 0 { &mut draft.lights } else { &mut draft.lamps }) = picked;
+            draft.was_changed();
+        });
     });
     let (weak, for_save) = (window.as_weak(), shown.clone());
     window.on_save_scene(move || {
         let Some(window) = weak.upgrade() else { return };
-        let asks = {
+        let save = {
             let state = for_save.state();
             for_save.scene_draft().as_mut().and_then(|draft| draft.save(&state))
         };
-        match asks {
-            Some(asks) => ask(&window, &for_save, asks),
+        match save {
+            Some(save) => ask(&window, &for_save, Ask::SaveScene(save)),
             None => for_save.put_scenes(&window, &for_save.state()),
         }
     });
     let (weak, for_cancel) = (window.as_weak(), shown.clone());
     window.on_cancel_scene(move || {
         if let Some(window) = weak.upgrade() {
-            ask(&window, &for_cancel, Vec::new());
+            *for_cancel.scene_draft() = None;
+            for_cancel.put_scenes(&window, &for_cancel.state());
         }
     });
     on_window(window, MainWindow::on_delete_scene, shown, |window, shown, yes: bool| {
         let gone = shown.scene_draft().as_ref().and_then(scene_form::Draft::delete);
         match gone.filter(|_| yes) {
-            Some(gone) => ask(window, shown, vec![gone]),
+            Some(gone) => {
+                *shown.scene_draft() = None;
+                ask(window, shown, gone);
+            }
             None => edit(window, shown, |draft| draft.asks = false),
         }
     });
     let (weak, shown) = (window.as_weak(), shown.clone());
     window.on_ask_delete_scene(move || {
         if let Some(window) = weak.upgrade() {
-            edit(&window, &shown, |draft| draft.asks = true);
+            edit(&window, &shown, |draft| (draft.asks, draft.said) = (true, None));
         }
     });
 }
@@ -1685,6 +1715,7 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
                     core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
                     core::News::Refused(why) => window.set_hint(why.into()),
                     core::News::Saved { rule, refused } => shown.heard_saved(&window, &rule, refused),
+                    core::News::SavedScene { scene, refused } => shown.heard_saved_scene(&window, &scene, refused),
                     core::News::Started(started) => window.set_hint(scenes::left(&started).into()),
                 })
                 .is_ok()

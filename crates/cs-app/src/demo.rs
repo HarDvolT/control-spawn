@@ -115,22 +115,14 @@ fn start(pc: &mut State, scene: &str) {
     crate::lighting::use_core(pc);
 }
 
-/// What the core does with a scene that was saved, renamed or deleted.
+/// What the core does with a scene that was saved, moved or deleted.
 pub fn change_scenes(state: &mut State, ask: &Ask) {
     let Some(core) = &mut state.core else { return };
     match ask {
-        Ask::SaveScene(save) => {
-            let name = save.scene.name.to_lowercase();
-            match core.scenes.iter_mut().find(|scene| scene.name.to_lowercase() == name) {
-                Some(old) => *old = save.scene.clone(),
-                None => core.scenes.push(save.scene.clone()),
-            }
-        }
-        Ask::RenameScene(rename) => {
-            for scene in core.scenes.iter_mut().filter(|scene| scene.name == rename.name) {
-                scene.name.clone_from(&rename.to);
-            }
-        }
+        Ask::SaveScene(save) => match core.scenes.iter_mut().find(|scene| Some(&**scene) == save.was.as_ref()) {
+            Some(old) => *old = save.scene.clone(),
+            None => core.scenes.push(save.scene.clone()),
+        },
         Ask::DeleteScene(gone) => core.scenes.retain(|scene| scene.name != gone.name),
         Ask::PutSceneFirst(first) => {
             if let Some(at) = core.scenes.iter().position(|scene| scene.name == first.name) {
@@ -568,9 +560,8 @@ mod tests {
         let mut pc = in_state("no-guardian", "Gaming").unwrap();
         let mut late = Draft::new(&choose(&pc, "Night"));
         late.name = "Late".into();
-        for ask in late.save(&choose(&pc, "Night")).unwrap() {
-            change_scenes(&mut pc, &ask);
-        }
+        let save = late.save(&choose(&pc, "Night")).unwrap();
+        change_scenes(&mut pc, &Ask::SaveScene(save));
         let names = |pc: &State| pc.core.iter().flat_map(|core| &core.scenes).map(|s| s.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&pc), ["Gaming", "Work", "Movie", "Night", "Late"]);
         // It shows what showed when it was saved.
@@ -580,9 +571,8 @@ mod tests {
 
         let mut other = Draft::of(&pc.core.as_ref().unwrap().scenes[4]);
         other.name = "Later".into();
-        for ask in other.save(&pc).unwrap() {
-            change_scenes(&mut pc, &ask);
-        }
+        let save = other.save(&pc).unwrap();
+        change_scenes(&mut pc, &Ask::SaveScene(save));
         assert_eq!(names(&pc)[3..], ["Night", "Later"]);
         // Overview has the first four.
         assert_eq!(crate::view::home(&pc).scenes, ["Gaming", "Work", "Movie", "Night"]);

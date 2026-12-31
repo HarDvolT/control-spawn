@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Snapshot, Started};
+use cs_ipc::core::{Ask, LONGEST_SNAPSHOT, PROTOCOL_VERSION, Scene, Snapshot, Started};
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::Message;
 use cs_model::{LightSet, LightState};
@@ -24,6 +24,11 @@ pub enum News {
     /// Its answer to a rule that was sent to be saved: the yes, or the words of the no.
     Saved {
         rule: Rule,
+        refused: Option<String>,
+    },
+    /// The same for a scene.
+    SavedScene {
+        scene: Scene,
         refused: Option<String>,
     },
     /// A scene was started. What it left alone is in here.
@@ -124,7 +129,8 @@ pub async fn follow(mut asks: mpsc::UnboundedReceiver<Ask>, mut tell: impl FnMut
 
 enum Waits {
     Rule(Rule),
-    Scene,
+    Scene(Scene),
+    Start,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -163,8 +169,9 @@ where
                             let asked = waits.iter().position(|(number, _)| *number == id).map(|at| waits.swap_remove(at).1);
                             match (asked, result.map_err(|error| error.message)) {
                                 (Some(Waits::Rule(rule)), result) => News::Saved { rule, refused: result.err() },
+                                (Some(Waits::Scene(scene)), result) => News::SavedScene { scene, refused: result.err() },
                                 (_, Err(why)) => News::Refused(why),
-                                (Some(Waits::Scene), Ok(started)) => News::Started(serde_json::from_value(started)?),
+                                (Some(Waits::Start), Ok(started)) => News::Started(serde_json::from_value(started)?),
                                 (None, Ok(_)) => continue,
                             }
                         }
@@ -185,7 +192,8 @@ where
                     number += 1;
                     match &ask {
                         Ask::SaveRule(save) => waits.push((number, Waits::Rule(save.rule.clone()))),
-                        Ask::StartScene(_) => waits.push((number, Waits::Scene)),
+                        Ask::SaveScene(save) => waits.push((number, Waits::Scene(save.scene.clone()))),
+                        Ask::StartScene(_) => waits.push((number, Waits::Start)),
                         _ => {}
                     }
                     writer.write_all(&line::encode(&ask.into_request(number)).map_err(io::Error::other)?).await?;

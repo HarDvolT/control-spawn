@@ -541,11 +541,9 @@ pub enum Ask {
     /// Answered with [`Started`].
     #[serde(rename = "scene.start")]
     StartScene(SceneName),
-    /// Adds it, or takes the place of the one with that name.
+    /// Also how a scene gets a new name.
     #[serde(rename = "scene.save")]
     SaveScene(SceneSave),
-    #[serde(rename = "scene.rename")]
-    RenameScene(SceneRename),
     #[serde(rename = "scene.delete")]
     DeleteScene(SceneName),
     /// Puts it before all others. The window shows the first ones on Overview.
@@ -589,19 +587,14 @@ pub struct SceneName {
     pub name: String,
 }
 
-/// Anything more is refused.
+/// A scene to add, or to put in the place of `was`. Anything more is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneSave {
     pub scene: Scene,
-}
-
-/// Anything more is refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SceneRename {
-    pub name: String,
-    pub to: String,
+    /// The scene as the window knows it, or nothing for a new one. If the core has another one by now, it keeps that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Scene>,
 }
 
 /// By the name of the field. A field that is missing stays as it is, and an empty one is forgotten.
@@ -624,13 +617,12 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 19] = [
+        const METHODS: [&str; 18] = [
             "hello",
             "rule.save",
             "rule.delete",
             "scene.start",
             "scene.save",
-            "scene.rename",
             "scene.delete",
             "scene.first",
             "light.set",
@@ -800,7 +792,7 @@ mod tests {
             ("scene.start", json!({ "name": "Night" })),
             ("scene.save", json!({ "scene": scene() })),
             ("scene.save", json!({ "scene": { "name": "Nothing" } })),
-            ("scene.rename", json!({ "name": "Night", "to": "Sleep" })),
+            ("scene.save", json!({ "scene": { "name": "Sleep" }, "was": scene() })),
             ("scene.delete", json!({ "name": "Night" })),
             ("scene.first", json!({ "name": "Night" })),
         ] {
@@ -820,11 +812,9 @@ mod tests {
             refused(method, json!({ "name": 1 }));
             refused(method, json!({ "name": "Night", "fans": "Silent" }));
         }
-        refused("scene.rename", json!({ "name": "Night" }));
-        refused("scene.rename", json!({ "to": "Sleep" }));
-        refused("scene.rename", json!({ "name": "Night", "to": "Sleep", "also": true }));
         refused("scene.save", json!({}));
         refused("scene.save", json!({ "scene": scene(), "fans": "Silent" }));
+        refused("scene.save", json!({ "scene": scene(), "was": "Night" }));
         refused("scene.save", json!({ "scene": { "lights": {} } }));
 
         // There is no place for a fan mode, an appliance or a plug, at any depth.

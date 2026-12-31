@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cs_ipc::core::{
-    self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightPart, LightsLook, PartLook, Plug, Scene, SceneLights,
+    self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightPart, LightsLook, PartLook, Plug, SceneLights, SceneSave,
     Skipped, Snapshot, Started, Tried,
 };
 use cs_ipc::rpc::{self, RpcError};
@@ -560,21 +560,15 @@ impl Core {
         Ok(done)
     }
 
-    fn save_scene(&mut self, scene: Scene) -> Result<(), RpcError> {
+    fn save_scene(&mut self, SceneSave { scene, was }: SceneSave) -> Result<(), RpcError> {
+        // Tried on a copy first, so that what can't be saved writes nothing.
+        let old = self.scenes.clone().ok_or_else(unread)?.save(scene.clone(), was.as_ref());
         let name = scene.name.clone();
-        let old = self.scenes.as_ref().and_then(|scenes| scenes.find(&name)).map(|old| old.name.clone());
-        match old {
-            // Only the capitals can differ.
-            Some(old) if old != name => self.scene_with_new_name(&old, &name, |scenes| scenes.put(scene).map(drop)),
-            _ => self.change_scenes(|scenes| scenes.put(scene)).map(drop),
+        let save = |scenes: &mut SavedScenes| scenes.save(scene, was.as_ref()).map(drop);
+        match old.map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why))? {
+            Some(old) if old != name => self.scene_with_new_name(&old, &name, save),
+            _ => self.change_scenes(save),
         }
-    }
-
-    fn rename_scene(&mut self, name: &str, to: &str) -> Result<(), RpcError> {
-        // Tried on a copy first, so that a name that can't be used writes nothing.
-        let old = self.scenes.clone().ok_or_else(unread)?.rename(name, to);
-        let old = old.map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why))?;
-        self.scene_with_new_name(&old, to, |scenes| scenes.rename(name, to).map(drop))
     }
 
     /// The rules that show the scene get its new name too, or neither has it: nobody would know that a rule died of it.
@@ -730,8 +724,7 @@ impl Core {
             Ask::StartScene(scene) => {
                 return drop(answer.send(self.pick_scene(&scene.name, self.now()).map(|started| json!(started))));
             }
-            Ask::SaveScene(save) => self.save_scene(save.scene),
-            Ask::RenameScene(scene) => self.rename_scene(&scene.name, &scene.to),
+            Ask::SaveScene(save) => self.save_scene(save),
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
             Ask::PutSceneFirst(scene) => self.change_scenes(|scenes| scenes.put_first(&scene.name)),
             Ask::SaveRule(save) => self.save_rule(save),
@@ -903,6 +896,7 @@ fn not_kept(what: &str, why: &io::Error) -> RpcError {
 
 #[cfg(test)]
 mod tests {
+    use cs_ipc::core::Scene;
     use cs_model::{CapabilityKind, PartKind};
     use cs_plugin_protocol::messages::HealthState;
 
@@ -981,6 +975,17 @@ mod tests {
         core.set_lights(true, LightsLook::default()).unwrap();
         core
     }
+    /// As a window that knows what is there.
+    impl Core {
+        pub(crate) fn put_scene(&mut self, scene: Scene) -> Result<(), RpcError> {
+            let was = self.scenes.as_ref().and_then(|scenes| scenes.find(&scene.name)).cloned();
+            self.save_scene(SceneSave { scene, was })
+        }
+        pub(crate) fn rename_scene(&mut self, name: &str, to: &str) -> Result<(), RpcError> {
+            let was = self.scenes.as_ref().and_then(|scenes| scenes.find(name)).cloned().unwrap();
+            self.save_scene(SceneSave { scene: Scene { name: to.into(), ..was.clone() }, was: Some(was) })
+        }
+    }
     fn dimmed(brightness: f64) -> LightsLook {
         LightsLook { brightness, ..LightsLook::default() }
     }
@@ -996,7 +1001,7 @@ mod tests {
         }
         let parts = [(LightPart::Memory, dimmed(0.6)), (LightPart::CaseFans, dimmed(0.7))].into();
         let lights = SceneLights { all: Some(dimmed(0.5)), parts };
-        core.save_scene(Scene { lights, ..named("Dim") }).unwrap();
+        core.put_scene(Scene { lights, ..named("Dim") }).unwrap();
 
         let started = core.start_scene("dim").unwrap();
         let skipped = started.skipped.iter().map(|skipped| match skipped {
@@ -1028,7 +1033,7 @@ mod tests {
         core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
         core.set_lights(true, LightsLook::default()).unwrap();
         let lights = SceneLights { all: None, parts: [(LightPart::Memory, dimmed(0.6))].into() };
-        core.save_scene(Scene { lights, ..named("Memory") }).unwrap();
+        core.put_scene(Scene { lights, ..named("Memory") }).unwrap();
         let started = core.start_scene("Memory").unwrap();
         let why = "It is left alone for now.".to_owned();
         assert_eq!(started.skipped, [Skipped::Part { part: LightPart::Memory, why }]);
@@ -1058,7 +1063,7 @@ mod tests {
         let look = core.chosen.look.clone();
         core.rename_scene("work", "Day").unwrap();
         assert_eq!(core.chosen.from_scene.all.as_deref(), Some("Day"));
-        core.save_scene(named("DAY")).unwrap();
+        core.put_scene(named("DAY")).unwrap();
         assert_eq!(core.chosen.from_scene.all.as_deref(), Some("DAY"));
         core.delete_scene("day").unwrap();
         assert!(core.chosen.from_scene.is_empty());
@@ -1086,9 +1091,9 @@ mod tests {
         };
         let count = |core: &Core| core.scenes.as_ref().map(|scenes| scenes.list().len());
         let mut core = open();
-        core.save_scene(named("Mine")).unwrap();
+        core.put_scene(named("Mine")).unwrap();
         assert_eq!(count(&open()), Some(7));
-        assert_eq!(core.save_scene(named(" ")).unwrap_err().code, rpc::code::INVALID_PARAMS);
+        assert_eq!(core.put_scene(named(" ")).unwrap_err().code, rpc::code::INVALID_PARAMS);
 
         // What couldn't be saved didn't happen.
         std::fs::create_dir(folder.join("scenes.new")).unwrap();
@@ -1115,7 +1120,7 @@ mod tests {
         std::fs::create_dir(folder.join("scenes.json")).unwrap();
         let mut core = open();
         assert_eq!(count(&core), None);
-        for refused in [core.start_scene("Work").map(drop), core.save_scene(named("Mine")), core.delete_scene("Work")] {
+        for refused in [core.start_scene("Work").map(drop), core.put_scene(named("Mine")), core.delete_scene("Work")] {
             assert!(refused.unwrap_err().message.contains("couldn't be read"));
         }
         std::fs::remove_dir_all(folder).unwrap();

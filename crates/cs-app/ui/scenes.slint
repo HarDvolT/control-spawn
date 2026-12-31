@@ -12,6 +12,7 @@ export struct SceneFormRow {
     lamp: int,
     lamps-words: string,
     said: string, // why it wasn't saved
+    waiting: bool, // sent, and the core hasn't answered
     asks: bool, // "Delete this scene?"
     delete-words: string,
 }
@@ -133,7 +134,7 @@ component SceneForm inherits VerticalLayout {
         if root.form.known: Button { text: "Delete"; clicked => { root.ask-delete(); } escaped => { root.cancel(); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: "Cancel"; clicked => { root.cancel(); } escaped => { root.cancel(); } }
-        Button { text: "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
+        Button { text: root.form.waiting ? "Saving…" : "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
     }
     if root.form.asks: HorizontalLayout {
         spacing: 10px;
