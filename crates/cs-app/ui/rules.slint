@@ -60,7 +60,7 @@ component Choice inherits Rectangle {
 }
 
 // As many beside each other as fit, and the rest below.
-component Choices inherits Rectangle {
+export component Choices inherits Rectangle {
     in property <[string]> names;
     in property <int> count: root.names.length;
     in property <int> picked;
@@ -80,7 +80,7 @@ component Choices inherits Rectangle {
     }
 }
 
-component Question inherits Label {
+export component Question inherits Label {
     font-size: 17px;
     font-weight: 500;
 }

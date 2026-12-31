@@ -9,7 +9,8 @@
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
 //! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
-//! that row of the Rules page, or with `-1` for a new one.
+//! that row of the Rules page, or with `-1` for a new one. `--page 7` is "Your scenes", and `--edit-scene` opens its form in
+//! the same way. `--scenes <count>` adds that many to those of the pretend core.
 //! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
 //! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -33,6 +34,7 @@ use cs_app::room::{self, Place, Thing};
 use cs_app::rule_form::{ACTS, DOES, Draft, ENDS, TRIGGERS};
 use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
+use cs_app::scene_form::{self, Takes};
 use cs_app::scenes;
 use cs_app::search::{self, Go};
 use cs_app::service::{self, News};
@@ -53,7 +55,8 @@ mod ui {
 }
 use ui::{
     BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, LineRow, Link,
-    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SearchRow, Stage, TempRow,
+    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow, SearchRow,
+    Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -81,6 +84,8 @@ fn main() -> ExitCode {
             form: after("--form").and_then(|p| p.parse().ok()),
             rules: after("--rules").and_then(|p| p.parse().ok()),
             rule: after("--rule").and_then(|p| p.parse().ok()),
+            scenes: after("--scenes").and_then(|p| p.parse().ok()).unwrap_or(0),
+            edit_scene: after("--edit-scene").and_then(|p| p.parse().ok()),
             plug: has("--plug"),
             history: after("--history"),
             state: after("--state"),
@@ -162,6 +167,8 @@ struct Pretend {
     form: Option<i32>,
     rules: Option<usize>,
     rule: Option<i32>,
+    scenes: u8,
+    edit_scene: Option<i32>,
     plug: bool,
     /// `hour` or `none`. Without it there is a made-up week.
     history: Option<String>,
@@ -203,6 +210,7 @@ fn open(
         // A picture can take a while on a busy machine, and its line should still be there.
         holds_undo: picture.is_some(),
         draft: Mutex::default(),
+        scene_draft: Mutex::default(),
         asking_rule: Mutex::default(),
     });
     let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
@@ -222,10 +230,14 @@ fn open(
     listen_to_devices(&window, &shown);
     listen_to_plugins(&window, &shown);
     listen_to_rules(&window, &shown);
+    listen_to_scenes(&window, &shown);
     listen_to_your_pc(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
-    if let Some(Pretend { form, rules: count, rule, history: kept, state: wrong, undo: change, .. }) = pretend {
+    if let Some(Pretend {
+        form, rules: count, rule, scenes: more, edit_scene, history: kept, state: wrong, undo: change, ..
+    }) = pretend
+    {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         let chosen = chosen.unwrap_or(demo::SCENES[0]);
         shown.pretend(&window, chosen);
@@ -252,6 +264,14 @@ fn open(
         }
         if let Some(row) = rule {
             window.invoke_change_rule(row);
+        }
+        for number in 1..=more {
+            window.invoke_change_scene(-1);
+            window.invoke_scene_named(format!("Scene {number}").into());
+            window.invoke_save_scene();
+        }
+        if let Some(row) = edit_scene {
+            window.invoke_change_scene(row);
         }
         if plug {
             let at = devices::all(&shown.state()).iter().position(|d| d.row.icon == Icon::Plug);
@@ -337,6 +357,8 @@ struct Shown {
     holds_undo: bool,
     /// The rule that is being made or changed.
     draft: Mutex<Option<Draft>>,
+    /// The scene that is being made or changed.
+    scene_draft: Mutex<Option<scene_form::Draft>>,
     /// The rule in the list that "Delete this rule?" is asked about. By its id: the list can change meanwhile.
     asking_rule: Mutex<Option<RuleId>>,
 }
@@ -373,6 +395,7 @@ impl Shown {
         put_cooling(window, cooling::cooling(&state));
         self.put_rules(window, &state);
         self.put_rule_form(window, &state);
+        self.put_scenes(window, &state);
         put_look(window, &state);
         self.draw(window, &state);
         *self.state() = state;
@@ -470,6 +493,45 @@ impl Shown {
             window.set_rule_lamps(lamps);
         }
         window.set_rule_editing(true);
+    }
+
+    /// The page "Your scenes", and its form while one is open.
+    fn put_scenes(&self, window: &MainWindow, state: &State) {
+        window.set_can_edit_scenes(scene_form::can_edit(state));
+        let rows = scene_form::rows(state).into_iter().map(|row| SceneRow {
+            name: row.name.into(),
+            words: row.words.into(),
+            on: row.on,
+            lit: row.colour.is_some(),
+            colour: row.colour.map(colour).unwrap_or_default(),
+        });
+        // The same lists are filled again, so the keyboard keeps its place in them.
+        if let Some(list) = refill(&window.get_scene_rows(), rows.collect()) {
+            window.set_scene_rows(list);
+        }
+        let draft = self.scene_draft();
+        window.set_scene_editing(draft.is_some());
+        let Some(draft) = draft.as_ref() else { return };
+        let (lights, lamps) = (draft.lights(state), draft.lamps(state));
+        let at = |half: &scene_form::Half| half.picked.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1);
+        let words = |half: &scene_form::Half| half.choices.iter().map(|takes| takes.words().into()).collect();
+        if let Some(list) = refill(&window.get_scene_lights(), words(&lights)) {
+            window.set_scene_lights(list);
+        }
+        if let Some(list) = refill(&window.get_scene_lamps(), words(&lamps)) {
+            window.set_scene_lamps(list);
+        }
+        window.set_scene_form(SceneFormRow {
+            known: draft.is_known(),
+            name: (&draft.name).into(),
+            light: at(&lights),
+            lights_words: lights.words.into(),
+            lamp: at(&lamps),
+            lamps_words: lamps.words.into(),
+            said: draft.said.unwrap_or_default().into(),
+            asks: draft.asks,
+            delete_words: draft.delete_words(state).into(),
+        });
     }
 
     fn put_undo(&self, window: &MainWindow) {
@@ -623,6 +685,10 @@ impl Shown {
 
     fn draft(&self) -> MutexGuard<'_, Option<Draft>> {
         self.draft.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn scene_draft(&self) -> MutexGuard<'_, Option<scene_form::Draft>> {
+        self.scene_draft.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn asking_rule(&self) -> MutexGuard<'_, Option<RuleId>> {
@@ -785,8 +851,8 @@ fn choose_scene(window: &MainWindow, shown: &Shown, name: &str) {
         }
         return;
     }
-    let Some(scene) = demo::SCENES.into_iter().find(|scene| *scene == name) else { return };
     let before = shown.state().clone();
+    let Some(scene) = scenes::list(&before).names.into_iter().find(|scene| *scene == name) else { return };
     if health::scenes_locked(&before) {
         return;
     }
@@ -1115,7 +1181,7 @@ fn listen_to_rules(window: &MainWindow, shown: &Arc<Shown>) {
     window.on_flip_rule(move |row, on| {
         let Some(window) = weak.upgrade() else { return };
         if let Some(rule) = rule(&for_flip, &window, row) {
-            ask(&window, &for_flip, Ask::SaveRule(RuleSave { rule: Rule { enabled: on, ..rule } }));
+            ask(&window, &for_flip, Ask::SaveRule(RuleSave { rule: Rule { enabled: on, ..rule.clone() }, was: Some(rule) }));
         }
     });
     on_window(window, MainWindow::on_change_rule, shown, |window, shown, row: i32| {
@@ -1190,19 +1256,106 @@ fn listen_to_rules(window: &MainWindow, shown: &Arc<Shown>) {
         let ready = {
             let state = shown.state();
             let list = rules::list(&state);
-            shown.draft().as_mut().and_then(|draft| draft.save(list.as_deref(), since.as_millis()))
+            let rule = shown.draft().as_mut().and_then(|draft| draft.save(list.as_deref(), since.as_millis()));
+            rule.map(|rule| {
+                let known = list.iter().flat_map(|list| &list.rules).map(|seen| &seen.rule);
+                RuleSave { was: known.into_iter().find(|now| now.id == rule.id).cloned(), rule }
+            })
         };
         match ready {
             // The pretend PC says yes at once.
-            Some(rule) if shown.pretends() => {
+            Some(save) if shown.pretends() => {
                 close(&window, &shown);
-                ask(&window, &shown, Ask::SaveRule(RuleSave { rule }));
+                ask(&window, &shown, Ask::SaveRule(save));
             }
-            Some(rule) => {
-                shown.ask(Ask::SaveRule(RuleSave { rule }));
+            Some(save) => {
+                shown.ask(Ask::SaveRule(save));
                 shown.put_rule_form(&window, &shown.state());
             }
             None => shown.put_rule_form(&window, &shown.state()),
+        }
+    });
+}
+
+fn listen_to_scenes(window: &MainWindow, shown: &Arc<Shown>) {
+    fn ask(window: &MainWindow, shown: &Shown, asks: Vec<Ask>) {
+        *shown.scene_draft() = None;
+        if !shown.pretends() {
+            asks.into_iter().for_each(|ask| shown.ask(ask));
+            return shown.put_scenes(window, &shown.state());
+        }
+        let mut state = shown.state().clone();
+        asks.iter().for_each(|ask| demo::change_scenes(&mut state, ask));
+        shown.show(window, state);
+    }
+    /// Changes the form, if one is open.
+    fn edit(window: &MainWindow, shown: &Shown, change: impl FnOnce(&mut scene_form::Draft)) {
+        if let Some(draft) = shown.scene_draft().as_mut() {
+            draft.said = None;
+            change(draft);
+        }
+        shown.put_scenes(window, &shown.state());
+    }
+    on_window(window, MainWindow::on_change_scene, shown, |window, shown, row: i32| {
+        let state = shown.state();
+        if !scene_form::can_edit(&state) {
+            return;
+        }
+        *shown.scene_draft() = match usize::try_from(row) {
+            Ok(at) => state.core.as_ref().and_then(|core| core.scenes.get(at)).map(scene_form::Draft::of),
+            Err(_) => Some(scene_form::Draft::new(&state)),
+        };
+        shown.put_scenes(window, &state);
+    });
+    on_window(window, MainWindow::on_start_scene, shown, |window, shown, row: i32| {
+        // By its name: Overview has fewer, in an order of its own.
+        let name = usize::try_from(row).ok().and_then(|at| scene_form::rows(&shown.state()).into_iter().nth(at));
+        if let Some(row) = name {
+            choose_scene(window, shown, &row.name);
+        }
+    });
+    on_window(window, MainWindow::on_scene_named, shown, |window, shown, name: slint::SharedString| {
+        edit(window, shown, |draft| draft.name = name.into());
+    });
+    let (weak, for_pick) = (window.as_weak(), shown.clone());
+    window.on_scene_picked(move |half, at| {
+        let (Some(window), Ok(at)) = (weak.upgrade(), usize::try_from(at)) else { return };
+        // Counted in the list that the form shows.
+        let list = if half == 0 { window.get_scene_lights() } else { window.get_scene_lamps() };
+        let takes = [Takes::Kept, Takes::Now, Takes::Nothing];
+        let picked = list.row_data(at).and_then(|words| takes.into_iter().find(|takes| takes.words() == words.as_str()));
+        let Some(picked) = picked else { return };
+        edit(&window, &for_pick, |draft| if half == 0 { draft.lights = picked } else { draft.lamps = picked });
+    });
+    let (weak, for_save) = (window.as_weak(), shown.clone());
+    window.on_save_scene(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let asks = {
+            let state = for_save.state();
+            for_save.scene_draft().as_mut().and_then(|draft| draft.save(&state))
+        };
+        match asks {
+            Some(asks) => ask(&window, &for_save, asks),
+            None => for_save.put_scenes(&window, &for_save.state()),
+        }
+    });
+    let (weak, for_cancel) = (window.as_weak(), shown.clone());
+    window.on_cancel_scene(move || {
+        if let Some(window) = weak.upgrade() {
+            ask(&window, &for_cancel, Vec::new());
+        }
+    });
+    on_window(window, MainWindow::on_delete_scene, shown, |window, shown, yes: bool| {
+        let gone = shown.scene_draft().as_ref().and_then(scene_form::Draft::delete);
+        match gone.filter(|_| yes) {
+            Some(gone) => ask(window, shown, vec![gone]),
+            None => edit(window, shown, |draft| draft.asks = false),
+        }
+    });
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.on_ask_delete_scene(move || {
+        if let Some(window) = weak.upgrade() {
+            edit(&window, &shown, |draft| draft.asks = true);
         }
     });
 }

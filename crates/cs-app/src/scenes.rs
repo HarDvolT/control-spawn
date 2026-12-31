@@ -32,7 +32,7 @@ pub fn list(state: &State) -> Scenes<'_> {
     }
 }
 
-fn does_something(state: &State, core: &Snapshot) -> bool {
+pub(crate) fn does_something(state: &State, core: &Snapshot) -> bool {
     let lights = core.lights.as_ref().is_some_and(|lights| lights.on && lights.waits.is_none() && !lights.parts.is_empty());
     lights || core.devices.iter().any(|device| devices::only_a_lamp(state, &Which::Core(device.id.clone())))
 }

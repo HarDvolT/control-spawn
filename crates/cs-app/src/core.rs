@@ -322,7 +322,7 @@ mod tests {
         let (ours, theirs) = tokio::io::duplex(4096);
         let (ask, mut asks) = mpsc::unbounded_channel();
         for id in ["yes", "no"] {
-            ask.send(Ask::SaveRule(cs_ipc::core::RuleSave { rule: rule(id) })).unwrap();
+            ask.send(Ask::SaveRule(cs_ipc::core::RuleSave { rule: rule(id), was: None })).unwrap();
         }
         ask.send(Ask::FindDevices {}).unwrap();
         for name in ["Night", "Gone"] {

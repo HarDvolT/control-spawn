@@ -23,6 +23,7 @@ pub mod room;
 pub mod rule_form;
 pub mod rules;
 pub mod scene;
+pub mod scene_form;
 pub mod scenes;
 pub mod search;
 pub mod service;

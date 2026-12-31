@@ -303,7 +303,12 @@ impl Hub {
             let Some(known) = self.devices.get_mut(device) else { continue };
             let mut new = changes(before, &wanted(&self.control, device));
             if known.left.is_some() {
-                new = new.only(&by_rules(&self.control, device));
+                let started = new.only(&by_rules(&self.control, device));
+                // A rule that ended takes its wish with it. Else what is below would count as just asked for.
+                known.asked.on = known.asked.on.filter(|_| new.on == started.on);
+                known.asked.brightness = known.asked.brightness.filter(|_| new.brightness == started.brightness);
+                known.asked.tone = known.asked.tone.filter(|_| new.tone == started.tone);
+                new = started;
             }
             known.notes(&new, now);
         }

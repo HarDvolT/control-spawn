@@ -90,22 +90,50 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
 /// The new core without today's service. The scenes are the core's own then.
 fn alone(mut pc: State, scene: &str) -> State {
     if let Some(core) = &mut pc.core {
-        core.scenes = SCENES.map(|name| core::Scene { name: name.into(), ..core::Scene::default() }).to_vec();
+        let look = core.lights.as_ref().map(|lights| lights.look.clone()).unwrap_or_default();
+        let scene = |name: &str| {
+            let (color, brightness, ..) = shows(name);
+            let all = core::LightsLook { color: color.parse().unwrap_or(look.color), brightness, ..look.clone() };
+            let lights = core::SceneLights { all: Some(all), parts: Default::default() };
+            core::Scene { name: name.into(), lights, ..core::Scene::default() }
+        };
+        core.scenes = SCENES.map(scene).to_vec();
     }
     start(&mut pc, scene);
     pc
 }
 
-/// A scene of the pretend core: its lights get the colour that the scene has with today's service.
+/// A scene of the pretend core. Only the PC's lights change, not its lamps.
 fn start(pc: &mut State, scene: &str) {
-    if let Some(lights) = pc.core.as_mut().and_then(|core| core.lights.as_mut()) {
-        let (color, brightness, ..) = shows(scene);
-        lights.look.color = color.parse().unwrap_or(lights.look.color);
-        lights.look.brightness = brightness;
-        lights.own.clear();
+    let found = pc.core.iter().flat_map(|core| &core.scenes).find(|known| known.name == scene).cloned();
+    if let Some(core::SceneLights { all: Some(look), parts }) = found.map(|scene| scene.lights)
+        && let Some(lights) = pc.core.as_mut().and_then(|core| core.lights.as_mut())
+    {
+        (lights.look, lights.own) = (look, parts);
         lights.from_scene = core::FromScene { all: Some(scene.into()), parts: Default::default() };
     }
     crate::lighting::use_core(pc);
+}
+
+/// What the core does with a scene that was saved, renamed or deleted.
+pub fn change_scenes(state: &mut State, ask: &Ask) {
+    let Some(core) = &mut state.core else { return };
+    match ask {
+        Ask::SaveScene(save) => {
+            let name = save.scene.name.to_lowercase();
+            match core.scenes.iter_mut().find(|scene| scene.name.to_lowercase() == name) {
+                Some(old) => *old = save.scene.clone(),
+                None => core.scenes.push(save.scene.clone()),
+            }
+        }
+        Ask::RenameScene(rename) => {
+            for scene in core.scenes.iter_mut().filter(|scene| scene.name == rename.name) {
+                scene.name.clone_from(&rename.to);
+            }
+        }
+        Ask::DeleteScene(gone) => core.scenes.retain(|scene| scene.name != gone.name),
+        _ => {}
+    }
 }
 
 fn full_speed(pc: &mut State) {
@@ -511,11 +539,12 @@ fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
 mod tests {
     use super::*;
     use crate::devices;
+    use crate::scene_form::Draft;
 
     #[test]
     fn pretend_rules_can_be_made_switched_and_deleted() {
         let mut pc = state("Gaming");
-        let save = |pc: &mut State, rule: Rule| change_rules(pc, &Ask::SaveRule(core::RuleSave { rule }));
+        let save = |pc: &mut State, rule: Rule| change_rules(pc, &Ask::SaveRule(core::RuleSave { rule, was: None }));
         let list = |pc: &State| pc.rules.clone().unwrap().rules;
         let first = list(&pc)[0].clone();
         assert_ne!(first.last, Last::NotYet);
@@ -527,6 +556,32 @@ mod tests {
         assert_eq!((list(&pc).len(), list(&pc)[9].rule.id.as_str()), (10, "new"));
         change_rules(&mut pc, &Ask::DeleteRule(core::RuleName { id: first.rule.id.clone() }));
         assert!(list(&pc).len() == 9 && list(&pc).iter().all(|seen| seen.rule.id != first.rule.id));
+    }
+
+    #[test]
+    fn pretend_scenes_can_be_made_renamed_and_deleted() {
+        let mut pc = in_state("no-guardian", "Gaming").unwrap();
+        let mut late = Draft::new(&choose(&pc, "Night"));
+        late.name = "Late".into();
+        for ask in late.save(&choose(&pc, "Night")).unwrap() {
+            change_scenes(&mut pc, &ask);
+        }
+        let names = |pc: &State| pc.core.iter().flat_map(|core| &core.scenes).map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&pc), ["Gaming", "Work", "Movie", "Night", "Late"]);
+        // It shows what showed when it was saved.
+        let look = |pc: &State| pc.core.as_ref().unwrap().lights.as_ref().unwrap().look.clone();
+        assert_eq!(look(&choose(&pc, "Late")), look(&choose(&pc, "Night")));
+        assert_eq!(scenes::list(&choose(&pc, "Late")).on, Some("Late"));
+
+        let mut other = Draft::of(&pc.core.as_ref().unwrap().scenes[4]);
+        other.name = "Later".into();
+        for ask in other.save(&pc).unwrap() {
+            change_scenes(&mut pc, &ask);
+        }
+        assert_eq!(names(&pc)[3..], ["Night", "Later"]);
+        let gone = Draft::of(&pc.core.as_ref().unwrap().scenes[4]).delete().unwrap();
+        change_scenes(&mut pc, &gone);
+        assert_eq!(names(&pc).len(), 4);
     }
 
     #[test]
