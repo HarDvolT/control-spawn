@@ -103,6 +103,10 @@ fn readings() {
         (json!({ "part": "fan", "zones": [{ "name": "a", "lights": 1 }] }), false),
         (json!({ "zones": [{ "name": "a", "lights": 1 }] }), false),
         (json!({ "part": "memory", "zones": vec![json!({ "name": "a", "lights": 1 }); 65] }), false),
+        (json!({ "part": "board", "zones": [{ "name": "a", "lights": 30, "most": 120, "tried": 1 }] }), true),
+        (json!({ "part": "board", "zones": [{ "name": "a", "lights": 30, "tried": -1 }] }), false),
+        (json!({ "part": "board", "zones": [{ "name": "a", "lights": 30, "tried": 4294967296_u64 }] }), false),
+        (json!({ "part": "board", "zones": [{ "name": "a", "lights": 30, "tired": 1 }] }), false),
     ];
     agree(&zones, |v| serde_json::from_value::<Zones>(v.clone()).is_ok(), &cases);
 }

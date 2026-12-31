@@ -110,8 +110,9 @@ pub fn try_connected(version: u32, devices: &[Vec<u8>]) -> Result<Client, Error>
     Ok(client)
 }
 
+/// The same from the OpenRGB that today's app brings.
 pub fn connected(devices: &[Vec<u8>]) -> Client {
-    try_connected(3, devices).unwrap()
+    try_connected(6, devices).unwrap()
 }
 
 pub fn rgb(r: u8, g: u8, b: u8) -> Rgb {

@@ -4,6 +4,7 @@
 //! firmware and a reset, and there is no complete list of those.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use cs_model::MOST_LIGHTS;
 
@@ -139,18 +140,73 @@ const LIST_CHANGED: u32 = 100;
 const COLORS: u32 = 1050;
 const ZONE_COLORS: u32 = 1051;
 const DIRECT_MODE: u32 = 1100;
+const CONNECTOR: u32 = 1000;
 
 const NOT_WHOLE: &str = "That isn't a whole message.";
 const NOT_LISTED: &str = "Plugins may not send that to OpenRGB.";
 const NOT_THERE: &str = "OpenRGB has no such device or zone, or it wasn't asked about it yet.";
 const WRONG_LIGHTS: &str = "The device or zone has another number of lights.";
+const SAVES: &str = "The device would save that to its own memory.";
+const TOO_OLD: &str = "Update OpenRGB: this version doesn't say what a device saves to its own memory.";
+const UNSURE: &str = "OpenRGB has to be asked again first whether the device saves its colours.";
+const WRONG_COUNT: &str = "That many lights can't hang on this connector.";
+const SPARED: &str = "The lights of the PC's memory are left alone for now.";
 const UNREADABLE: &str = "OpenRGB sent something that can't be read.";
 
-/// How many lights a device has, and each of its zones.
+/// A mode with this flag is written to the device's own memory every time it is set or changed. That memory wears out,
+/// and a stick of RAM keeps in it what the PC needs to start.
+const SAVES_ITSELF: u32 = 1 << 9;
+/// OpenRGB's names for "take our colours", in the order in which it tries them.
+const DIRECT_NAMES: [&[u8]; 3] = [b"Direct", b"Custom", b"Static"];
+
+/// The first version that marks the modes that save.
+const SAYS_WHAT_IT_SAVES: u32 = 3;
+/// Before this version, "take our colours" only changes a number inside OpenRGB, and the device stays as it was.
+const REALLY_SWITCHES: u32 = 6;
+/// Somebody can pick another mode in OpenRGB's own window, and it doesn't tell us. So for a device with a mode that
+/// saves, what it said counts this long. The plugin asks again every 2 seconds.
+const COUNTS_FOR: Duration = Duration::from_secs(5);
+/// OpenRGB's number for the PC's memory.
+const MEMORY: u32 = 1;
+
+/// How many lights a device has, and each of its zones, and what it saves.
 #[derive(Debug, PartialEq, Eq)]
 struct Shape {
-    zones: Vec<u32>,
+    kind: u32,
+    zones: Vec<Zone>,
     lights: u32,
+    direct: Direct,
+    /// The mode that is on saves by itself, so colours would be saved too.
+    saves: bool,
+    /// It has any mode that saves.
+    could_save: bool,
+}
+
+/// Some lights of a device. On a connector somebody has to say how many there are, from the fewest to the most.
+#[derive(Debug, PartialEq, Eq)]
+struct Zone {
+    lights: u32,
+    fewest: u32,
+    most: u32,
+}
+
+/// What we know about a device.
+#[derive(Debug)]
+struct Known {
+    shape: Shape,
+    /// The version it was described in.
+    version: u32,
+    heard: Instant,
+}
+
+/// What "take our colours" does to a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direct {
+    /// Another mode is on afterwards, one that doesn't save.
+    Switches,
+    /// It has no such mode, so nothing changes.
+    Nothing,
+    Saves,
 }
 
 /// The guard for one connection to OpenRGB. OpenRGB can do much more than set colours, such as save into a chip and
@@ -165,11 +221,24 @@ pub struct OpenRgb {
     count: Option<u32>,
     /// The devices we asked about since the list last changed, and with which version.
     asked: BTreeMap<u32, u32>,
-    devices: BTreeMap<u32, Shape>,
+    devices: BTreeMap<u32, Known>,
+    /// Without it nothing that changes a light goes to a stick of memory. A mistake there can cost the stick.
+    pub memory_too: bool,
     /// The start of an answer we read, whose end hasn't arrived yet.
     buffer: Vec<u8>,
     /// What is still to come of an answer we don't read.
     skip: usize,
+}
+
+/// A new number of lights on a connector, and how it looked until then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resize {
+    pub zone: u32,
+    pub lights: u32,
+    pub before: u32,
+    pub most: u32,
+    /// The lights of all other zones of the device.
+    pub others: u32,
 }
 
 /// The number at this place, if the bytes are there.
@@ -181,7 +250,9 @@ impl OpenRgb {
     /// Before bytes go out: whole messages, all of them fine, or none is sent. Without `colours`, nothing that changes
     /// a light passes.
     pub fn outgoing(&mut self, mut bytes: &[u8], colours: bool) -> Result<(), &'static str> {
-        let (mut counting, mut asked) = (false, Vec::new());
+        let (mut counting, mut asked, mut sized) = (false, Vec::new(), None);
+        // Nobody knows the device after a new number of lights, so nothing else can come with that.
+        let alone = bytes.len() == HEADER + 8;
         while !bytes.is_empty() {
             let (head, rest) = bytes.split_first_chunk::<HEADER>().ok_or(NOT_WHOLE)?;
             let field = |at: usize| number(head, at).unwrap_or_default();
@@ -206,21 +277,44 @@ impl OpenRgb {
                 NAME if size <= 64 => {}
                 COLORS if colours => {
                     let lights = says(data, 0)?;
-                    if self.shape(device)?.lights != lights {
+                    let known = self.known(device)?;
+                    if known.shape.lights != lights {
                         return Err(WRONG_LIGHTS);
                     }
+                    self.takes_colours(known)?;
                 }
                 ZONE_COLORS if colours => {
                     let lights = says(data, 4)?;
                     let zone = number(data, 4).ok_or(NOT_LISTED)?;
-                    let zones = &self.shape(device)?.zones;
-                    if *zones.get(zone as usize).ok_or(NOT_THERE)? != lights {
+                    let known = self.known(device)?;
+                    if known.shape.zones.get(zone as usize).ok_or(NOT_THERE)?.lights != lights {
                         return Err(WRONG_LIGHTS);
                     }
+                    self.takes_colours(known)?;
                 }
-                // Take our colours from now on.
+                // How many lights hang on a connector. OpenRGB sets the whole device up again, so its lights are written.
+                CONNECTOR if colours && alone && size == 8 => {
+                    let zone = number(data, 0).ok_or(NOT_LISTED)?;
+                    let lights = number(data, 4).ok_or(NOT_LISTED)?;
+                    let known = self.known(device)?;
+                    let old = known.shape.zones.get(zone as usize).ok_or(NOT_THERE)?;
+                    let others = known.shape.lights.saturating_sub(old.lights);
+                    let fits = old.fewest < old.most && (old.fewest..=old.most).contains(&lights);
+                    if !fits || others.saturating_add(lights) > MOST_LIGHTS as u32 {
+                        return Err(WRONG_COUNT);
+                    }
+                    self.takes_colours(known)?;
+                    sized = Some(device);
+                }
+                // Take our colours from now on. That alone never lets colours pass: when a mode was on that saves, OpenRGB
+                // has to say first that another one is on now.
                 DIRECT_MODE if colours && size == 0 => {
-                    self.shape(device)?;
+                    let known = self.known(device)?;
+                    self.may_change(known)?;
+                    let stays = known.shape.saves && self.speaks < REALLY_SWITCHES;
+                    if known.shape.direct == Direct::Saves || stays {
+                        return Err(SAVES);
+                    }
                 }
                 _ => return Err(NOT_LISTED),
             }
@@ -228,15 +322,50 @@ impl OpenRgb {
         }
         self.counting |= counting;
         self.asked.extend(asked);
+        if let Some(device) = sized {
+            // Also a question from before that: its answer may still have the old number.
+            self.asked.remove(&device);
+            self.devices.remove(&device);
+        }
         Ok(())
     }
 
-    fn shape(&self, device: u32) -> Result<&Shape, &'static str> {
+    /// What a message says about a connector, if it is one and we know the device. It doesn't say that it may pass.
+    pub fn resize(&self, message: &[u8]) -> Option<Resize> {
+        if message.len() != HEADER + 8 || number(message, 8) != Some(CONNECTOR) {
+            return None;
+        }
+        let shape = &self.devices.get(&number(message, 4)?)?.shape;
+        let (zone, lights) = (number(message, HEADER)?, number(message, HEADER + 4)?);
+        let old = shape.zones.get(zone as usize)?;
+        let most = old.most.min(u16::MAX.into());
+        Some(Resize { zone, lights, before: old.lights, most, others: shape.lights.saturating_sub(old.lights) })
+    }
+
+    fn known(&self, device: u32) -> Result<&Known, &'static str> {
         self.devices.get(&device).ok_or(NOT_THERE)
     }
 
-    /// What came back, in pieces of any size. After an error the connection is of no use.
-    pub fn incoming(&mut self, mut bytes: &[u8]) -> Result<(), &'static str> {
+    /// Whether anything that changes a light may go to this device now.
+    fn may_change(&self, known: &Known) -> Result<(), &'static str> {
+        if known.shape.kind == MEMORY && !self.memory_too {
+            return Err(SPARED);
+        }
+        if known.version < SAYS_WHAT_IT_SAVES {
+            return Err(TOO_OLD);
+        }
+        if known.shape.could_save && known.heard.elapsed() > COUNTS_FOR { Err(UNSURE) } else { Ok(()) }
+    }
+
+    fn takes_colours(&self, known: &Known) -> Result<(), &'static str> {
+        self.may_change(known)?;
+        if known.shape.saves { Err(SAVES) } else { Ok(()) }
+    }
+
+    /// What came back, in pieces of any size. True: OpenRGB said that its list changed. After an error the connection is
+    /// of no use.
+    pub fn incoming(&mut self, mut bytes: &[u8]) -> Result<bool, &'static str> {
+        let mut changed = false;
         loop {
             let skipped = self.skip.min(bytes.len());
             (self.skip, bytes) = (self.skip - skipped, &bytes[skipped..]);
@@ -244,7 +373,7 @@ impl OpenRgb {
             self.buffer.extend(&bytes[..head]);
             bytes = &bytes[head..];
             if self.buffer.len() < HEADER {
-                return Ok(());
+                return Ok(changed);
             }
             let field = |at: usize| number(&self.buffer, at).unwrap_or_default();
             let (device, kind, size) = (field(4), field(8), field(12) as usize);
@@ -260,11 +389,12 @@ impl OpenRgb {
             if !wanted {
                 if kind == LIST_CHANGED {
                     self.forget();
+                    changed = true;
                 }
                 self.buffer.clear();
                 self.skip = size;
                 if bytes.is_empty() {
-                    return Ok(());
+                    return Ok(changed);
                 }
                 continue;
             }
@@ -273,7 +403,7 @@ impl OpenRgb {
             self.buffer.extend(&bytes[..more]);
             bytes = &bytes[more..];
             if self.buffer.len() < HEADER + size {
-                return Ok(());
+                return Ok(changed);
             }
             let whole = std::mem::take(&mut self.buffer);
             self.heard(kind, device, &whole[HEADER..]);
@@ -289,7 +419,10 @@ impl OpenRgb {
                 let version = self.asked.get(&device).copied().unwrap_or(0).min(self.speaks);
                 // One that can't be read counts as not there.
                 match shape(data, version) {
-                    Some(shape) => drop(self.devices.insert(device, shape)),
+                    Some(shape) => {
+                        let heard = Instant::now();
+                        self.devices.insert(device, Known { shape, version, heard });
+                    }
                     None => drop(self.devices.remove(&device)),
                 }
             }
@@ -334,8 +467,14 @@ impl Bytes<'_> {
     }
     /// A text, or anything else that says its length first.
     fn text(&mut self) -> Option<()> {
+        self.name().map(drop)
+    }
+    /// A text without the zero at its end.
+    fn name(&mut self) -> Option<&[u8]> {
         let length = self.u16()?;
-        self.skip(length.into())
+        let text = self.0.get(..length.into())?;
+        self.0 = &self.0[text.len()..];
+        text.split(|byte| *byte == 0).next()
     }
     fn colors(&mut self) -> Option<u16> {
         let count = self.u16()?;
@@ -344,34 +483,50 @@ impl Bytes<'_> {
     }
 }
 
-/// The zones and lights in OpenRGB's description of a device. The rest is only stepped over.
+/// The zones, lights and modes in OpenRGB's description of a device. The rest is only stepped over.
 fn shape(data: &[u8], version: u32) -> Option<Shape> {
     let mut b = Bytes(data);
     if usize::try_from(b.u32()?) != Ok(data.len()) || version > NEWEST {
         return None;
     }
-    b.skip(4)?; // what kind of device
+    let kind = b.u32()?;
     // Name, maker, description, firmware, serial number, place. The oldest doesn't name a maker.
     let texts = if version >= 1 { 6 } else { 5 };
     for _ in 0..texts {
         b.text()?;
     }
-    let modes = b.u16()?;
-    b.skip(4)?; // the one that is on
-    for _ in 0..modes {
-        b.text()?;
-        // Twelve numbers, three of them about brightness, which came with version 3.
-        b.skip(if version >= 3 { 48 } else { 36 })?;
+    let (count, active) = (b.u16()?, b.u32()?);
+    // Which of the direct names each mode has, whether it takes colours of our own as it is set now, and whether it saves.
+    let mut modes = Vec::new();
+    for _ in 0..count {
+        let name = b.name()?;
+        let direct = DIRECT_NAMES.iter().position(|direct| *direct == name);
+        b.skip(4)?; // the device's own number for it
+        let saves = b.u32()? & SAVES_ITSELF != 0;
+        // Speed, brightness, colours and direction. Three of these numbers are about brightness, which came with version 3.
+        b.skip(if version >= 3 { 36 } else { 24 })?;
+        let ours = matches!(b.u32()?, 1 | 2);
         b.colors()?;
+        modes.push((direct, ours, saves));
     }
+    let could_save = modes.iter().any(|(_, _, saves)| *saves);
+    let saves = modes.get(active as usize).map_or(could_save, |(_, _, saves)| *saves);
+    // OpenRGB takes the first mode that fits, by name first. It doesn't tell us which, so one that it should pass over
+    // counts too if it saves.
+    let mut fits = (0..DIRECT_NAMES.len()).flat_map(|name| modes.iter().filter(move |(direct, ..)| *direct == Some(name)));
+    let direct = match fits.find(|(_, ours, saves)| *ours || *saves) {
+        Some((_, _, true)) => Direct::Saves,
+        Some(_) => Direct::Switches,
+        None => Direct::Nothing,
+    };
     // None of these counts makes room before the bytes are read.
     let zones = (0..b.u16()?)
         .map(|_| {
             b.text()?;
-            b.skip(12)?; // kind, fewest, most
-            let lights = b.u32()?;
+            b.skip(4)?; // kind
+            let (fewest, most, lights) = (b.u32()?, b.u32()?, b.u32()?);
             b.text()?; // the grid
-            Some(lights)
+            Some(Zone { lights, fewest, most })
         })
         .collect::<Option<Vec<_>>>()?;
     for _ in 0..b.u16()? {
@@ -379,7 +534,7 @@ fn shape(data: &[u8], version: u32) -> Option<Shape> {
         b.skip(4)?;
     }
     let lights = b.colors()?.into();
-    b.0.is_empty().then_some(Shape { zones, lights })
+    b.0.is_empty().then_some(Shape { kind, zones, lights, direct, saves, could_save })
 }
 
 #[cfg(test)]
@@ -397,18 +552,29 @@ mod tests {
         packet(0, kind, &vec![0; size])
     }
 
-    /// A made-up device as version `version` describes it, with one mode and these zones.
+    /// A made-up device as version `version` describes it, with one mode, which takes our colours, and these zones.
     fn description(version: u32, zones: &[u32]) -> Vec<u8> {
+        description_with(version, zones, &[("Direct", 0, 1)], 0)
+    }
+
+    /// The same with these modes (name, flags, colour choice) and the number of the one that is on.
+    fn description_with(version: u32, zones: &[u32], modes: &[(&str, u32, u32)], active: u32) -> Vec<u8> {
         let text = |text: &str| [&(text.len() as u16 + 1).to_le_bytes()[..], text.as_bytes(), &[0]].concat();
         let mut b = 0u32.to_le_bytes().to_vec();
         let texts = if version >= 1 { 6 } else { 5 };
         for _ in 0..texts {
             b.extend(text("Pretend"));
         }
-        b.extend([1, 0, 0, 0, 0, 0]);
-        b.extend(text("Direct"));
-        b.extend(vec![0; if version >= 3 { 48 } else { 36 }]);
-        b.extend([1, 0, 9, 9, 9, 0]);
+        b.extend((modes.len() as u16).to_le_bytes());
+        b.extend(active.to_le_bytes());
+        for (name, flags, choice) in modes {
+            b.extend(text(name));
+            b.extend([77, *flags].map(u32::to_le_bytes).concat());
+            // Every bit set, so that a number read from the wrong place shows.
+            b.extend(vec![0xFF; if version >= 3 { 36 } else { 24 }]);
+            b.extend(choice.to_le_bytes());
+            b.extend([1, 0, 9, 9, 9, 0]);
+        }
         b.extend((zones.len() as u16).to_le_bytes());
         for lights in zones {
             b.extend(text("Connector"));
@@ -464,13 +630,13 @@ mod tests {
                 let mut both = [for_device(0, 3), for_zone(0, 0, 3)];
                 both.iter_mut().for_each(|m| m[8..12].copy_from_slice(&u32::to_le_bytes(kind)));
                 let [device, zone] = both;
-                [message(kind, 0), message(kind, 4), device, zone]
+                [message(kind, 0), message(kind, 4), message(kind, 8), device, zone]
             };
             let passes = |m: Vec<u8>| knows(3, &[&[3]]).outgoing(&m, colours).is_ok();
             (0..2000).filter(|kind| shapes(*kind).into_iter().any(passes)).collect()
         };
         assert_eq!(passes(false), [0, 1, 40, 50]);
-        assert_eq!(passes(true), [0, 1, 40, 50, 1050, 1051, 1100]);
+        assert_eq!(passes(true), [0, 1, 40, 50, 1000, 1050, 1051, 1100]);
         let mut guard = OpenRgb::default();
         assert_eq!(guard.outgoing(&[message(40, 4), message(50, 14), message(0, 0)].concat(), false), Ok(()));
         assert_eq!(guard.outgoing(&[], false), Ok(()));
@@ -483,16 +649,17 @@ mod tests {
         let all = [for_device(0, 3), for_zone(0, 0, 3), message(DIRECT_MODE, 0)];
         let refused = |guard: &mut OpenRgb| all.iter().all(|m| guard.outgoing(m, true).is_err());
         let mut guard = OpenRgb::default();
+        guard.incoming(&packet(0, VERSION, &6u32.to_le_bytes())).unwrap();
         assert!(refused(&mut guard));
         // An answer nobody asked for teaches nothing.
-        guard.incoming(&packet(0, DESCRIBE, &description(0, &[3]))).unwrap();
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[3]))).unwrap();
         assert!(refused(&mut guard));
-        guard.outgoing(&packet(0, DESCRIBE, &[]), false).unwrap();
+        guard.outgoing(&packet(0, DESCRIBE, &3u32.to_le_bytes()), false).unwrap();
         assert!(refused(&mut guard), "asked, but not answered");
-        guard.incoming(&packet(0, DESCRIBE, &description(0, &[3]))).unwrap();
-        assert!(all.iter().all(|m| guard.outgoing(m, true).is_ok()), "the oldest OpenRGB, which names no version");
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[3]))).unwrap();
+        assert!(all.iter().all(|m| guard.outgoing(m, true).is_ok()));
         // A description that is cut off, and then nothing is known about that device.
-        let mut cut = description(0, &[3]);
+        let mut cut = description(3, &[3]);
         cut.pop();
         guard.incoming(&packet(0, DESCRIBE, &cut)).unwrap();
         assert!(refused(&mut guard));
@@ -503,7 +670,9 @@ mod tests {
         for version in 0..=NEWEST {
             let mut guard = knows(version, &[&[2, 48, 0], &[5]]);
             for fine in [for_device(0, 50), for_zone(0, 1, 48), for_zone(0, 2, 0), for_device(1, 5), for_zone(1, 0, 5)] {
-                assert_eq!(guard.outgoing(&fine, true), Ok(()), "version {version}");
+                // The older ones don't say what a device saves.
+                let expected = if version < 3 { Err(TOO_OLD) } else { Ok(()) };
+                assert_eq!(guard.outgoing(&fine, true), expected, "version {version}");
             }
             for wrong in [for_device(0, 49), for_device(0, 51), for_zone(0, 1, 47), for_zone(1, 0, 6), for_device(1, 50)] {
                 assert_eq!(guard.outgoing(&wrong, true), Err(WRONG_LIGHTS), "version {version}");
@@ -513,6 +682,157 @@ mod tests {
                 assert_eq!(guard.outgoing(&missing, true), Err(NOT_THERE), "version {version}");
             }
         }
+    }
+
+    #[test]
+    fn nothing_is_sent_that_a_device_would_save() {
+        const S: u32 = SAVES_ITSELF;
+        let expected = |passes: bool| if passes { Ok(()) } else { Err(SAVES) };
+        // The modes, the one that is on, and then: whether colours pass, and "take our colours".
+        for (modes, active, colours, direct) in [
+            (&[("Direct", 0, 1), ("Static", S, 1)][..], 0, true, true),
+            (&[("Breathing", S, 2), ("Direct", !S, 1)], 0, false, true),
+            (&[("Static", S, 1), ("Custom", 0, 2)], 1, true, true),
+            (&[("Direct", S, 1), ("Custom", 0, 1)], 1, true, false),
+            (&[("Direct", 0, 0), ("Static", S, 0)], 1, false, false),
+            // No such mode, so OpenRGB leaves on what is on.
+            (&[("Breathing", S, 1), ("Direct", 0, 0)], 0, false, true),
+            (&[("direct", S, 1), ("Wave", 0, 1)], 1, true, true),
+            // Nobody knows which one is on.
+            (&[("Wave", 0, 1), ("Breathing", S, 1)], u32::MAX, false, true),
+        ] {
+            let mut guard = knows(3, &[&[2, 1]]);
+            guard.incoming(&packet(0, DESCRIBE, &description_with(3, &[2, 1], modes, active))).unwrap();
+            let switch = packet(0, DIRECT_MODE, &[]);
+            // That OpenRGB was told to switch proves nothing, so what comes after it changes nothing.
+            for (message, passes) in [
+                (for_device(0, 3), colours),
+                (switch.clone(), direct),
+                (for_device(0, 3), colours),
+                (for_zone(0, 0, 2), colours),
+                ([&switch[..], &for_device(0, 3)].concat(), direct && colours),
+            ] {
+                assert_eq!(guard.outgoing(&message, true), expected(passes), "{modes:?}");
+            }
+            // OpenRGB says itself that another one is on now.
+            let other = modes.iter().position(|(_, flags, _)| flags & S == 0).filter(|_| direct);
+            if let Some(other) = other {
+                guard.incoming(&packet(0, DESCRIBE, &description_with(3, &[2, 1], modes, other as u32))).unwrap();
+                assert_eq!(guard.outgoing(&for_device(0, 3), true), Ok(()), "{modes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_openrgb_does_not_switch_the_device_itself() {
+        for (speaks, saves, expected) in [(5, true, Err(SAVES)), (5, false, Ok(())), (6, true, Ok(()))] {
+            let mut guard = knows(3, &[&[3]]);
+            guard.incoming(&packet(0, VERSION, &u32::to_le_bytes(speaks))).unwrap();
+            let modes = [("Breathing", SAVES_ITSELF, 1), ("Direct", 0, 1)];
+            let described = description_with(3, &[3], &modes, u32::from(!saves));
+            guard.incoming(&packet(0, DESCRIBE, &described)).unwrap();
+            assert_eq!(guard.outgoing(&packet(0, DIRECT_MODE, &[]), true), expected, "version {speaks}");
+        }
+    }
+
+    /// Somebody can switch the device to a mode that saves, and nobody says so.
+    #[test]
+    fn what_a_device_said_counts_only_for_a_while() {
+        let described = |saving: u32| description_with(3, &[3], &[("Direct", 0, 1), ("Breathing", saving, 1)], 0);
+        let all = [for_device(0, 3), for_zone(0, 0, 3), packet(0, DIRECT_MODE, &[])];
+        for (saving, later) in [(SAVES_ITSELF, Err(UNSURE)), (0, Ok(()))] {
+            let mut guard = knows(3, &[&[3]]);
+            guard.incoming(&packet(0, DESCRIBE, &described(saving))).unwrap();
+            assert!(all.iter().all(|m| guard.outgoing(m, true).is_ok()));
+            let known = guard.devices.get_mut(&0).unwrap();
+            known.heard = known.heard.checked_sub(COUNTS_FOR + Duration::from_millis(1)).unwrap();
+            assert!(all.iter().all(|m| guard.outgoing(m, true) == later));
+            guard.incoming(&packet(0, DESCRIBE, &described(saving))).unwrap();
+            assert!(all.iter().all(|m| guard.outgoing(m, true).is_ok()), "it was asked again");
+        }
+    }
+
+    fn connector(device: u32, zone: u32, lights: u32) -> Vec<u8> {
+        packet(device, CONNECTOR, &[zone, lights].map(u32::to_le_bytes).concat())
+    }
+
+    #[test]
+    fn a_connector_takes_a_number_and_then_nothing_is_known() {
+        // Each of these zones is a connector for 0 to 48 lights.
+        let mut guard = knows(3, &[&[2, 48], &[5]]);
+        let good = connector(0, 1, 36);
+        assert_eq!(guard.resize(&good), Some(Resize { zone: 1, lights: 36, before: 48, most: 48, others: 2 }));
+        let [mut longer, mut other_size] = [good.clone(), good.clone()];
+        longer.push(0);
+        other_size[12] = 9;
+        for bad in [
+            [good.clone(), for_device(0, 50)].concat(),
+            [message(0, 0), good.clone()].concat(),
+            [good.clone(), good.clone()].concat(),
+            good[..23].to_vec(),
+            longer,
+            other_size,
+        ] {
+            assert!(guard.outgoing(&bad, true).is_err(), "{bad:?}");
+        }
+        for (wrong, why) in [
+            (connector(0, 1, 49), WRONG_COUNT),
+            (connector(0, 2, 1), NOT_THERE),
+            (connector(2, 0, 1), NOT_THERE),
+            (connector(1, 0, u32::MAX), WRONG_COUNT),
+        ] {
+            assert_eq!(guard.outgoing(&wrong, true), Err(why));
+        }
+        assert_eq!(guard.outgoing(&good, false), Err(NOT_LISTED), "somebody else has the lights");
+        assert_eq!(guard.outgoing(&for_device(0, 50), true), Ok(()), "none of that changed anything");
+
+        // A question from before that is answered late.
+        guard.outgoing(&packet(0, DESCRIBE, &3u32.to_le_bytes()), true).unwrap();
+        assert_eq!(guard.outgoing(&good, true), Ok(()));
+        for lights in [38, 50] {
+            assert_eq!(guard.outgoing(&for_device(0, lights), true), Err(NOT_THERE));
+        }
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[2, 48]))).unwrap();
+        assert_eq!(guard.outgoing(&for_device(0, 50), true), Err(NOT_THERE));
+        assert_eq!(guard.outgoing(&for_device(1, 5), true), Ok(()), "the others are still known");
+        guard.outgoing(&packet(0, DESCRIBE, &3u32.to_le_bytes()), true).unwrap();
+        guard.incoming(&packet(0, DESCRIBE, &description(3, &[2, 36]))).unwrap();
+        assert_eq!(guard.outgoing(&for_device(0, 38), true), Ok(()));
+    }
+
+    /// OpenRGB writes the lights of the device again, so the same rules hold as for colours.
+    #[test]
+    fn a_connector_follows_the_rules_for_colours() {
+        let mut memory = description(3, &[3]);
+        memory[4..8].copy_from_slice(&MEMORY.to_le_bytes());
+        let saves = description_with(3, &[3], &[("Breathing", SAVES_ITSELF, 1), ("Direct", 0, 1)], 0);
+        let mut old = knows(2, &[&[3]]);
+        assert_eq!(old.outgoing(&connector(0, 0, 1), true), Err(TOO_OLD));
+        for (described, why) in [(memory, SPARED), (saves, SAVES)] {
+            let mut guard = knows(3, &[&[3]]);
+            guard.incoming(&packet(0, DESCRIBE, &described)).unwrap();
+            assert_eq!(guard.outgoing(&connector(0, 0, 1), true), Err(why));
+        }
+        // More than a device may have, and lights that nobody can change the number of.
+        let mut full = knows(3, &[&[1000, 24]]);
+        full.devices.get_mut(&0).unwrap().shape.zones[1].most = 48;
+        assert_eq!(full.outgoing(&connector(0, 1, 25), true), Err(WRONG_COUNT));
+        full.devices.get_mut(&0).unwrap().shape.zones[1].fewest = 48;
+        assert_eq!(full.outgoing(&connector(0, 1, 48), true), Err(WRONG_COUNT));
+    }
+
+    #[test]
+    fn the_memory_is_only_asked() {
+        let mut memory = description(3, &[3]);
+        memory[4..8].copy_from_slice(&MEMORY.to_le_bytes());
+        let mut guard = knows(3, &[&[3], &[3]]);
+        guard.incoming(&packet(1, DESCRIBE, &memory)).unwrap();
+        let all = |device| [for_device(device, 3), for_zone(device, 0, 3), packet(device, DIRECT_MODE, &[])];
+        assert!(all(0).iter().all(|m| guard.outgoing(m, true).is_ok()));
+        assert!(all(1).iter().all(|m| guard.outgoing(m, true) == Err(SPARED)));
+        assert_eq!(guard.outgoing(&packet(1, DESCRIBE, &3u32.to_le_bytes()), true), Ok(()));
+        guard.memory_too = true;
+        assert!(all(1).iter().all(|m| guard.outgoing(m, true).is_ok()));
     }
 
     #[test]
@@ -556,7 +876,8 @@ mod tests {
     fn a_changed_list_forgets_everything() {
         let changed = packet(0, LIST_CHANGED, &[]);
         let mut guard = knows(3, &[&[3]]);
-        guard.incoming(&changed).unwrap();
+        assert_eq!(guard.incoming(&changed[..15]), Ok(false));
+        assert_eq!(guard.incoming(&changed[15..]), Ok(true));
         assert_eq!(guard.outgoing(&for_device(0, 3), true), Err(NOT_THERE));
         // The answer to a question from before the change comes late.
         guard.incoming(&packet(0, DESCRIBE, &description(3, &[3]))).unwrap();
@@ -579,7 +900,7 @@ mod tests {
         for size in [1, 3, 16, 17, answers.len()] {
             let mut guard = OpenRgb::default();
             guard.outgoing(&questions, false).unwrap();
-            answers.chunks(size).for_each(|piece| guard.incoming(piece).unwrap());
+            answers.chunks(size).for_each(|piece| assert_eq!(guard.incoming(piece), Ok(false)));
             assert_eq!(guard.outgoing(&for_zone(0, 1, 48), true), Ok(()), "pieces of {size}");
         }
     }

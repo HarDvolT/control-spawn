@@ -162,7 +162,8 @@ mod tests {
     use super::*;
 
     fn zones(part: PartKind, zones: &[(u16, bool)]) -> Zones {
-        let zone = |&(lights, connector): &(u16, bool)| Zone { name: "Z".into(), lights, most: connector.then_some(120) };
+        let zone =
+            |&(lights, connector): &(u16, bool)| Zone { name: "Z".into(), lights, most: connector.then_some(120), tried: None };
         Zones::new(part, zones.iter().map(zone).collect()).unwrap()
     }
 
