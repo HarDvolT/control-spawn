@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["**.rs", "**/Cargo.toml", "**/Cargo.lock", clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", docs/rust/make-a-case.md, "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**", "installer/rust/**"]
+    paths: ["**.rs", "**/Cargo.toml", "**/Cargo.lock", clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", docs/rust/make-a-case.md, "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**", "installer/rust/**", "scripts/light-test/**"]
 permissions:
   contents: read
 # A newer commit makes the older run pointless, and the machines are few.
@@ -127,7 +127,7 @@ jobs:
   window:
     # The only place where the new window meets today's service, which only runs on Windows.
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -147,6 +147,7 @@ jobs:
           }
           Copy-Item target/release/controlspawn.exe out/ControlSpawn-Preview.exe
           Copy-Item target/release/controlspawn-core.exe out/
+          Copy-Item "scripts/light-test/Light test.cmd", scripts/light-test/light-test.ps1 out/
           $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
           try {
             # It mostly takes 4 seconds, and once took more than the 20 that --check waits.
@@ -167,6 +168,10 @@ jobs:
             Get-Content service.log -Tail 20
             Get-ChildItem src/ControlSpawn.Service/bin/Debug/net10.0-windows/mock-logs -File -ErrorAction SilentlyContinue | Get-Content -Tail 20
           }
+      # In Windows PowerShell, as on the owner's PC.
+      - name: the light test puts everything back
+        shell: powershell
+        run: scripts/light-test/test-on-github.ps1 out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
