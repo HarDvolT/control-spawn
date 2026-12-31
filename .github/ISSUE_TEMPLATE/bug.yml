@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Control Spawn version
-      placeholder: "1.0.7"
+      placeholder: "1.0.8"
     validations:
       required: true
   - type: textarea
