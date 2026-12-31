@@ -10,7 +10,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(asked) = serde_json::from_slice::<SetMode>(data) else { return };
     // Fan rule 9.
     match &asked.cause {
-        Cause::User | Cause::Scene { .. } => assert!(asked.cause.may_change_fans()),
+        Cause::User {} | Cause::Scene { .. } => assert!(asked.cause.may_change_fans()),
         Cause::Rule { rule } => {
             assert_eq!(asked.cause.may_change_fans(), ["lock", "game", "night"].contains(&rule.as_str()));
         }

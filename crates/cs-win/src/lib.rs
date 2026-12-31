@@ -5,6 +5,8 @@
 //! asks for it. The order of the steps is in `docs/rust/core-and-plugins.md`, section 3.
 //!
 //! [`hid`] opens the settings channels of USB devices, and [`secret`] locks passwords, both for the core.
+//! [`tcp`], [`Running`] and [`protected`] tell it which program is behind a port, and who could have changed that
+//! program.
 //!
 //! On other systems the crate is empty.
 
@@ -28,7 +30,13 @@ mod pipe;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
+pub mod protected;
+#[cfg(windows)]
+mod running;
+#[cfg(windows)]
 pub mod secret;
+#[cfg(windows)]
+pub mod tcp;
 #[cfg(any(windows, test))]
 mod text;
 
@@ -36,3 +44,5 @@ mod text;
 pub use boxed::{Boxed, Process};
 #[cfg(windows)]
 pub use container::forget;
+#[cfg(windows)]
+pub use running::Running;
