@@ -1,8 +1,9 @@
 //! The Devices page: what stands in the room, and what the panel beside it says about each thing.
 
 use cs_ipc::core as wire;
-use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Phase, Place};
+use cs_model::{CapabilityKind, DeviceId, Half, LightSet, LightState, Phase, Place, PluginId};
 
+use crate::health::{self, Service};
 use crate::lighting;
 use crate::room::Thing;
 use crate::scene::Rgb;
@@ -33,6 +34,8 @@ pub struct Panel {
     pub lamp: Option<LampPanel>,
     /// The plug that "Turn off" is offered for.
     pub plug: Option<DeviceId>,
+    /// The stopped plugin that "Retry" turns on again.
+    pub retry: Option<PluginId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,8 +60,42 @@ pub enum Which {
 /// Everything in the room from left to right, with the PC beside the first lamp.
 pub fn all(state: &State) -> Vec<Device> {
     let mut all = in_the_room(state);
-    all.insert(usize::from(all.first().is_some_and(|d| d.thing == Thing::Globe)), pc(state));
+    all.insert(usize::from(all.first().is_some_and(|d| d.thing == Thing::Globe)), finish(pc(state), state));
     all
+}
+
+/// What holds for every thing: old news says so, and a window that may only look offers nothing.
+fn finish(mut shown: Device, state: &State) -> Device {
+    if state.read_only.is_some() {
+        (shown.panel.lamp, shown.panel.plug, shown.panel.retry) = (None, None, None);
+        shown.panel.note = "Controls are off here. The message above says why.";
+    }
+    // Plugins have a pipe of their own, and theirs stay as they are.
+    let todays = matches!(shown.panel.source, TODAYS_APP | BUILT_IN);
+    if let Some(seen) = health::last_seen(state).filter(|_| todays) {
+        (shown.row.value, shown.row.trouble, shown.row.dim) = (seen.clone(), false, true);
+        (shown.panel.says, shown.panel.lamp) = (seen, None);
+        shown.colours.iter_mut().for_each(|c| *c = c.dimmed(0.35));
+    }
+    shown
+}
+
+/// A plugin that stopped leaves its device behind, without readings.
+fn stopped(mut shown: Device, device: &wire::Device, state: &State) -> Device {
+    let mut plugins = state.core.iter().flat_map(|core| &core.plugins);
+    let Some(plugin) = plugins.find(|p| p.id == *device.id.plugin()) else { return shown };
+    let (value, says) = match plugin.state {
+        wire::PluginState::GaveUp => ("Stopped", "Its plugin failed too often, so it was turned off."),
+        wire::PluginState::Restarting => ("Starting again", "Its plugin stopped and is starting again."),
+        wire::PluginState::Off => ("Turned off", "Its plugin is turned off. Turn it on under Plugins."),
+        wire::PluginState::Running | wire::PluginState::Starting => return shown,
+    };
+    let trouble = plugin.state != wire::PluginState::Off;
+    (shown.row.value, shown.row.note, shown.row.trouble, shown.row.dim) = (value.into(), says.into(), trouble, true);
+    shown.colours.iter_mut().for_each(|c| *c = Rgb::DARK);
+    let retry = (plugin.state == wire::PluginState::GaveUp).then(|| plugin.id.clone());
+    shown.panel = Panel { says: says.into(), source: shown.panel.source, retry, ..Panel::default() };
+    shown
 }
 
 pub fn in_the_room(state: &State) -> Vec<Device> {
@@ -96,12 +133,13 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
         let mut device = lamp(i, &shown, which);
         device.row.name = name.filter(|n| !n.is_empty()).unwrap_or(device.row.name);
         match from {
-            Some(from) => hold_back(device, from, reading(&from.light)),
+            Some(from) => stopped(hold_back(device, from, reading(&from.light)), from, state),
             None => device,
         }
     });
     let router = the_router(state);
-    lamps.chain(appliances(state)).chain(router).chain(plugs(state)).collect()
+    let all = lamps.chain(appliances(state)).chain(router).chain(plugs(state));
+    all.map(|device| finish(device, state)).collect()
 }
 
 /// Only plugins know plugs. One that is also a lamp or a fryer is shown as that.
@@ -110,7 +148,7 @@ fn plugs(state: &State) -> impl Iterator<Item = Device> {
     devices
         .filter(|d| d.capabilities.contains(&CapabilityKind::Switch))
         .filter(|d| !is_lamp(d) && !d.capabilities.contains(&CapabilityKind::Appliance))
-        .map(plug)
+        .map(move |d| stopped(plug(d), d, state))
 }
 
 fn plug(device: &wire::Device) -> Device {
@@ -129,7 +167,15 @@ fn plug(device: &wire::Device) -> Device {
     };
     let shown = Device {
         thing: Thing::Box,
-        row: Row { icon: Icon::Plug, name: device.name.clone(), note: String::new(), value, colour: Rgb::DARK, trouble: !here },
+        row: Row {
+            icon: Icon::Plug,
+            name: device.name.clone(),
+            note: String::new(),
+            value,
+            colour: Rgb::DARK,
+            trouble: !here,
+            dim: false,
+        },
         colours: vec![if here { READY } else { Rgb::DARK }],
         panel: Panel {
             says: device.reason.clone().filter(|_| !here).unwrap_or_else(|| words.into()),
@@ -158,9 +204,9 @@ fn appliances(state: &State) -> Vec<Device> {
             continue;
         }
         taken += usize::from(same);
-        shown.push(plugin_appliance(device));
+        shown.push(stopped(plugin_appliance(device), device, state));
     }
-    shown.extend(todays.filter(|a| taken == 0 || !fryer(&a.name)).map(|a| appliance(a, "Through today's app")));
+    shown.extend(todays.filter(|a| taken == 0 || !fryer(&a.name)).map(|a| appliance(a, TODAYS_APP)));
     shown
 }
 
@@ -190,13 +236,13 @@ fn plugin_appliance(device: &wire::Device) -> Device {
         remaining_minutes: state.minutes_left().map(f64::from),
         warning,
     };
-    hold_back(appliance(&shown, "Through a plugin"), device, NOT_SUPPORTED.into())
+    hold_back(appliance(&shown, PLUGIN), device, NOT_SUPPORTED.into())
 }
 
 /// Through the plugin when that reads it, or when nobody else does.
 fn the_router(state: &State) -> Option<Device> {
     let ours = state.core.iter().flat_map(|core| &core.devices).find(|d| d.capabilities.contains(&CapabilityKind::Network));
-    let todays = state.router.as_ref().map(|r| router(r, state, "Through today's app"));
+    let todays = state.router.as_ref().map(|r| router(r, state, TODAYS_APP));
     let Some(ours) = ours.filter(|d| is_here(d) || todays.is_none()) else { return todays };
     let network = ours.network.clone().unwrap_or_default();
     let read = Router {
@@ -206,7 +252,7 @@ fn the_router(state: &State) -> Option<Device> {
         bars: network.bars().map(Into::into),
         ping_ms: None,
     };
-    let mut device = router(&read, state, "Through a plugin");
+    let mut device = router(&read, state, PLUGIN);
     device.row.name.clone_from(&ours.name);
     let panel = &mut device.panel;
     if !read.connected {
@@ -214,7 +260,7 @@ fn the_router(state: &State) -> Option<Device> {
         if ours.health == wire::Health::NeedsSetup {
             device.row.value = "Needs setup".into();
         }
-        return Some(hold_back(device, ours, NOT_SUPPORTED.into()));
+        return Some(stopped(hold_back(device, ours, NOT_SUPPORTED.into()), ours, state));
     }
     if network.connected == Some(false) {
         (panel.says, device.row.value) = ("No connection to the internet".into(), "No internet".into());
@@ -222,7 +268,7 @@ fn the_router(state: &State) -> Option<Device> {
     // The plugin doesn't measure it.
     panel.lines.retain(|(name, _)| *name != "Response time");
     panel.lines.extend(network.devices.map(|count| ("Devices using it", count.to_string())));
-    Some(device)
+    Some(stopped(device, ours, state))
 }
 
 /// What stands on the desk. Only plugins know such things.
@@ -230,34 +276,45 @@ pub fn on_the_desk(state: &State) -> Vec<Device> {
     let desk = Place::Devices(Half::Desk);
     let plugged = state.core.iter().flat_map(|core| &core.devices);
     let here = plugged.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == desk);
-    here.map(|d| hold_back(gear(d), d, NOT_SUPPORTED.into())).collect()
+    here.map(|d| finish(stopped(hold_back(gear(d), d, NOT_SUPPORTED.into()), d, state), state)).collect()
 }
 
 fn pc(state: &State) -> Device {
     let running = state.automations.as_ref().and_then(|a| a.scene.clone());
     let (radiator, case, pump) = fans(&state.fans);
     let speeds = [("Radiator fans", radiator), ("Case fans", case), ("Pump", pump)];
-    let mut lines = vec![("Processor", degrees(state.system.cpu_temp)), ("Graphics", degrees(state.system.gpu_temp))];
+    let read = |t: Option<f64>| Some(degrees(t)).filter(|words| words != "–").unwrap_or_else(|| NO_READING.into());
+    let mut lines = vec![("Processor", read(state.system.cpu_temp)), ("Graphics", read(state.system.gpu_temp))];
     lines.extend(speeds.into_iter().filter(|(_, speed)| !speed.is_empty()));
-    Device {
+    let mut shown = Device {
         thing: Thing::Pc,
         row: Row {
             icon: Icon::Pc,
             name: "Your PC".into(),
             note: String::new(),
-            value: running.clone().unwrap_or_else(|| degrees(state.system.cpu_temp)),
+            value: running.clone().unwrap_or_else(|| read(state.system.cpu_temp)),
             colour: Rgb::DARK,
             trouble: false,
+            dim: false,
         },
         colours: lighting::colours(state).to_vec(),
         panel: Panel {
             says: running.map_or("Connected".into(), |scene| format!("{scene} scene")),
             lines,
-            source: "Built in, no plugin needed",
+            source: BUILT_IN,
             ..Panel::default()
         },
+    };
+    if matches!(state.service, Service::Absent | Service::Differs) {
+        (shown.row.value, shown.row.dim) = ("Not known".into(), true);
+        (shown.panel.says, shown.panel.lines) = ("We can't check your PC from here".into(), Vec::new());
     }
+    shown
 }
+
+const TODAYS_APP: &str = "Through today's app";
+const PLUGIN: &str = "Through a plugin";
+const BUILT_IN: &str = "Built in, no plugin needed";
 
 fn is_lamp(device: &wire::Device) -> bool {
     device.capabilities.contains(&CapabilityKind::Light)
@@ -344,6 +401,7 @@ fn lamp(index: usize, lamp: &Lamp, which: Which) -> Device {
             value: value.clone(),
             colour: if lit { colour } else { Rgb::DARK },
             trouble: !lamp.connected,
+            dim: false,
         },
         // A dim lamp still looks lit: the eye sees far more than half at 10%. The middle of the ball is almost white.
         colours: if lit {
@@ -356,8 +414,8 @@ fn lamp(index: usize, lamp: &Lamp, which: Which) -> Device {
             says: if lamp.connected { "Connected".into() } else { value },
             note: if lamp.connected { "" } else { "Check that the lamp has power. It comes back by itself." },
             source: match which {
-                Which::Service(_) => "Through today's app",
-                Which::Core(_) => "Through a plugin",
+                Which::Service(_) => TODAYS_APP,
+                Which::Core(_) => PLUGIN,
             },
             lamp: lamp.connected.then(|| LampPanel {
                 can_match: matches!(which, Which::Service(_)),
@@ -400,6 +458,7 @@ fn gear(device: &wire::Device) -> Device {
             },
             colour: Rgb::DARK,
             trouble: !here,
+            dim: false,
         },
         colours: vec![if here { READY } else { Rgb::DARK }; if mouse { 0 } else { Thing::Box.lights() }],
         panel: Panel {
@@ -410,8 +469,8 @@ fn gear(device: &wire::Device) -> Device {
                 _ => "Connected".into(),
             },
             lines: lines.into_iter().filter_map(|(name, value)| Some((name, value?))).collect(),
-            // The last reading stays while it sleeps. It is still about right.
-            big: percent.map(|percent| (percent.to_string(), "% battery")),
+            // The last reading stays while it sleeps. It is still about right, and says how old it is.
+            big: percent.map(|percent| (percent.to_string(), if here { "% battery" } else { "% when last heard" })),
             note: if mouse {
                 "Readings only. This version never changes your mouse."
             } else {
@@ -444,6 +503,7 @@ fn appliance(appliance: &Appliance, source: &'static str) -> Device {
             value: value.clone(),
             colour: Rgb::DARK,
             trouble: !appliance.connected,
+            dim: false,
         },
         colours: vec![if appliance.connected { READY } else { Rgb::DARK }],
         panel: Panel {
@@ -458,7 +518,9 @@ fn appliance(appliance: &Appliance, source: &'static str) -> Device {
 }
 
 fn router(router: &Router, state: &State, source: &'static str) -> Device {
-    let down = state.system.net_down_mbps.filter(|_| router.connected);
+    // The speeds are the service's. Once it is quiet, a plugin's router mustn't show them as if they were now.
+    let fresh = router.connected && (state.service != Service::Old || source == TODAYS_APP);
+    let down = state.system.net_down_mbps.filter(|_| fresh);
     let words = match router.score {
         Some(score) if score >= 70 => "Connected, strong signal",
         Some(score) if score >= 40 => "Connected, fair signal",
@@ -466,7 +528,7 @@ fn router(router: &Router, state: &State, source: &'static str) -> Device {
         None => "Connected",
     };
     let lines = [
-        ("Upload", state.system.net_up_mbps.map(|up| format!("{up:.0} Mb/s"))),
+        ("Upload", state.system.net_up_mbps.filter(|_| fresh).map(|up| format!("{up:.0} Mb/s"))),
         ("Response time", router.ping_ms.map(|ping| format!("{ping:.0} ms"))),
         ("Network", router.network.clone().filter(|n| !n.is_empty())),
         ("Signal", router.score.map(|score| format!("{score} of 100"))),
@@ -484,6 +546,7 @@ fn router(router: &Router, state: &State, source: &'static str) -> Device {
             },
             colour: Rgb::DARK,
             trouble: !router.connected,
+            dim: false,
         },
         colours: vec![if router.connected { READY } else { Rgb::DARK }],
         panel: if router.connected {
@@ -494,8 +557,7 @@ fn router(router: &Router, state: &State, source: &'static str) -> Device {
                 bars: router.bars,
                 note: "Readings only. Control Spawn never changes your router.",
                 source,
-                lamp: None,
-                plug: None,
+                ..Panel::default()
             }
         } else {
             Panel { says: "Not responding".into(), source, ..Panel::default() }
@@ -743,7 +805,42 @@ mod tests {
     fn a_pc_alone_is_a_room_too() {
         let all = all(&State::default());
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].panel.lines, [("Processor", "–".into()), ("Graphics", "–".into())]);
+        assert_eq!(all[0].panel.lines, [("Processor", NO_READING.into()), ("Graphics", NO_READING.into())]);
+    }
+
+    #[test]
+    fn a_quiet_service_leaves_nothing_that_looks_new() {
+        let old = demo::in_state("old", "Gaming").unwrap();
+        for device in all(&old) {
+            if device.panel.source == PLUGIN {
+                assert!(!device.row.dim, "{}", device.row.name);
+                assert!(device.panel.big.iter().all(|(_, unit)| *unit != "Mb/s down"));
+            } else {
+                assert_eq!((device.row.value.as_str(), device.row.dim), ("Last seen 22:14", true));
+                assert_eq!(device.panel.lamp, None);
+            }
+        }
+        let alone = all(&demo::in_state("no-guardian", "Gaming").unwrap());
+        let pc = alone.iter().find(|d| d.thing == Thing::Pc).unwrap();
+        assert_eq!((pc.row.value.as_str(), pc.panel.lines.len()), ("Not known", 0));
+    }
+
+    #[test]
+    fn a_stopped_plugin_leaves_its_device_with_a_retry() {
+        let state = demo::in_state("plugin-stopped", "Gaming").unwrap();
+        let room = in_the_room(&state);
+        let plug = room.iter().find(|d| d.row.icon == Icon::Plug).unwrap();
+        assert_eq!((plug.row.value.as_str(), plug.row.dim, plug.panel.big.as_ref()), ("Stopped", true, None));
+        assert_eq!(plug.panel.retry.as_ref().map(PluginId::as_str), Some("com.example.plug"));
+        assert_eq!(plug.panel.plug, None);
+    }
+
+    #[test]
+    fn a_window_that_may_only_look_offers_nothing() {
+        let state = demo::in_state("read-only", "Gaming").unwrap();
+        for device in all(&state).into_iter().chain(on_the_desk(&state)) {
+            assert!(device.panel.lamp.is_none() && device.panel.plug.is_none(), "{}", device.row.name);
+        }
     }
 
     #[test]

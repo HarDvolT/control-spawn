@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::health;
 use crate::state::State;
 use crate::view::{NO_READING, rpm};
 
@@ -339,6 +340,15 @@ impl Range {
         }
     }
 
+    /// The same when the chart doesn't end now.
+    fn marks_before(self) -> (&'static str, &'static str) {
+        match self {
+            Range::HalfHour => ("30 min earlier", "15 min earlier"),
+            Range::Day => ("24 hours earlier", "12 hours earlier"),
+            Range::Week => ("7 days earlier", "3½ days earlier"),
+        }
+    }
+
     /// Under the left end and the middle of the chart.
     fn marks(self) -> (&'static str, &'static str) {
         match self {
@@ -377,6 +387,8 @@ pub struct Chart {
     pub note: &'static str,
     pub from: &'static str,
     pub middle: &'static str,
+    /// Under the right end: "Now", or when the last reading came.
+    pub until: String,
     /// All of it for a screen reader.
     pub spoken: String,
 }
@@ -443,22 +455,37 @@ pub fn page(state: &State, wanted: Reading, range: Range) -> Page {
     let all = current(state);
     // What was picked may have gone, such as a fan that was unplugged.
     let picked = all.iter().position(|(reading, ..)| *reading == wanted).unwrap_or(0);
-    let chart = all.get(picked).map(|(reading, name, now)| chart(&state.history, *reading, name, *now, range));
+    let seen = health::seen_at(state);
+    let chart = all.get(picked).map(|(reading, name, now)| chart(&state.history, *reading, name, *now, range, seen));
     let choices = all.into_iter().map(|(reading, name, value)| {
-        let value = value.map_or(NO_READING.into(), |v| reading.unit().words(v));
+        let value = value.map_or(NO_READING.into(), |v| {
+            let words = reading.unit().words(v);
+            seen.map_or_else(|| words.clone(), |at| format!("{words} at {at}"))
+        });
         Choice { reading, name, value }
     });
     Page { choices: choices.collect(), picked, chart: chart.unwrap_or_default() }
 }
 
-fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, range: Range) -> Chart {
+/// `seen` is when the last reading came, if that was a while ago. The chart then ends there and not now.
+fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, range: Range, seen: Option<&str>) -> Chart {
     let unit = reading.unit();
-    let (from, middle) = range.marks();
+    let (from, middle) = match seen {
+        None => range.marks(),
+        Some(_) => range.marks_before(),
+    };
+    let when = seen.map_or("Now".into(), |at| format!("At {at}"));
+    let since = |seconds: i64| match seen {
+        None => ago(seconds),
+        Some(at) if seconds < 60 => format!("at {at}"),
+        Some(at) => format!("{} before {at}", duration(seconds)),
+    };
     let mut chart = Chart {
         name: name.into(),
-        now: now.map_or("Now: no reading".into(), |v| format!("Now {}", unit.words(v))),
+        now: now.map_or(format!("{when}: no reading"), |v| format!("{when} {}", unit.words(v))),
         from,
         middle,
+        until: seen.map_or("Now".into(), str::to_owned),
         ..Chart::default()
     };
     let length = range.seconds();
@@ -501,8 +528,8 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
     if low_mark != chart.high_mark {
         chart.low_mark = low_mark.clone();
     }
-    chart.highest = format!("Highest {}, {}", chart.high_mark, ago(history.now - high_time));
-    chart.lowest = format!("Lowest {low_mark}, {}", ago(history.now - low_time));
+    chart.highest = format!("Highest {}, {}", chart.high_mark, since(history.now - high_time));
+    chart.lowest = format!("Lowest {low_mark}, {}", since(history.now - low_time));
 
     let missing = missing(history, &stretches, start);
     let mut spoken = format!("{title} {}. {}.", chart.highest, chart.lowest);
@@ -650,6 +677,19 @@ mod tests {
     fn a_reading_of_zero_degrees_is_no_reading() {
         let chart = cpu(&pc(HOUR, 2, &[(1, Some(0.0)), (2, Some(f64::NAN))]), Range::HalfHour);
         assert!(chart.path.is_empty() && !chart.empty.is_empty());
+    }
+
+    #[test]
+    fn an_old_chart_never_says_now() {
+        let state = crate::demo::in_state("old", "Gaming").unwrap();
+        let page = page(&state, Reading::CpuTemp, Range::HalfHour);
+        assert_eq!(page.choices[0].value, "48 °C at 22:14");
+        let chart = page.chart;
+        assert_eq!((chart.now.as_str(), chart.until.as_str()), ("At 22:14 48 °C", "22:14"));
+        assert_eq!(chart.from, "30 min earlier");
+        for words in [&chart.highest, &chart.lowest, &chart.spoken] {
+            assert!(!words.contains("ago") && !words.contains("just now"), "{words}");
+        }
     }
 
     #[test]

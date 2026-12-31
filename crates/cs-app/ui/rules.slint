@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Look } from "tokens.slint";
-import { Label, Glass } from "parts.slint";
+import { Label, Glass, Button } from "parts.slint";
+import { EmptyRow } from "health.slint";
 
 // Words only. Nothing on this page can be changed, so nothing on it looks like a control.
 export struct RuleRow { sentence: string, on: bool, last: string, note: string, spoken: string }
@@ -109,6 +110,9 @@ component RuleList inherits Rectangle {
 
 export component RulesPage inherits Rectangle {
     in property <bool> low;
+    in property <length> top;
+    in property <EmptyRow> card;
+    callback open-page(int);
     in property <string> words;
     in property <string> count;
     in property <string> empty;
@@ -118,7 +122,7 @@ export component RulesPage inherits Rectangle {
     Rectangle { background: #0C0E1680; }
     Glass {
         x: (root.width - self.width) / 2;
-        y: root.low ? 84px : 104px;
+        y: root.top;
         width: min(900px, root.width - 64px);
         // Only as tall as its words when there is no list.
         height: root.rules.length == 0 ? content.preferred-height : root.height - self.y - 28px;
@@ -132,6 +136,10 @@ export component RulesPage inherits Rectangle {
             }
             if root.words != "": Label { text: root.words; color: Look.soft; wrap: word-wrap; overflow: clip; }
             if root.empty != "": Label { text: root.empty; font-size: 16px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.card.button != "": HorizontalLayout {
+                alignment: start;
+                Button { text: root.card.button; clicked => { root.open-page(root.card.page); } }
+            }
             if root.rules.length > 0: RuleList { vertical-stretch: 1; rules: root.rules; }
         }
     }

@@ -1,0 +1,56 @@
+// What is drawn when something is wrong or missing. The words come from health.rs.
+import { Look } from "tokens.slint";
+import { Label, Glass, Button } from "parts.slint";
+
+export struct BannerRow { title: string, words: string, details: string, action: string, bad: bool }
+export struct CardRow { title: string, words: string, details: string, start: bool }
+// A button that is empty means there is nothing to say.
+export struct EmptyRow { title: string, words: string, button: string, page: int }
+
+// One line over a page. It has no way to be closed: it goes when what it says stops being true.
+export component Banner inherits Glass {
+    in property <BannerRow> banner;
+    in property <bool> open; // the details show
+    callback toggle();
+    callback act();
+    height: 48px;
+    border-radius: 14px;
+    Rectangle { border-radius: 14px; border-width: 1px; border-color: root.banner.bad ? Look.bad : Look.warn; }
+    HorizontalLayout {
+        padding: 2px;
+        padding-left: 16px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            accessible-role: text;
+            accessible-label: root.banner.title + ". " + root.banner.words;
+            Label { text: root.banner.title; font-weight: 600; color: root.banner.bad ? Look.bad : Look.warn; wrap: word-wrap; overflow: clip; }
+            Label { text: root.banner.words; font-size: 14px; wrap: word-wrap; overflow: clip; }
+        }
+        Button { text: root.open ? "Hide" : "Details"; clicked => { root.toggle(); } escaped => { if (root.open) { root.toggle(); } } }
+        if root.banner.action != "": Button { text: root.banner.action; main: true; clicked => { root.act(); } }
+    }
+}
+
+export component EmptyCard inherits Glass {
+    in property <EmptyRow> empty;
+    callback act();
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Label { text: root.empty.title; font-size: 20px; font-weight: 500; wrap: word-wrap; overflow: clip; }
+        Label { text: root.empty.words; color: Look.soft; wrap: word-wrap; overflow: clip; }
+        HorizontalLayout {
+            alignment: start;
+            Button { text: root.empty.button; main: true; clicked => { root.act(); } }
+        }
+    }
+}
+
+// The grey shape of something that hasn't loaded yet.
+export component Bone inherits Rectangle {
+    border-radius: 28px;
+    background: #FFFFFF14;
+}

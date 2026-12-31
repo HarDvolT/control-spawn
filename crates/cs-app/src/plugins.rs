@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use cs_ipc::core::{Answers, Device, Field, Filled, Health, Plugin, PluginState};
 use cs_model::PluginId;
 
+use crate::health::CoreLink;
 use crate::state::State;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,8 @@ pub struct Row {
     pub setup: Vec<Field>,
     /// It can't work before something is typed in.
     pub waits: bool,
+    /// It was turned off for failing, and "Retry" turns it on again.
+    pub retry: bool,
 }
 
 pub fn rows(state: &State) -> Vec<Row> {
@@ -80,6 +83,17 @@ fn row(plugin: &Plugin, devices: &[&Device]) -> Row {
         trouble: matches!(plugin.state, PluginState::Restarting | PluginState::GaveUp),
         setup: plugin.setup.clone(),
         waits,
+        retry: plugin.state == PluginState::GaveUp,
+    }
+}
+
+/// The line under the title of the page.
+pub fn intro(state: &State) -> &'static str {
+    match (&state.core, state.core_link) {
+        (Some(_), _) => "Each one brings a kind of device. They run in a box of their own, away from your files.",
+        (None, CoreLink::Fine) => "Looking for the part that runs plugins.",
+        (None, CoreLink::Gone) => "The part that runs plugins isn't running. Your PC and today's app work without it.",
+        (None, CoreLink::Differs) => "The part that runs plugins is from another version, so it can't be shown.",
     }
 }
 
