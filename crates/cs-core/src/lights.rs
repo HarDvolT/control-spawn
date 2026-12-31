@@ -259,6 +259,7 @@ mod tests {
             pointer: None,
             network: None,
             appliance: None,
+            switch: None,
             zones: Some(Zones::new(part, vec![Zone { name: "All".into(), lights, most: None }]).unwrap()),
         }
     }

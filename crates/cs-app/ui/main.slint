@@ -79,6 +79,8 @@ export component MainWindow inherits Window {
     callback colour-lamp(color);
     callback turn-lamp(float);
     callback match-lamp(bool);
+    callback ask-off();
+    callback turn-off(bool);
     in property <[PluginRow]> plugins;
     in property <bool> core; // it answers
     callback turn-plugin(int, bool);
@@ -158,6 +160,8 @@ export component MainWindow inherits Window {
         hue(h) => { root.turn-lamp(h); }
         match(on) => { root.match-lamp(on); }
         open-page(i) => { root.page = i; }
+        ask-off() => { root.ask-off(); }
+        turn-off(yes) => { root.turn-off(yes); }
     }
 
     if root.page == 5 && root.known: PluginsPage {
@@ -267,7 +271,7 @@ export component MainWindow inherits Window {
                             if row.icon != "lamp": Image {
                                 width: 21px;
                                 height: 21px;
-                                source: row.icon == "fryer" ? @image-url("icons/fryer.svg") : @image-url("icons/router.svg");
+                                source: row.icon == "fryer" ? @image-url("icons/fryer.svg") : row.icon == "plug" ? @image-url("icons/plug.svg") : @image-url("icons/router.svg");
                                 colorize: Look.text;
                             }
                         }

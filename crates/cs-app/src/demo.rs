@@ -80,6 +80,7 @@ fn plugins() -> Snapshot {
             pointer: None,
             network: None,
             appliance: None,
+            switch: None,
             zones: None,
         })
     };

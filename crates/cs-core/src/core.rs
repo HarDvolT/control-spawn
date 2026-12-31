@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, Answers, Ask, Field, Filled, LightsLook, Snapshot};
+use cs_ipc::core::{self as wire, Answers, Ask, Field, Filled, LightsLook, Plug, Snapshot};
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::control::Moment;
 use cs_model::{DeviceId, PluginId, Rgb};
@@ -53,7 +53,8 @@ pub struct Door {
 }
 
 impl Door {
-    /// Answered when the wish is noted, not when the lamp has done it. How the lamp is comes with the snapshots.
+    /// Answered when the wish is noted, not when the lamp has done it. How the lamp is comes with the snapshots. Only
+    /// `switch.off` waits for the plugin, because nobody will try it again.
     pub async fn ask(&self, ask: Ask) -> Result<(), RpcError> {
         let closing = || RpcError::new(rpc::code::INTERNAL, "The core is closing.");
         let (answer, answered) = oneshot::channel();
@@ -223,10 +224,7 @@ impl Core {
                 () = &mut stop => break,
                 // Never None: we hold a sender ourselves.
                 Some((plugin, report)) = self.reports.recv() => self.heard(&plugin, report),
-                Some((ask, answer)) = self.asks.recv() => {
-                    // Whoever asked may have gone.
-                    let _ = answer.send(self.asked(ask));
-                }
+                Some((ask, answer)) = self.asks.recv() => self.asked(ask, answer),
                 Some(Ok((change, went))) = self.on_the_way.join_next() => self.hub.done(&change, &went, self.since.elapsed()),
                 Some(Ok((device, well))) = self.coloured.join_next() => self.lights.done(&device, well, self.since.elapsed()),
                 () = self.ticker.tick() => {}
@@ -350,8 +348,9 @@ impl Core {
         }
     }
 
-    fn asked(&mut self, ask: Ask) -> Result<(), RpcError> {
-        match ask {
+    fn asked(&mut self, ask: Ask, answer: Answer) {
+        let result = match ask {
+            Ask::SwitchOff(Plug { device }) => return self.switch_off(device, answer),
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
             Ask::SetLight { device, set } => self.hub.set(&device, &set),
@@ -368,7 +367,27 @@ impl Core {
                 let sent = self.order(&plugin, if on { Order::TurnOn } else { Order::TurnOff });
                 if sent { Ok(()) } else { Err(RpcError::new(code::NOT_ALLOWED, "That plugin can't be turned on or off now.")) }
             }
+        };
+        // Whoever asked may have gone.
+        let _ = answer.send(result);
+    }
+
+    /// Sends it once. Nothing is noted, so nothing sends it again, whatever happens.
+    fn switch_off(&mut self, device: DeviceId, answer: Answer) {
+        let name = match self.hub.plug(&device) {
+            Ok(name) => name.to_owned(),
+            Err(error) => return drop(answer.send(Err(error))),
+        };
+        let may_be_on = move |why: RpcError| RpcError::new(why.code, format!("{name} may still be on. {}", why.message));
+        let (done, answered) = oneshot::channel();
+        let plugin = device.plugin().clone();
+        if !self.order(&plugin, Order::SwitchOff { device, done }) {
+            return drop(answer.send(Err(may_be_on(RpcError::new(code::OFFLINE, "The plugin is busy.")))));
         }
+        tokio::spawn(async move {
+            let went = answered.await.unwrap_or_else(|_| Err(RpcError::new(code::OFFLINE, "The plugin has stopped.")));
+            let _ = answer.send(went.map_err(may_be_on));
+        });
     }
 
     /// Small files, so this doesn't get a thread of its own.

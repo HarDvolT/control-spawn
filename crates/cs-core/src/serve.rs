@@ -10,6 +10,7 @@ use cs_ipc::rpc::{self, Message, RpcError};
 use cs_plugin_host::RateLimit;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 
 use crate::core::Door;
@@ -36,15 +37,23 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, door: Door) -> io
     let mut limit = RateLimit::new(REQUESTS_PER_SECOND);
     let first = snapshots.borrow_and_update().clone();
     tell(&mut writer, &first).await?;
+    // Answers that wait for a plugin. Waiting for them here would hold up the news and every other request.
+    let mut later = JoinSet::new();
     loop {
         // Both can be dropped halfway without losing anything: the decoder keeps the bytes it has.
         tokio::select! {
+            Some(Ok((id, result))) = later.join_next() => write(&mut writer, &Message::Reply { id, result }).await?,
             line = lines.next(&mut reader) => {
                 let Some(line) = line? else { return Ok(()) };
                 let reply = match Message::parse(&line) {
                     Ok(Message::Request { id, method, params }) => {
                         let ask = limit.allow(start.elapsed()).and_then(|()| Ask::from_request(&method, params));
                         let result = match ask {
+                            Ok(ask @ Ask::SwitchOff(_)) => {
+                                let door = door.clone();
+                                later.spawn(async move { (id, door.ask(ask).await.map(|()| json!({}))) });
+                                continue;
+                            }
                             Ok(ask) => door.ask(ask).await.map(|()| json!({})),
                             Err(error) => Err(error),
                         };

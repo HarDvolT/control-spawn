@@ -44,6 +44,7 @@ methods! {
         Discover = "discover" request,
         DeviceCommand = "device.command" request,
         Colors = "zones.colors" request,
+        SwitchOff = "switch.off" request,
         SettingsChanged = "settings.changed" notification,
     }
 }
@@ -123,6 +124,13 @@ pub struct Colors {
     pub device: String,
     /// Red, green and blue of each light, zone after zone.
     pub colors: HexBytes,
+}
+
+/// Turn a `switch@1` plug off. Its own method, and nothing else in it: no field could ever say "on".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchOff {
+    pub device: String,
 }
 
 /// For a light only the fields that changed. For the others all that is known.

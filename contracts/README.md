@@ -6,6 +6,7 @@ What the parts of Control Spawn 2 send each other, as [JSON Schema](https://json
 |---|---|
 | `light@1.schema.json` | The state of a lamp, and the arguments of `set` |
 | `battery@1.schema.json`, `pointer@1.schema.json`, `network@1.schema.json`, `appliance@1.schema.json` | The state of a battery, a mouse, a router and a fryer. Only readings so far |
+| `switch@1.schema.json` | The state of a plug, and what `switch.off` carries. Nothing turns a plug on |
 | `zones@1.schema.json` | Which parts of a device have how many lights. Their colours come with `zones.colors` |
 | `plugin.schema.json` | A plugin's `plugin.json` |
 
