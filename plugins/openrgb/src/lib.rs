@@ -15,6 +15,11 @@ mod controller;
 mod error;
 mod message;
 mod plugin;
+/// The core's list of devices that may save without saying so. The same file, so both have one list. The core decides;
+/// here it is for better words.
+#[path = "../../../crates/cs-core/src/saving.rs"]
+#[allow(dead_code)] // the plugin doesn't read where each entry comes from
+mod saving;
 
 pub use client::{Client, Event, Received};
 pub use controller::{Controller, Led, Matrix, Mode, ModeSettings, Rgb, Zone, kind_name};
