@@ -1,0 +1,3 @@
+0{"jsonrpc":"2.0","id":2,"method":"device.add","params":{"id":"plug-1","name":"Plug","model":"made-up","capabilities":["switch@1"]}}
+{"jsonrpc":"2.0","method":"state.update","params":{"device":"plug-1","capability":"switch@1","state":{"on":true,"watts":40,"celsius":31}}}
+!answer

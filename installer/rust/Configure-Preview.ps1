@@ -298,7 +298,7 @@ function Remove-Profile([string]$Sid) {
             Write-Host "The service's profile was gone after $([int]$clock.Elapsed.TotalSeconds) s."
             return
         }
-        if ($clock.Elapsed.TotalSeconds -ge 15) {
+        if ($clock.Elapsed.TotalSeconds -ge 5) {
             $why = if ($problem) { "$($problem[0])" } else { "$folder is still there." }
             Write-Warning "The service's profile stays: $why"
             break
