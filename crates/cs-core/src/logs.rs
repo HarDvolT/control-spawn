@@ -242,10 +242,14 @@ fn is_ip6(word: &str) -> bool {
         && (address.contains("::") || colons >= 5)
 }
 
-/// Six pairs of hex digits, with colons or dashes.
+/// Twelve hex digits: in six pairs, in three fours (`0000.5e00.5301`), or in one go with a digit among them.
 fn has_hardware_address(word: &str) -> bool {
-    let parts: Vec<&str> = word.split([':', '-']).collect();
-    parts.windows(6).any(|six| six.iter().all(|pair| pair.len() == 2 && pair.bytes().all(|b| b.is_ascii_hexdigit())))
+    let hex = |part: &str, length: usize| part.len() == length && part.bytes().all(|b| b.is_ascii_hexdigit());
+    let digit = |part: &&str| part.bytes().any(|b| b.is_ascii_digit());
+    let parts: Vec<&str> = word.split([':', '-', '.']).collect();
+    parts.windows(6).any(|six| six.iter().all(|pair| hex(pair, 2)))
+        || parts.windows(3).any(|three| three.iter().all(|four| hex(four, 4)) && three.iter().any(digit))
+        || word.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| hex(run, 12) && digit(&run))
 }
 
 /// `<plugin>:<the device>`. Two dots, so that `main.rs:12` in a plugin's panic stays.
@@ -598,6 +602,9 @@ mod tests {
             "00:00:5E:00:53:01",
             "00-00-5e-00-53-01",
             "mac:00:00:5e:00:53:01",
+            "00005e005301",
+            "00005E005301.example",
+            "0000.5e00.5301",
             "somebody@example.org",
             "printer.local",
             "kitchen.home.arpa:80",
@@ -614,11 +621,16 @@ mod tests {
             "The core 2.0.0 started. Times are UTC.",
             "It ended (code 0xc0000005) at 12:30:45.",
             "thread 'main' panicked at src/main.rs:12:5",
+            "a deadbeefcafe of 12 letters, build 20261231, 1024.2048.512",
             "std::io::Error: it didn't answer within 10 s",
             "com.example.lamp couldn't start: error -32602",
         ] {
             assert_eq!(logs.clean(harmless), harmless);
         }
+        assert_eq!(logs.clean("plug_00005e005301 went"), "[hidden] went");
+        let printed = format!("open {:?}", Path::new(r"C:\Users\Jane\a.exe"));
+        assert_eq!(logs.clean(&printed), r#"open "C:\\Users\\...\\a.exe""#);
+        assert_eq!(logs.clean("open C:/Users/Jane/a.exe"), "open C:/Users/.../a.exe");
         assert_eq!(logs.clean("It isn't at C:\\Users\\Somebody Made Up\\a.exe\r\n"), "It isn't at C:\\Users\\...\\a.exe  ");
     }
 
