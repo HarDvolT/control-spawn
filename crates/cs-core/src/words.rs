@@ -50,18 +50,31 @@ impl Words {
 }
 
 /// One line, and without the name of a user in a path.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut rest: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut out = String::new();
-    // Lower case ASCII keeps every letter at its place.
-    while let Some(at) = rest.to_ascii_lowercase().find(r"\users\") {
-        let after = rest.split_off(at + r"\users\".len());
+    while let Some(at) = after_users(&rest) {
+        let after = rest.split_off(at);
         out += &rest;
         out += "...";
-        rest = after.find('\\').map_or_else(String::new, |end| after[end..].to_owned());
+        rest = after.find(SLASHES).map_or_else(String::new, |end| after[end..].to_owned());
     }
     out += &rest;
     out.chars().take(LONGEST_LINE).collect()
+}
+
+const SLASHES: [char; 2] = ['\\', '/'];
+
+/// Where the user's name starts in the first path with one: `C:\Users\`, `C:/Users/`, or with the slashes doubled, as
+/// `{:?}` prints them.
+fn after_users(text: &str) -> Option<usize> {
+    // Lower case ASCII keeps every letter at its place.
+    let low = text.to_ascii_lowercase();
+    low.match_indices("users").find_map(|(at, users)| {
+        let after = &low[at + users.len()..];
+        let name = after.trim_start_matches(SLASHES);
+        (low[..at].ends_with(SLASHES) && name.len() < after.len()).then(|| low.len() - name.len())
+    })
 }
 
 /// Until nobody can say anything any more. The same words twice in a row are written once.
@@ -117,6 +130,14 @@ mod tests {
     fn a_line_has_no_user_s_name_in_it() {
         let found = plain("Close C:\\Users\\Somebody Made Up\\tool.exe,\r\nor c:\\USERS\\other");
         assert_eq!(found, r"Close C:\Users\...\tool.exe,  or c:\USERS\...");
+        for (path, wanted) in [
+            ("C:/Users/Jane/a.exe", "C:/Users/.../a.exe"),
+            (r#"at "C:\\Users\\Jane Doe\\a.exe""#, r#"at "C:\\Users\\...\\a.exe""#),
+            (r"\\?\c:\users/Jane\a and D:/USERS//Jane/b", r"\\?\c:\users/...\a and D:/USERS//.../b"),
+            ("The users of C:/Users", "The users of C:/Users"),
+        ] {
+            assert_eq!(plain(path), wanted);
+        }
         assert_eq!(plain(&"é".repeat(500)).chars().count(), LONGEST_LINE);
         Words::default().say("Nobody keeps this.");
     }

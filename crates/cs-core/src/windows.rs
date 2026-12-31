@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cs_core::core::{Core, Door};
+use cs_core::logs::Logs;
 use cs_core::rules::{Now, Surroundings};
 use cs_core::store::{Store, Vault};
 use cs_core::usb::{Line, Plugged, Usb};
@@ -70,8 +71,9 @@ pub fn run() -> io::Result<()> {
         return host(options, None);
     }
     service::run(SERVICE, move |service| {
-        std::fs::create_dir_all(&options.data)?;
-        service::print_to(&options.data.join("core.log"))?;
+        // Without the file there is less to read afterwards, and that is all: the core goes on.
+        let _ = std::fs::create_dir_all(&options.data);
+        let _ = service::print_to(&options.data.join("core.log"));
         host(options, Some(service))
     })
 }
@@ -85,6 +87,9 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
         let pipe = only_core(as_service).await?;
         let (mut core, door) = Core::new();
         core.keep_words(Words::into_file(data.join("last-words.txt")));
+        // Its own lines are printed too, so `core.log` still has them.
+        let logs = Logs::into_folder(data.join("logs"), io::stderr());
+        core.keep_logs(logs.clone());
         core.use_usb(Arc::new(WindowsUsb));
         core.ask_who_lights(Box::new(|| todays_app_runs().then(|| TODAYS_APP.to_owned())));
         core.use_store(Store::new(data.clone(), WindowsVault));
@@ -93,17 +98,20 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
             let manifest = match found.manifest {
                 Ok(manifest) => manifest,
                 Err(why) => {
-                    eprintln!("{} was left out: {why}", found.folder.display());
+                    logs.say(format!("{} was left out: {why}", found.folder.display()));
                     continue;
                 }
             };
             let own = data.join("plugins").join(manifest.id.as_str());
             std::fs::create_dir_all(&own)?;
-            let boxed = Boxed::new(&manifest, &found.folder, &own.join("log.txt"))?;
-            println!("{} {} starts", manifest.name, manifest.version);
+            // What it prints is cleaned like a line of our own log.
+            let hides = logs.clone();
+            let clean = Arc::new(move |line: &str| hides.clean(line));
+            let boxed = Boxed::new(&manifest, &found.folder, &own.join("log.txt"), clean)?;
+            logs.say(format!("{} {} starts", manifest.name, manifest.version));
             core.add_plugin(&manifest, boxed, own.display().to_string());
         }
-        tokio::spawn(listen(pipe, door, window.map(Arc::new)));
+        tokio::spawn(listen(pipe, door, window.map(Arc::new), logs.clone()));
         if let Some(mut service) = service {
             service.running()?;
             core.run(service.stopped()).await;
@@ -118,6 +126,9 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
             })
             .await;
         }
+        logs.say("The core ends.");
+        // The process is about to go, with what still waits for the disk.
+        logs.flush(Duration::from_secs(2));
         Ok(())
     })
 }
@@ -236,7 +247,7 @@ fn pipe_end(first: bool, as_service: bool) -> io::Result<NamedPipeServer> {
 }
 
 /// `window` is what a service lets in. A core that is a normal program has none, and Windows' list is its only guard.
-async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWindow>>) {
+async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWindow>>, logs: Logs) {
     let places = Arc::new(Semaphore::new(WINDOWS));
     let refusals = Arc::new(AtomicU32::new(0));
     loop {
@@ -248,7 +259,7 @@ async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWin
             match pipe_end(false, window.is_some()) {
                 Ok(next) => break next,
                 Err(error) => {
-                    eprintln!("no pipe for the next window: {error}");
+                    logs.say(format!("no pipe for the next window: {error}"));
                     sleep(Duration::from_secs(1)).await;
                 }
             }
@@ -259,7 +270,7 @@ async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWin
         }
         // Dropping the pipe cuts off the one too many. A window tries again a second later.
         let Ok(place) = places.clone().try_acquire_owned() else { continue };
-        let (door, refusals) = (door.clone(), refusals.clone());
+        let (door, refusals, logs) = (door.clone(), refusals.clone(), logs.clone());
         tokio::spawn(async move {
             // Kept until the connection ends, so that the program's number stays its own.
             let _caller = match asks {
@@ -268,14 +279,14 @@ async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWin
                     Ok(caller) => Some(caller),
                     Err(why) => {
                         if refusals.fetch_add(1, Ordering::Relaxed) < REFUSALS_LOGGED {
-                            eprintln!("somebody was refused: {why}");
+                            logs.say(format!("somebody was refused: {why}"));
                         }
                         return;
                     }
                 },
             };
             if let Err(error) = serve::serve(this, door).await {
-                eprintln!("a window was cut off: {error}");
+                logs.say(format!("a window was cut off: {error}"));
             }
             drop(place);
         });

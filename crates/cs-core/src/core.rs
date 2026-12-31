@@ -31,6 +31,7 @@ use crate::desk::Question;
 use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
 use crate::lights::Lights;
+use crate::logs::Logs;
 use crate::scenes::{Refused, SavedScenes};
 use crate::service::{self, Resizes, Rules};
 use crate::store::{LONGEST_SECRET, SavedLights, Store};
@@ -123,6 +124,9 @@ pub struct Core {
     resizes: BTreeMap<PluginId, Arc<Resizes>>,
     /// What happened with OpenRGB, for afterwards.
     words: Words,
+    logs: Logs,
+    /// The names of the secrets each plugin may keep, so that they can be kept out of the log.
+    secret_names: BTreeMap<PluginId, BTreeSet<String>>,
     /// How many devices its plugin has told of, once it runs.
     told: Option<usize>,
     ticker: Ticker,
@@ -163,6 +167,8 @@ impl Core {
             tries: Tries::default(),
             resizes: BTreeMap::new(),
             words: Words::default(),
+            logs: Logs::default(),
+            secret_names: BTreeMap::new(),
             told: None,
             ticker: Ticker::start(),
             coloured: JoinSet::new(),
@@ -199,6 +205,11 @@ impl Core {
         self.words = words;
     }
 
+    /// Before the plugins. Without it, there is no log.
+    pub fn keep_logs(&mut self, logs: Logs) {
+        self.logs = logs;
+    }
+
     /// Before the plugins. Without it, nothing can be typed in for them.
     pub fn use_store(&mut self, store: Store) {
         self.chosen = store.lights();
@@ -219,6 +230,10 @@ impl Core {
         let (orders, for_runner) = mpsc::channel(ORDERS);
         let (tell, mut told) = mpsc::channel(8);
         let settings = self.store.as_ref().and_then(|store| store.settings(&id, &manifest.name).ok()).unwrap_or_default();
+        // Before it runs, so that its first line has nothing of this in it.
+        self.secret_names.insert(id.clone(), manifest.permissions.secrets.clone());
+        hide_settings(&self.logs, &id, &settings);
+        self.hide_secrets(&id);
         let runner = Runner::new(launcher, Allowed::from(manifest), data_dir, settings, for_runner, tell);
         self.runners.spawn(runner.run());
         let (everyone, name) = (self.for_plugins.clone(), id.clone());
@@ -333,12 +348,49 @@ impl Core {
                 self.told = Some(0);
                 self.words.say("The OpenRGB plugin started. Devices it has told of so far: 0.");
             }
-            Report::NotStarted(why) => self.words.say(format!("The OpenRGB plugin couldn't be started: {why}")),
-            Report::Plugin { event: Event::Over(ending), .. } => self.words.say(format!("The OpenRGB plugin ended: {ending}.")),
+            Report::NotStarted(why) => {
+                self.words.say(self.logs.clean(&format!("The OpenRGB plugin couldn't be started: {why}")));
+            }
+            Report::Plugin { event: Event::Over(ending), .. } => {
+                self.words.say(self.logs.clean(&format!("The OpenRGB plugin ended: {ending}.")));
+            }
             Report::Plugin { event: Event::Log { level: LogLevel::Warning | LogLevel::Error, text }, .. } => {
-                self.words.say(format!("The plugin says: {text}"));
+                self.words.say(self.logs.clean(&format!("The plugin says: {text}")));
             }
             _ => {}
+        }
+    }
+
+    /// All of this counts as the plugin's, also what we say about it: what a plugin does decides how often.
+    fn log_report(&self, id: &PluginId, report: &Report) {
+        let line = match report {
+            Report::State(state) => match state {
+                State::Starting => "It is starting.".to_owned(),
+                State::Running { .. } => "It runs.".to_owned(),
+                State::Failed { .. } => "It failed, and will be started again.".to_owned(),
+                State::Stopped => "It is off.".to_owned(),
+                State::Disabled => "It failed too often, and is off.".to_owned(),
+                State::Installed | State::Stopping => return,
+            },
+            Report::NotStarted(why) => format!("It couldn't be started: {why}"),
+            Report::Plugin { event: Event::Over(ending), .. } => format!("It ended: {ending}."),
+            Report::Plugin { event: Event::Log { level, text }, .. } => {
+                let level = match level {
+                    LogLevel::Info => "info",
+                    LogLevel::Warning => "warning",
+                    LogLevel::Error => "error",
+                };
+                format!("{level}: {text}")
+            }
+            Report::Plugin { .. } => return,
+        };
+        self.logs.plugin(id, line);
+    }
+
+    fn hide_secrets(&self, plugin: &PluginId) {
+        let (Some(store), Some(names)) = (&self.store, self.secret_names.get(plugin)) else { return };
+        for secret in names.iter().filter_map(|name| store.secret(plugin, name).ok().flatten()) {
+            self.logs.hide(plugin, &secret);
         }
     }
 
@@ -455,7 +507,11 @@ impl Core {
     }
 
     fn settings_of(&self, plugin: &PluginId) -> Map<String, Value> {
-        self.store.as_ref().and_then(|store| store.settings(plugin, self.hub.name_of(plugin)).ok()).unwrap_or_default()
+        let settings: Map<String, Value> =
+            self.store.as_ref().and_then(|store| store.settings(plugin, self.hub.name_of(plugin)).ok()).unwrap_or_default();
+        // The file may have been changed since we started.
+        hide_settings(&self.logs, plugin, &settings);
+        settings
     }
 
     fn save_lights(&self) -> Result<(), RpcError> {
@@ -677,6 +733,7 @@ impl Core {
     }
 
     fn heard(&mut self, id: &PluginId, report: Report) {
+        self.log_report(id, &report);
         self.note_plugin(id, &report);
         match report {
             Report::State(state) => {
@@ -726,6 +783,7 @@ impl Core {
             Ask::StartScene(scene) => {
                 return drop(answer.send(self.pick_scene(&scene.name, self.now()).map(|started| json!(started))));
             }
+            Ask::LogsFolder(_) => return drop(answer.send(self.logs_at())),
             Ask::SaveScene(save) => self.save_scene(save),
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
             Ask::PutSceneFirst(scene) => self.change_scenes(|scenes| scenes.put_first(&scene.name)),
@@ -758,8 +816,21 @@ impl Core {
                 if sent { Ok(()) } else { Err(RpcError::new(code::NOT_ALLOWED, "That plugin can't be turned on or off now.")) }
             }
         };
+        // A file that couldn't be saved or read. What is refused for other reasons is only the window's business.
+        if let Err(error) = &result
+            && error.code == rpc::code::INTERNAL
+        {
+            self.logs.say(&error.message);
+        }
         // Whoever asked may have gone.
         let _ = answer.send(result.map(|()| json!({})));
+    }
+
+    /// Not logged: the folder's path has the user's name in it.
+    fn logs_at(&self) -> Result<Value, RpcError> {
+        let folder = self.logs.folder().and_then(|folder| folder.to_str());
+        let folder = folder.ok_or_else(|| RpcError::new(code::NOT_ALLOWED, "This core keeps no log."))?;
+        Ok(json!(wire::LogsAt { folder: folder.to_owned() }))
     }
 
     /// Sends it once. Nothing is noted, so nothing sends it again, whatever happens.
@@ -787,9 +858,13 @@ impl Core {
         match wants {
             Wants::SecretGet(name) => {
                 let value = store.secret(plugin, &name).map_err(|why| not_kept("read", &why))?;
+                if let Some(value) = &value {
+                    self.logs.hide(plugin, value);
+                }
                 Ok(json!(Secret { value }))
             }
             Wants::SecretSet(set) => {
+                self.logs.hide(plugin, &set.value);
                 if set.value.len() > LONGEST_SECRET {
                     return Err(RpcError::new(rpc::code::INVALID_PARAMS, "That secret is too long."));
                 }
@@ -804,6 +879,8 @@ impl Core {
     fn set_up(&mut self, plugin: &PluginId, answers: &Answers) -> Result<(), RpcError> {
         let wrong = |words: String| RpcError::new(rpc::code::INVALID_PARAMS, words);
         let (Some(store), Some(form)) = (&self.store, self.forms.get(plugin)) else { return Err(cannot()) };
+        // Also what is refused further on.
+        answers.0.values().for_each(|text| self.logs.hide(plugin, text));
         // All of it is checked before any of it is kept.
         for (name, text) in &answers.0 {
             let Some(field) = form.iter().find(|field| field.name == *name) else {
@@ -866,6 +943,19 @@ impl Core {
 
     fn order(&self, id: &PluginId, order: Order) -> bool {
         self.plugins.get(id).is_some_and(|plugin| plugin.try_send(order).is_ok())
+    }
+}
+
+/// Every text in a plugin's settings stays out of the log: it may be an address, a name or a key.
+fn hide_settings(logs: &Logs, plugin: &PluginId, settings: &Map<String, Value>) {
+    let mut inside: Vec<&Value> = settings.values().collect();
+    while let Some(value) = inside.pop() {
+        match value {
+            Value::String(text) => logs.hide(plugin, text),
+            Value::Array(values) => inside.extend(values),
+            Value::Object(values) => inside.extend(values.values()),
+            _ => {}
+        }
     }
 }
 

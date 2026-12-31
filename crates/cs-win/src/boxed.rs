@@ -1,5 +1,6 @@
 //! Starts a plugin in its box, step by step.
 
+use std::fmt;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use tokio::net::windows::named_pipe::NamedPipeServer;
 
 use crate::container::{Container, Known};
 use crate::job::Job;
+use crate::log::Clean;
 use crate::owned::Step;
 use crate::process::{Child, Start};
 use crate::{folder, log, pipe, text};
@@ -25,7 +27,7 @@ const NEEDED_BY_WINDOWS: [&str; 4] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP
 ///
 /// Its folder has to be readable for it. Under Program Files it is. Anywhere else, starting it adds an entry for this
 /// plugin to the folder's permissions, with read and execute and nothing more, so we have to be allowed to do that.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Boxed {
     id: PluginId,
     lan: bool,
@@ -33,12 +35,20 @@ pub struct Boxed {
     folder: PathBuf,
     program: PathBuf,
     log: PathBuf,
+    clean: Clean,
+}
+
+// Written by hand: a function can't be printed.
+impl fmt::Debug for Boxed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Boxed").field("id", &self.id).field("folder", &self.folder).finish_non_exhaustive()
+    }
 }
 
 impl Boxed {
     /// `folder` is the one the manifest was found in. What the plugin prints goes to the file `log`, which may not be in
-    /// that folder.
-    pub fn new(manifest: &Manifest, folder: &Path, log: &Path) -> io::Result<Self> {
+    /// that folder. Each line goes through `clean` first.
+    pub fn new(manifest: &Manifest, folder: &Path, log: &Path, clean: Clean) -> io::Result<Self> {
         // The plugin starts in its own folder, so a relative path would mean something else there.
         let folder = std::path::absolute(folder)?;
         // Checked with the manifest: plain names with a slash between them.
@@ -50,6 +60,7 @@ impl Boxed {
             folder,
             program,
             log: std::path::absolute(log)?,
+            clean,
         })
     }
 
@@ -93,9 +104,9 @@ impl Boxed {
         };
         let child = start.run(prints)?;
         let process = Process { job, child };
-        let log = self.log.clone();
+        let (log, clean) = (self.log.clone(), self.clean.clone());
         // It ends by itself when the last process that can print has gone.
-        std::thread::Builder::new().name("plugin log".into()).spawn(move || log::keep(printed, &log))?;
+        std::thread::Builder::new().name("plugin log".into()).spawn(move || log::keep(printed, &log, &*clean))?;
         Ok((pipe, process))
     }
 }
