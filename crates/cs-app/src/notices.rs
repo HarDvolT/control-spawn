@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::alerts::{KINDS, Kind};
 
-/// How Windows knows who sends. It has to be on a Start menu shortcut, which no installer of ours does yet. Without
-/// that Windows drops the notice without a word.
+/// How Windows knows who sends. It has to be on a Start menu shortcut, which the preview's setup makes. Without that
+/// Windows drops the notice without a word.
 #[cfg(windows)]
 const APP_ID: &str = "ControlSpawn.Preview";
 
@@ -52,7 +52,7 @@ pub fn words(pretend: bool, can_send: bool, failed: bool) -> &'static str {
     } else if failed {
         "Windows didn't take the last notice. The list above is still right."
     } else {
-        "Windows may not show them yet, because no installer introduces this preview to it."
+        "Windows shows them only when the preview was installed by its setup."
     }
 }
 
@@ -156,6 +156,6 @@ mod tests {
         assert!(words(true, true, true).contains("pretend"));
         assert!(words(false, false, false).contains("Windows"));
         assert!(words(false, true, true).contains("didn't take"));
-        assert!(words(false, true, false).contains("installer"));
+        assert!(words(false, true, false).contains("its setup"));
     }
 }

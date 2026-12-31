@@ -139,7 +139,7 @@ const WAITS: &str = "Waiting for the preview's service, which runs the plugins. 
                      installed with it.";
 const WAITS_DETAILS: &str = "Windows service: ControlSpawnCore. Pipe: \\\\.\\pipe\\controlspawn-core.";
 /// Short: the banner has room for one line of it.
-const CUT_OFF: &str = "The preview's setup was cut off. Run it again, or “Go back” from the Start menu. If it's still \
+pub(crate) const CUT_OFF: &str = "The preview's setup was cut off. Run it again, or “Go back” from the Start menu. If it's still \
                        working, wait.";
 
 /// What a card says about the part that runs plugins, or nothing.

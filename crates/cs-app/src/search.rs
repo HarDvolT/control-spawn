@@ -87,8 +87,9 @@ pub fn entries(state: &State, pretend: bool) -> Vec<Entry> {
         page("Rules", "automations", RULES),
         page("Your scenes", "new change edit delete rename save scene", SCENES),
         page("Plugins", "add setup", PLUGINS),
-        page("Alerts", "bell warnings problems trouble wrong notices notifications", ALERTS),
         page("Readings and history", "your pc chart temperature load network", YOUR_PC),
+        // After the readings: with nothing typed only eight show, and the bell has a button on every page.
+        page("Alerts", "bell warnings problems trouble wrong notices notifications", ALERTS),
         entry("Desk", "Page", "mouse keyboard headset devices", Go::Half { desk: true }),
         entry("About Control Spawn", "Page", "version licence", Go::About),
     ];

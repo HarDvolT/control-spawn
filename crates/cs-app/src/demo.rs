@@ -14,11 +14,7 @@ use crate::state::*;
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
 /// What can go wrong, by the names `--state` takes.
-<<<<<<< HEAD
-pub const STATES: [&str; 17] = [
-=======
-pub const STATES: [&str; 16] = [
->>>>>>> origin/main
+pub const STATES: [&str; 19] = [
     "loading",
     "empty",
     "old",
@@ -34,11 +30,9 @@ pub const STATES: [&str; 16] = [
     "versions",
     "service-version",
     "plugin-stopped",
-<<<<<<< HEAD
     "fan-stopped",
     "device-silent",
     "trouble",
-=======
     "damaged-files",
 ];
 
@@ -46,7 +40,6 @@ pub const STATES: [&str; 16] = [
 const DAMAGED: [&str; 2] = [
     "Your scenes couldn't be read. Control Spawn starts with its own six again. The old file is kept as scenes.damaged.",
     "What you typed in for ZLT 5G router couldn't be read. Type it in again on the page Plugins. The old file is kept as com.controlspawn.zlt.damaged.",
->>>>>>> origin/main
 ];
 
 /// The last minute of the made-up readings.
@@ -99,7 +92,6 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             Arc::make_mut(&mut pc.history).add(END + 60, now);
         }
         "plugin-stopped" => stop_the_plug(&mut pc),
-<<<<<<< HEAD
         "fan-stopped" => stop_a_fan(&mut pc),
         "device-silent" => silence_a_lamp(&mut pc),
         // Several at once, to see the worst come first.
@@ -108,12 +100,11 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             silence_a_lamp(&mut pc);
             stop_the_plug(&mut pc);
             pc.system.gpu_temp = Some(92.0);
-=======
+        }
         "damaged-files" => {
             if let Some(core) = &mut pc.core {
                 core.notes = DAMAGED.map(String::from).to_vec();
             }
->>>>>>> origin/main
         }
         _ => return None,
     }

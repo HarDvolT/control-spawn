@@ -10,16 +10,10 @@ import { CoolingPage, TempRow, FanRow } from "cooling.slint";
 import { RulesPage, RuleRow, RuleFormRow } from "rules.slint";
 import { ScenesPage, SceneRow, SceneFormRow } from "scenes.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
-<<<<<<< HEAD
-import { Banner, EmptyCard, Bone, BannerRow, CardRow, EmptyRow } from "health.slint";
+import { Banner, EmptyCard, Bone, Notes, BannerRow, CardRow, EmptyRow } from "health.slint";
 import { AlertsPage, AlertRow, KindRow } from "alerts.slint";
 
-export { AlertRow, KindRow, Stage,EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
-=======
-import { Banner, EmptyCard, Bone, Notes, BannerRow, CardRow, EmptyRow } from "health.slint";
-
-export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
->>>>>>> origin/main
+export { AlertRow, KindRow, Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -233,7 +227,8 @@ export component MainWindow inherits Window {
     in property <int> range;
     callback choose-reading(int);
     callback choose-range(int);
-    // Page 7 is the bell's. It has no tab either, and it works while nobody answers.
+    // Page 7, "Your scenes", has none either: it is opened from the scene buttons.
+    // Page 8 is the bell's. It has no tab either, and it works while nobody answers.
     in property <[AlertRow]> alerts;
     in property <[AlertRow]> lately;
     in property <string> calm;
@@ -250,14 +245,14 @@ export component MainWindow inherits Window {
     private property <int> before; // where the bell was pressed
     private property <length> alerts-width: root.width < 1240px ? 420px : 460px;
     changed page => {
-        if (root.page != 7) { root.before = root.page; }
+        if (root.page != 8) { root.before = root.page; }
         root.details = false;
         root.turned();
     }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
     private property <string> about-words: "A first look at the new Control Spawn, written in Rust. It only shows what today's app does. It changes only the devices of its own plugins, and the lights of the PC when you let it. The letters are Geist, under the SIL Open Font License.";
     private property <bool> lighting: root.page == 3 && root.known;
-    private property <bool> beside: root.lighting || (root.page == 6 && root.known) || root.page == 7;
+    private property <bool> beside: root.lighting || (root.page == 6 && root.known) || root.page == 8;
     changed width => { Stage.window-width = root.width; }
     changed height => { Stage.window-height = root.height; }
     private property <float> closer: root.beside ? 1 : 0;
@@ -267,7 +262,7 @@ export component MainWindow inherits Window {
     private property <bool> narrow: root.width < 1240px;
     // Fans and temperatures come from today's service only.
     private property <bool> known: root.link == Link.live || root.link == Link.old || (root.core && (root.link == Link.core || root.link == Link.differs) && root.page != 0 && root.page != 2 && root.page != 6);
-    private property <bool> warned: root.banner.title != "" && root.known && root.page >= 0 && root.page != 7;
+    private property <bool> warned: root.banner.title != "" && root.known && root.page >= 0 && root.page != 8;
     // Where the panels of a page start.
     private property <length> top: root.warned ? 124px : root.low ? 84px : 104px;
     private property <bool> old: root.seen != "";
@@ -278,7 +273,7 @@ export component MainWindow inherits Window {
     key-pressed(event) => {
         if (event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K")) { root.open-search(); return accept; }
         if (event.modifiers.control && !event.modifiers.alt && (event.text == "z" || event.text == "Z") && root.undo != "") { root.take-back(); return accept; }
-        if (event.text == Key.Escape && root.page == 7) { root.go-to(root.before); return accept; }
+        if (event.text == Key.Escape && root.page == 8) { root.go-to(root.before); return accept; }
         reject
     }
 
@@ -646,22 +641,6 @@ export component MainWindow inherits Window {
         }
     }
 
-<<<<<<< HEAD
-    if root.page == 7: AlertsPage {
-        width: 100%;
-        height: 100%;
-        low: root.low;
-        top: root.top;
-        panel-width: root.alerts-width;
-        current: root.alerts;
-        calm: root.calm;
-        lately: root.lately;
-        memory: root.memory;
-        kinds: root.kinds;
-        notice-words: root.notice-words;
-        open-page(i) => { root.go-to(i); }
-        mute(kind, off) => { root.mute(kind, off); }
-=======
     // Without today's service the core still has its scenes. They make room for the card's details.
     if root.page == 0 && !root.known && root.core && (root.scenes.length > 0 || root.can-edit-scenes) && !root.details: Glass {
         x: (root.width - self.width) / 2;
@@ -682,11 +661,26 @@ export component MainWindow inherits Window {
                     edit => { root.go-to(7); }
             }
         }
->>>>>>> origin/main
+    }
+
+    if root.page == 8: AlertsPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        top: root.top;
+        panel-width: root.alerts-width;
+        current: root.alerts;
+        calm: root.calm;
+        lately: root.lately;
+        memory: root.memory;
+        kinds: root.kinds;
+        notice-words: root.notice-words;
+        open-page(i) => { root.go-to(i); }
+        mute(kind, off) => { root.mute(kind, off); }
     }
 
     // Loading: nothing for 300 ms, then grey shapes where the page will be. No numbers.
-    if root.link == Link.connecting && root.slow && root.page >= 0 && root.page != 7: Rectangle {
+    if root.link == Link.connecting && root.slow && root.page >= 0 && root.page != 8: Rectangle {
         accessible-role: text;
         accessible-label: "Looking for your PC";
         Label { x: (parent.width - self.width) / 2; y: 84px; text: "Looking for your PC"; color: Look.soft; }
@@ -763,7 +757,7 @@ export component MainWindow inherits Window {
             x: about-us.x + about-us.width + 52px;
             width: 44px;
             border-radius: 12px;
-            background: root.page == 7 ? Look.fill : transparent;
+            background: root.page == 8 ? Look.fill : transparent;
             IconButton {
                 name: root.bell-name;
                 icon: @image-url("icons/bell.svg");
@@ -772,7 +766,7 @@ export component MainWindow inherits Window {
                     // As with the tabs, a half filled form doesn't stay around.
                     root.form = -1;
                     root.form-fields = [];
-                    root.go-to(root.page == 7 ? root.before : 7);
+                    root.go-to(root.page == 8 ? root.before : 8);
                 }
             }
             // How many are wrong. The button's name says it in words.
@@ -830,7 +824,7 @@ export component MainWindow inherits Window {
     }
 
     // About, and what to do when there is nothing to show
-    if root.page < 0 || (!root.known && root.link != Link.connecting && root.page != 7): Glass {
+    if root.page < 0 || (!root.known && root.link != Link.connecting && root.page != 8): Glass {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 500px; // three buttons on one line
@@ -887,14 +881,9 @@ export component MainWindow inherits Window {
 
     // Ten seconds, by the clock in undo.rs. Beside a panel at the right, never over it.
     if root.undo != "": Glass {
-<<<<<<< HEAD
-        x: root.page == 7 ? max(32px, root.width - root.alerts-width - 48px - self.width) : root.page == 0 ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
-        y: root.height - 124px - 16px - self.height;
-=======
-        x: root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
+        x: root.page == 8 ? max(32px, root.width - root.alerts-width - 48px - self.width) : root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
         // Above the card that says what is wrong, where the scenes are below it.
         y: root.page == 0 && !root.known ? 80px : root.page == 7 ? root.height - self.height - 16px : root.height - 124px - 16px - self.height;
->>>>>>> origin/main
         width: 440px;
         height: taking.preferred-height;
         border-radius: 18px;

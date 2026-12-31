@@ -7,7 +7,7 @@
 //! `service-version`, `plugin-stopped` or `damaged-files`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
-//! `--page 7` is the bell's page. With `--pretend`, `--past` gives it a made-up past, and `--state` also takes
+//! `--page 8` is the bell's page. With `--pretend`, `--past` gives it a made-up past, and `--state` also takes
 //! `fan-stopped`, `device-silent` and `trouble`. `--mute fans,heat` shows those Windows notices switched off, for this
 //! run only.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
@@ -59,14 +59,9 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-<<<<<<< HEAD
     AlertRow, BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, KindRow,
-    LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleRow, SearchRow, Stage, TempRow,
-=======
-    BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, LineRow, Link,
-    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow, SearchRow,
-    Stage, TempRow,
->>>>>>> origin/main
+    LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow,
+    SearchRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -229,16 +224,13 @@ fn open(
         undo: Mutex::default(),
         // A picture can take a while on a busy machine, and its line should still be there.
         holds_undo: picture.is_some(),
-<<<<<<< HEAD
         bell: Mutex::new(Bell { log: alerts::Log::default(), muted, failed: false }),
         notifier: notices::windows().filter(|_| real),
         settings,
         opened: Instant::now(),
-=======
         draft: Mutex::default(),
         scene_draft: Mutex::default(),
         asking_rule: Mutex::default(),
->>>>>>> origin/main
     });
     let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
     window.set_effects(ModelRc::new(VecModel::from(effects)));
@@ -263,14 +255,19 @@ fn open(
     listen_to_alerts(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
-<<<<<<< HEAD
-    if let Some(Pretend { form, rules: count, history: kept, state: wrong, undo: change, past, .. }) = pretend {
-=======
     if let Some(Pretend {
-        form, rules: count, rule, scenes: more, edit_scene, history: kept, state: wrong, undo: change, ..
+        form,
+        rules: count,
+        rule,
+        scenes: more,
+        edit_scene,
+        history: kept,
+        state: wrong,
+        undo: change,
+        past,
+        ..
     }) = pretend
     {
->>>>>>> origin/main
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         let chosen = chosen.unwrap_or(demo::SCENES[0]);
         shown.pretend(&window, chosen);
@@ -393,13 +390,18 @@ struct Shown {
     hits: Mutex<Vec<search::Entry>>,
     undo: Mutex<Undo>,
     holds_undo: bool,
-<<<<<<< HEAD
     bell: Mutex<Bell>,
     /// Who sends the Windows notices. None for a pretend PC and for a picture.
     notifier: Option<Box<dyn Notifier>>,
     /// Where the notices' switches are kept, when they are.
     settings: Option<std::path::PathBuf>,
     opened: Instant,
+    /// The rule that is being made or changed.
+    draft: Mutex<Option<Draft>>,
+    /// The scene that is being made or changed.
+    scene_draft: Mutex<Option<scene_form::Draft>>,
+    /// The rule in the list that "Delete this rule?" is asked about. By its id: the list can change meanwhile.
+    asking_rule: Mutex<Option<RuleId>>,
 }
 
 /// What the bell remembers while the window is open.
@@ -408,14 +410,6 @@ struct Bell {
     muted: Muted,
     /// Windows didn't take the last notice.
     failed: bool,
-=======
-    /// The rule that is being made or changed.
-    draft: Mutex<Option<Draft>>,
-    /// The scene that is being made or changed.
-    scene_draft: Mutex<Option<scene_form::Draft>>,
-    /// The rule in the list that "Delete this rule?" is asked about. By its id: the list can change meanwhile.
-    asking_rule: Mutex<Option<RuleId>>,
->>>>>>> origin/main
 }
 
 /// A picture and the colours of its lights.
