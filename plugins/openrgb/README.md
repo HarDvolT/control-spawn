@@ -6,6 +6,8 @@ It opens no connection. The app connects to OpenRGB, sends the bytes and hands t
 
 **As a plugin it finds the lights and passes on the colours that the core draws.** The core lets colour messages through only when the user switched that on and today's app doesn't run: two programs at once would make the lights flicker.
 
+**When Windows won't show the core which program listens,** such as one started by today's app or by Windows, the lights are found and shown but can't be changed. The core then passes on only the messages that ask about them ([how](../../docs/rust/lighting.md#who-listens)).
+
 ## Tested or not
 
 | What | State |
@@ -16,7 +18,7 @@ It opens no connection. The app connects to OpenRGB, sends the bytes and hands t
 | OpenRGB 1.0 | Not run. Its protocol document is the same as that of 1.1 |
 | OpenRGB 0.8 and older | Not run. Only the pretend server |
 | **Real lights**, OpenRGB on Windows, the owner's PC | **Not tested at all** |
-| The plugin with the app's core | Automatic tests with a pretend OpenRGB on a real connection: not there yet, found, a longer list, closed, and back again. Colours reach every device, also after OpenRGB forgot them, and none go out while today's app has the lights |
+| The plugin with the app's core | Automatic tests with a pretend OpenRGB on a real connection: not there yet, found, a longer list, closed, and back again. Colours reach every device, also after OpenRGB forgot them, and none go out while today's app has the lights. A pretend check that calls OpenRGB hidden, then proven: only questions first, then a new connection and the list again before the first colour |
 | The plugin in its sandbox | On GitHub's Windows machine, with a pretend OpenRGB |
 
 ## What it can do
