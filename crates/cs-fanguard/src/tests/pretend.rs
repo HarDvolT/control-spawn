@@ -7,8 +7,8 @@ use cs_hw_nct67xx::{BootIdentity, ChipId, Folder, HeaderRegs, Owner, UnixMillis}
 use cs_hw_sensors::Header;
 
 use crate::{
-    Chip, ChipError, Claim, Clock, FanOwner, GuardianProcess, Handback, Incoming, Looked, Pipe, Ports, Report, State, Store,
-    Stored, Watchdog,
+    Chip, ChipError, Claim, Clock, FanOwner, GuardianProcess, Handback, Incoming, Looked, OldService, Pipe, Ports, Report, State,
+    Store, Stored, Watchdog,
 };
 
 const BOARD: &str = "ROG STRIX B850-F GAMING WIFI";
@@ -146,6 +146,16 @@ impl FanOwner for PretendOwner {
     }
 }
 
+pub struct PretendService {
+    pub running: bool,
+}
+
+impl OldService for PretendService {
+    fn running(&mut self) -> bool {
+        self.running
+    }
+}
+
 #[derive(Default)]
 pub struct PretendPipe {
     pub lines: VecDeque<String>,
@@ -208,6 +218,7 @@ pub struct World {
     pub chip: PretendChip,
     pub store: PretendStore,
     pub owner: PretendOwner,
+    pub old_service: PretendService,
     pub pipe: PretendPipe,
     pub process: PretendProcess,
     pub clock: PretendClock,
@@ -242,6 +253,7 @@ impl World {
                 mark: Stored::Bytes(mark_bytes()),
             }),
             owner: PretendOwner { claim: Claim::Ours },
+            old_service: PretendService { running: false },
             pipe: PretendPipe::default(),
             process: PretendProcess { ended: false, unkillable: false, kills: 0 },
             clock: PretendClock { awake: Duration::from_secs(100), total: Duration::from_secs(100) },
@@ -259,7 +271,7 @@ impl World {
     /// Armed, with two fans left slow, as a guardian that drives would have them.
     pub fn armed() -> Self {
         let mut world = Self::ready();
-        world.send("armed");
+        world.send_armed();
         world.step();
         world.drive();
         assert_eq!(world.watchdog.state(), State::Armed);
@@ -270,13 +282,28 @@ impl World {
         self.pipe.said.iter().any(|line| line == "ready")
     }
 
+    pub fn said(&self, what: &str) -> usize {
+        self.pipe.said.iter().filter(|line| *line == what).count()
+    }
+
+    /// When a line sent now is stamped: just before the step that reads it.
+    pub fn stamp(&self) -> u128 {
+        (self.clock.awake + STEP).as_millis()
+    }
+
+    /// `{t}` in the line becomes [`World::stamp`].
     pub fn send(&mut self, line: &str) {
-        self.pipe.lines.push_back(line.to_string());
+        let line = line.replace("{t}", &self.stamp().to_string());
+        self.pipe.lines.push_back(line);
+    }
+
+    pub fn send_armed(&mut self) {
+        self.send("armed {t}");
     }
 
     pub fn send_beat(&mut self) {
         self.beat += 1;
-        let line = format!("beat {}", self.beat);
+        let line = format!("beat {} {{t}}", self.beat);
         self.send(&line);
     }
 
@@ -300,6 +327,7 @@ impl World {
             chip: &mut self.chip,
             store: &mut self.store,
             owner: &mut self.owner,
+            old_service: &mut self.old_service,
             pipe: &mut self.pipe,
             guardian: &mut self.process,
             clock: &mut self.clock,

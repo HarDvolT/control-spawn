@@ -206,7 +206,7 @@ enum State { Probing, ReadOnly(Reason), WaitingForGuard, Driving(Chip<Armed>), H
 5. Every handoff is read back and logged. A match means the mode bytes. If the expected mode is manual (0), the duty must match too, and that includes the 100% fallback in rule 7. In the other modes duty is only logged, because the chip changes it by itself.
 6. **The mark: "we wrote this boot".** It is PR 61's file, `%ProgramData%\Control Spawn\fans\fans-written.json`, and Rust uses the same one: `{"BootId":412,"BootStartedAt":"2026-12-30T08:09:00+00:00"}`. Order: baseline, mark, first fan write. It counts only for the boot it names (rule 1), so nobody clears it: it ends with a restart. A mark that can't be read counts as present. Its owner isn't checked, because a planted mark can only make the fans louder.
 7. Mark present but baseline lost: 100% on every header we hand back, ask for a restart, don't call it BIOS control. Never capture again. C# then saves a baseline of "manual, 100%" (all `Modes` 0, all `Duties` 255) for the rest of the boot. Rust does the same, and reads such a file as "lost", so the app shows the banner. No mark and no baseline: nothing of ours is on the chip, so capture before the first write.
-8. The service saves the baseline before it starts FanGuard. FanGuard says `ready` only when it holds the baseline, the owner mutex and (in Rust) an open driver handle. If the baseline is lost (rule 7), it still starts, and its handback is 100% on every fan.
+8. The service saves the baseline before it starts FanGuard. FanGuard says `ready` only when it holds the baseline, the owner mutex and (in Rust) an open driver handle. If the baseline is lost (rule 7), it still starts, and its handback is 100% on every fan. A baseline that is there but can't be read is tried again for 2 s before it counts as lost, so that one busy moment doesn't mean 100% until a restart. A file that isn't there is another thing, and isn't waited for.
 9. At start with the mark present, restore the baseline first, then arm. After a clean stop that only repeats what is there. An upgrade or Go back never deletes the `fans` folder. Both files share it, so deleting the folder loses both. Only SYSTEM and administrators can do that, and the cure is a restart.
 
 A crash of 1.0.7 or older earlier in the same boot leaves its speed on the chip, and no version can tell. So restart the PC after installing the first version with a baseline.
@@ -215,7 +215,9 @@ A crash of 1.0.7 or older earlier in the same boot leaves its speed on the chip,
 
 **The fan thread never touches Tokio.** The guardian pipe runs on its own small Tokio thread. Requests cross a bounded queue that the fan thread polls once per tick. Readings go out through a slot the pipe thread copies. The fan thread never waits for either.
 
-**Hangs.** FanGuard counts 3 s on a clock that [stops during sleep](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime), so waking isn't a hang. It kills the guardian, waits up to 1 s, then restores. It must not be in a job object that dies with the guardian.
+**Hangs.** FanGuard counts 3 s on a clock that [stops during sleep](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime), so waking isn't a hang. The 3 s run from when the guardian sent its last `armed` or beat, not from when the line arrived, so a late pipe adds nothing. It kills the guardian, waits up to 1 s, then restores. It must not be in a job object that dies with the guardian.
+
+**The bound.** Without a fault of the fan bus, no fan of a guardian that hangs stays wrong for longer than 5 s after its last good beat, however late the pipe is: 3 s of silence, 1 s for the kill, and the steps.
 
 | Seconds, worst case | Kill or panic | Freeze, or another crash |
 |---|---|---|
@@ -230,20 +232,43 @@ These are budgets, not measurements. L4 measures them. A bus lock stuck for long
 
 **Fan owner.** A named mutex, `Global\ControlSpawn.FanOwner`, for SYSTEM and administrators only.
 - FanGuard takes it before `ready` and keeps it until it exits, restore included. The guardian arms only after its own FanGuard is ready. So a restarted service can't drive while an old FanGuard is still restoring.
+- Today's C# service doesn't take this mutex yet. So FanGuard also writes nothing before `ready` while that service runs. The service key alone can't tell, as the Rust guardian keeps `ControlSpawn`: FanGuard has to see whether the C# program (`ControlSpawn.Service.exe`) runs, and count "can't tell" as running.
 - An abandoned mutex counts as taken. Then rule 9 runs.
 - If someone else made the mutex first, or an old FanGuard never lets go, we don't arm. The app says why.
 - FanGuard waits 0.5 s for the bus lock. After that it keeps the owner mutex, tries again every 100 ms, logs it and warns in Windows' event log. It never writes without the lock. The pump is already at 100%, and the other fans keep their last speed until the lock is free.
 
-**A frozen FanGuard.** A FanGuard that is alive but stuck protects nobody, and today nobody would notice. So it answers every beat with the beat's number. No answer for 3 s: the guardian hands back, ends it and starts a new one. Writing a beat never blocks the fan thread. FanGuard logs from a separate thread with a short queue, and drops lines when it is full, so a stuck disk can't delay a handback.
+**A frozen FanGuard.** A FanGuard that is alive but stuck protects nobody, and today nobody would notice. So it answers `armed`, and every beat with the beat's number. No answer for 3 s: the guardian ends it and starts a new one, after handing back if it was driving. Writing a line never blocks the fan thread. FanGuard logs from a separate thread with a short queue, and drops lines when it is full, so a stuck disk can't delay a handback.
 
 **What nothing covers.** If the guardian and FanGuard both *freeze* at the same moment, the fans keep their last speed and the pump stays at 100%. If both *die*, Windows starts the service again after 5 s and rule 9 restores the BIOS values.
 
 **Waits.** After an error the guardian waits 1, 2, 4 and so on up to 30 s, but 5 s at most while speeds of an earlier run may still be on the chip.
 
-**FanGuard's messages.** `beat` and `stop` as today, the answer to a beat, plus two:
-- `armed`, sent before the first fan write, also before restoring what an earlier run left. The 3 s rule counts only while armed.
-- `released`, sent after a handback that was read back. So a guardian that waits to try again isn't killed. In C# today it is killed after 3 s of waiting, which is safe but needless.
+**FanGuard's lines.** One per message, over its stdin and stdout.
+
+| From | Line | Means |
+|---|---|---|
+| Guardian | `armed T` | Fans are about to be written. The 3 s rule counts from `T` |
+| Guardian | `beat N T` | A tick was written and read back. Each `N` is higher than the last |
+| Guardian | `released` | The fans were handed back and read back, or never written. The counting stops |
+| Guardian | `stop` | Done. Check the chip and exit |
+| FanGuard | `waiting` | Alive, and not ready yet. About once a second until `ready` |
+| FanGuard | `ready` | It holds the mutex and the baseline, and the chip is handed back |
+| FanGuard | `armed` | It counts now. Only after this may a fan be written |
+| FanGuard | `beat N` | The beat was heard |
+
+- **`T`** is `QueryUnbiasedInterruptTime` in milliseconds, the same clock for both processes, and it stops during sleep. It is read when the tick is finished, not when the pipe is written. FanGuard sets its quiet time to `now - T`. A `T` more than 1 s ahead, or lower than the one before, is nonsense, and FanGuard takes over. A smaller step ahead counts as now.
+- **No fan is written before FanGuard answered `armed`,** also not to restore what an earlier run left. No answer in 3 s: the guardian ends that FanGuard and backs off. An `armed` that is 3 s old when it arrives isn't answered. A handback that has begun goes on even if FanGuard dies.
+- `released` also saves a guardian that waits to try again. In C# today it is killed after 3 s of waiting, which is safe but needless.
 - On `stop` or closed stdin, armed or not, FanGuard compares the chip with the baseline and restores if they differ.
+- Anything else from the guardian, or a line out of turn, is nonsense.
+
+**Sleep.** The guardian hands back before sleep and sends `released`, and arms again after waking. `T` and FanGuard's 3 s stand still during sleep. A PC that slept more than 5 s while armed must hand back within 3 s of waking, or FanGuard takes over, beats or not: the guardian's own clock jumped, so it hands back by itself.
+
+**A FanGuard that isn't ready.** It may take long: a chip that takes no writes, or an older FanGuard that still holds the mutex. As long as it says `waiting`, the guardian leaves it alone, with no other limit. After 5 s without a word it hangs: the guardian ends it and starts the next one.
+
+**What the user is told.** The guardian's report has two fields for it. The window that shows them isn't written.
+- `earlier_speeds` for longer than 10 s: "The fans may be stuck at an old speed. Restart the PC."
+- `guard_keeps_failing`, when three FanGuards in a row ended, were ended or wouldn't start before one was ready: "The fan watchdog won't start, so Control Spawn isn't driving your fans. Restart your PC. If this stays, install Control Spawn again."
 
 **Errors and panics.** These are two different paths:
 - **An error** (`Result`): the guardian calls `hand_back`, reads the chip back, and tries again after 1 to 30 s. This is the normal path.
