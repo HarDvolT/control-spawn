@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["**.rs", "**/Cargo.toml", "**/Cargo.lock", clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", docs/rust/make-a-case.md, "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**"]
+    paths: ["**.rs", "**/Cargo.toml", "**/Cargo.lock", clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", docs/rust/make-a-case.md, "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**", "installer/rust/**"]
 permissions:
   contents: read
 # A newer commit makes the older run pointless, and the machines are few.
@@ -80,6 +80,50 @@ jobs:
       - run: rustup toolchain install
       - run: cargo install cargo-deny --version 0.22.3 --locked
       - run: cargo deny --locked check advisories bans licenses sources
+  installer:
+    # The only place where the preview's installer is run.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      # The window is built as the unpacked preview is. The service and its plugins carry the C runtime in them, so that
+      # they start on a PC that has none.
+      - run: cargo build --release --locked -p cs-app
+      - run: cargo build --release --locked -p cs-core -p logitech -p mihome -p openrgb -p yeelight -p zlt
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      # For the installer's test only, and never in a setup.
+      - run: cargo build --release --locked -p cs-win --example window_probe
+      - name: build the installer, as two versions and a broken third
+        shell: pwsh
+        run: |
+          $payload = "build/out/preview"
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          Copy-Item target/release/controlspawn.exe "$payload/ControlSpawn-Preview.exe"
+          Copy-Item target/release/controlspawn-core.exe $payload
+          foreach ($plugin in "logitech", "mihome", "openrgb", "yeelight", "zlt") {
+            $folder = "$payload/plugins/com.controlspawn.$plugin"
+            New-Item -ItemType Directory -Force $folder | Out-Null
+            Copy-Item "target/release/$plugin.exe", "plugins/$plugin/plugin.json" $folder
+          }
+          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup --version=6.4.3 --no-progress -y }
+          foreach ($version in "0.0.1", "0.0.2", "0.0.3") {
+            # The third is a core that Windows can't start, to see the upgrade fall back.
+            if ($version -eq "0.0.3") { Set-Content "$payload/controlspawn-core.exe" "not a program" }
+            Set-Content "$payload/version.txt" $version
+            & $iscc /Q /DCI_BUILD "/DAppVersion=$version" installer/rust/ControlSpawnPreview.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC ended with $LASTEXITCODE" }
+          }
+      - name: install, upgrade, go back, uninstall
+        shell: powershell
+        run: ./installer/rust/Test-Installer.ps1 -Setups build/out -Probe target/release/examples/window_probe.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-logs
+          path: build/out/*.log
   window:
     # The only place where the new window meets today's service, which only runs on Windows.
     runs-on: windows-2025

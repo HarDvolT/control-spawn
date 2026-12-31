@@ -12,7 +12,7 @@ They show what today's service knows.
 Cooling only shows: temperatures, fan speeds, modes and curves.
 Rules shows pretend rules only, until the core keeps real ones.
 The core (`cs-core`) runs the plugins and decides who controls a lamp.
-For now it is a program that the window starts, not a service.
+It is a program that the window starts, or a low-rights service set up by an unsigned preview installer that only CI runs.
 No real lamp was tried, and nothing in it touches fans.
 The part that decides about the fans (`cs-guardian`) is written and was only tried against a pretend chip. Nothing runs it yet.
 The part that decides about updates (`cs-updater`) is written, and nothing calls it yet.
