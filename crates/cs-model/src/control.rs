@@ -113,7 +113,6 @@ struct Request {
     waiting: bool,
 }
 
-<<<<<<< HEAD
 /// One request as it stands, so that it can be kept over a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
@@ -123,14 +122,14 @@ pub struct Standing {
     pub until: Until,
     /// A hand change that a running scene rule has set aside.
     pub waiting: bool,
-=======
+}
+
 /// Everything that was asked of one device, to compare it later or to put it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
     requests: Vec<Request>,
     /// What waits for this rule must not come back without it.
     scene_rule: Option<String>,
->>>>>>> origin/claude/believe-a-lamp
 }
 
 /// The value that shows, and who asked for it.

@@ -207,9 +207,6 @@ async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
     let changed = window.until(|s| brightness(s) == Some(10)).await;
     assert_eq!((shows.lock().unwrap().1, changed.devices[0].by.clone()), (10, Some(By::App)));
 
-<<<<<<< HEAD
-    // The plugin crashes, and somebody changes the lamp. It stays as they left it, until it is given back.
-=======
     // Undo goes back to before the slider, and works once.
     let undo = Ask::Undo(UndoStep { number: changed.undo.unwrap().number });
     window.ask(undo.clone()).await.unwrap();
@@ -219,21 +216,12 @@ async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
     window.until(|s| brightness(s) == Some(10)).await;
 
     // The plugin crashes, and somebody changes the lamp. The lamp had confirmed our wish, so their change stays.
->>>>>>> origin/claude/believe-a-lamp
     kill.lock().unwrap().take().unwrap().send(()).unwrap();
     let down = window.until(|s| s.plugins[0].state == PluginState::Restarting).await;
     assert_eq!(down.devices[0].reason.as_deref(), Some("Yeelight is starting again."));
     shows.lock().unwrap().1 = 99;
-<<<<<<< HEAD
-    let back = window.until(|s| online(s) && brightness(s) == Some(99)).await;
-    assert_eq!((back.devices[0].by.clone(), shows.lock().unwrap().1), (Some(By::Outside), 99));
-    window.ask(Ask::GiveBack { device: lamp.id.clone() }).await.unwrap();
-    window.until(|s| s.devices[0].by.is_none()).await;
-    assert_eq!(shows.lock().unwrap().1, 99, "nobody else asks for anything");
-=======
     window.until(|s| online(s) && brightness(s) == Some(99) && s.devices[0].by == Some(By::Outside)).await;
     assert_eq!(shows.lock().unwrap().1, 99);
->>>>>>> origin/claude/believe-a-lamp
 
     // A second window sees the same at once.
     let mut second = Window::hello(&door).await;

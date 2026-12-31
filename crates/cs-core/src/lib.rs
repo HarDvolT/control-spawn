@@ -13,6 +13,7 @@ pub mod core;
 pub mod desk;
 pub mod guard;
 pub mod hub;
+mod keeper;
 pub mod lights;
 pub mod places;
 pub mod plugins;

@@ -3,13 +3,9 @@
 //! A lamp has at most one change on its way. While that one runs, newer wishes only change what the lamp should show
 //! in the end. So dragging a slider sends a lamp as many steps as it can take, and always the last one.
 //!
-<<<<<<< HEAD
-//! A lamp that was away, or the core itself, reads before it writes: what was changed meanwhile counts as by hand and
-//! stays. Only what the lamp never got is sent.
-=======
 //! A lamp that comes back after it wasn't reachable is believed: nothing that was waiting goes out before it has said
-//! what it shows. Its first words decide it, in `returns`.
->>>>>>> origin/claude/believe-a-lamp
+//! what it shows. Its first words decide it, in `returns`. After a restart of the core, every lamp that `control.json`
+//! knows of counts as one that was away.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -24,30 +20,23 @@ use cs_plugin_protocol::messages::HealthState;
 
 use crate::connectors::Seen;
 use crate::rules::overlay;
-use crate::standing::{self, Left, Saved, Unused};
+use crate::standing::{self, Remembered, Saved, Unused, Waiting};
 
 /// A lamp that shows something else this soon after our own change is still busy with ours: it fades, or it answers late.
 const SETTLES_WITHIN: Duration = Duration::from_secs(5);
 /// How long a change waits that the plugin had no room for.
 const TRY_AGAIN_AFTER: Duration = Duration::from_millis(250);
-<<<<<<< HEAD
-/// How long a lamp that is back has to say what it shows, before it is told everything without that.
-const FIRST_WORDS: Duration = Duration::from_secs(5);
-/// A lamp that goes and comes again within this waits for the rest of it, so one that flaps isn't flooded.
-const CALM: Duration = Duration::from_secs(30);
-=======
 /// A wish this young that the lamp hasn't confirmed still goes to it when it comes back: that was a short gap in the
 /// Wi-Fi. After longer, somebody may have switched the lamp at the wall, and what they see is right.
 const STILL_SENT: Duration = Duration::from_secs(60);
->>>>>>> origin/claude/believe-a-lamp
 
 #[derive(Debug, Default)]
 pub struct Hub {
     control: Control,
     plugins: BTreeMap<PluginId, Plugin>,
     devices: BTreeMap<DeviceId, Known>,
-    /// What lamps that aren't known right now showed, from before a restart or a removal.
-    left: BTreeMap<DeviceId, Left>,
+    /// Lamps that aren't known right now, from before a restart or a removal. Each counts as away when it is found.
+    remembered: BTreeMap<DeviceId, Memory>,
     unused: Unused,
     lights: Option<wire::Lights>,
     /// Part of `lights`, but it follows the devices, so it comes on its own.
@@ -87,31 +76,58 @@ struct Known {
     /// What it was told, or changed to by itself. Only the difference to what it should show is ever sent.
     told: LightState,
     /// When we last had to do with each field.
-    sent: Times,
+    sent: Times<Option<Moment>>,
     /// When a person, a scene or a rule asked for a field that the lamp hasn't confirmed since.
-    asked: Times,
+    asked: Times<Option<Wished>>,
     /// From when it stops being reachable until it has said again what it shows.
     left: Option<Left>,
     /// A change is on its way.
     busy: bool,
     not_before: Moment,
-    /// It was away, and came back or will.
-    gone: bool,
-    /// `shows` is from before it was away, so what it says next is compared with that.
-    stale: bool,
-    /// It is back, and until then we wait for it to say what it shows.
-    back: Option<Moment>,
-    /// We stopped waiting for that. Its next words only say how it is: `shows` is too old to see a change in them.
-    silent: bool,
-    /// The last time it came back without having to wait.
-    came: Option<Moment>,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct Times<T> {
+    on: T,
+    brightness: T,
+    tone: T,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Wished {
+    /// Before the core started, so it is never young.
+    BeforeStart,
+    At(Moment),
+}
+
+impl Wished {
+    fn is_young(self, now: Moment) -> bool {
+        matches!(self, Wished::At(at) if now.saturating_sub(at) <= STILL_SENT)
+    }
+}
+
+/// What is kept of a lamp that isn't known right now.
 #[derive(Debug, Default)]
-struct Times {
-    on: Option<Moment>,
-    brightness: Option<Moment>,
-    tone: Option<Moment>,
+struct Memory {
+    shows: LightState,
+    told: LightState,
+    asked: Times<Option<Wished>>,
+}
+
+impl From<Remembered> for Memory {
+    fn from(Remembered { shows, told, waiting }: Remembered) -> Self {
+        let old = |waits: bool| waits.then_some(Wished::BeforeStart);
+        let asked = Times { on: old(waiting.on), brightness: old(waiting.brightness), tone: old(waiting.tone) };
+        Self { shows, told, asked }
+    }
+}
+
+impl Memory {
+    fn kept(&self) -> Remembered {
+        let asked = &self.asked;
+        let waiting = Waiting { on: asked.on.is_some(), brightness: asked.brightness.is_some(), tone: asked.tone.is_some() };
+        Remembered { shows: self.shows.clone(), told: self.told.clone(), waiting }
+    }
 }
 
 #[derive(Debug)]
@@ -213,38 +229,32 @@ impl Hub {
         if !known.capabilities.contains(&CapabilityKind::Light) {
             return Err(RpcError::new(code::NOT_ALLOWED, "This device has no light."));
         }
-<<<<<<< HEAD
-        self.control.ask(device.clone(), want(set.get()), Source::App, Until::GiveBack);
-        self.hurry(device);
-=======
         let new = want(set.get());
         known.asks(&new, now);
         self.control.ask(device.clone(), new, Source::App, Until::GiveBack);
->>>>>>> origin/claude/believe-a-lamp
         self.changed = true;
         Ok(())
     }
 
-    /// A person doesn't wait for a lamp to calm down.
-    fn hurry(&mut self, device: &DeviceId) {
-        if let Some(known) = self.devices.get_mut(device) {
-            known.not_before = Moment::ZERO;
-        }
-    }
-
     /// Before any device: who was in control, and what the lamps showed.
     pub fn restore(&mut self, saved: Saved) {
+        self.remembered = saved.lamps.into_iter().map(|(id, lamp)| (id, lamp.into())).collect();
+        // Also a lamp that something was asked of and that the file has no picture of: it reads before anything goes.
+        for wish in &saved.wishes {
+            self.remembered.entry(wish.device.clone()).or_default();
+        }
         self.control = Control::restore(saved.wishes, saved.scene_rule);
-        (self.left, self.unused) = (saved.lamps, saved.unused);
+        self.unused = saved.unused;
         self.changed = true;
     }
 
     /// What `control.json` holds now.
     pub fn kept(&self) -> serde_json::Value {
-        let known = self.devices.iter().filter(|(_, known)| known.shows != LightState::default());
-        let known = known.map(|(id, known)| (id, known.left()));
-        let others = self.left.iter().map(|(id, left)| (id, left.clone()));
-        standing::write(self.control.standing(), self.control.scene_rule(), known.chain(others), &self.unused)
+        let known = self.devices.iter().filter(|(_, known)| known.capabilities.contains(&CapabilityKind::Light));
+        let known = known.map(|(id, known)| (id, known.memory().kept()));
+        let others = self.remembered.iter().map(|(id, memory)| (id, memory.kept()));
+        let lamps = known.chain(others).filter(|(_, lamp)| *lamp != Remembered::default());
+        standing::write(self.control.standing(), self.control.scene_rule(), lamps, &self.unused)
     }
 
     /// The scenes the window can show. The hub only passes them on.
@@ -261,10 +271,6 @@ impl Hub {
         }
     }
 
-<<<<<<< HEAD
-    /// The lamps a rule may touch: never a plug or an appliance. One that is offline counts too. One that hasn't said
-    /// what it shows since the core started doesn't yet, because then nobody could give that back to it.
-=======
     /// What the user can take back. The hub only passes it on.
     pub fn can_undo(&mut self, undo: Option<CanUndo>) {
         if self.undo != undo {
@@ -280,7 +286,9 @@ impl Hub {
 
     /// What the device should show, and what it says it shows.
     pub fn values(&self, device: &DeviceId) -> (Want, Want) {
-        let shows = self.devices.get(device).map(|known| want(&known.shows)).unwrap_or_default();
+        // What is left from before a restart isn't known to be there still.
+        let heard = self.devices.get(device).filter(|known| known.heard);
+        let shows = heard.map(|known| want(&known.shows)).unwrap_or_default();
         (wanted(&self.control, device), shows)
     }
 
@@ -298,9 +306,8 @@ impl Hub {
         self.changed = true;
     }
 
-    /// The lamps a rule may touch: never a plug or an appliance. One that is offline counts too. One that never said
-    /// what it shows doesn't yet, because then nobody could give that back to it.
->>>>>>> origin/claude/believe-a-lamp
+    /// The lamps a rule may touch: never a plug or an appliance. One that is offline counts too. One that hasn't said
+    /// what it shows since the core started doesn't yet, because then nobody could give that back to it.
     pub fn rule_lamps(&self) -> impl Iterator<Item = &DeviceId> {
         self.devices.iter().filter(|(_, known)| known.is_lamp() && known.heard).map(|(id, _)| id)
     }
@@ -370,23 +377,19 @@ impl Hub {
         if !(known.is_lamp() && known.heard && known.here() && known.left.is_none()) {
             return false;
         }
-<<<<<<< HEAD
-        // Only where nobody else asks. Under a scene or a hand it would come out later, as something old.
-        let outcome = self.control.outcome(device);
-        let claimed = |by: &Source| *by != Source::Default;
-        let mut want = want(state);
-        want.on = want.on.filter(|_| !outcome.on.is_some_and(|won| claimed(won.by)));
-        want.brightness = want.brightness.filter(|_| !outcome.brightness.is_some_and(|won| claimed(won.by)));
-        want.tone = want.tone.filter(|_| !outcome.tone.is_some_and(|won| claimed(won.by)));
-        self.control.ask(device.clone(), want, Source::Default, Until::SourceEnds);
-=======
         let (before, set) = (want(before), want(set));
         let (shows, told, above) = (want(&known.shows), want(&known.told), wanted(&self.control, device));
-        let rests = Want {
+        let mut rests = Want {
             on: rests(before.on, set.on, shows.on, told.on, above.on),
             brightness: rests(before.brightness, set.brightness, shows.brightness, told.brightness, above.brightness),
             tone: rests(before.tone, set.tone, shows.tone, told.tone, above.tone),
         };
+        // Not where a scene or a hand asks: under them it would come out later, as something old.
+        let outcome = self.control.outcome(device);
+        let claimed = |by: &Source| *by != Source::Default;
+        rests.on = rests.on.filter(|_| !outcome.on.is_some_and(|won| claimed(won.by)));
+        rests.brightness = rests.brightness.filter(|_| !outcome.brightness.is_some_and(|won| claimed(won.by)));
+        rests.tone = rests.tone.filter(|_| !outcome.tone.is_some_and(|won| claimed(won.by)));
         self.control.ask(device.clone(), rests, Source::Default, Until::SourceEnds);
         // A lamp that came back like this counts as told what is wanted, so that nobody is overruled. Here it is known
         // that only a rule wanted what it shows.
@@ -405,7 +408,6 @@ impl Hub {
         };
         known.forgets(&shown(&again));
         known.notes(&again, now);
->>>>>>> origin/claude/believe-a-lamp
         self.changed = true;
         true
     }
@@ -437,15 +439,10 @@ impl Hub {
             let name = known.map(|known| known.name.clone());
             skipped.push(Skipped::Lamp { device: id.clone(), name, why: why.into() });
         }
-<<<<<<< HEAD
-        for (id, _) in &wants {
-            self.hurry(id);
-=======
         for (id, new) in &wants {
             if let Some(known) = self.devices.get_mut(id) {
                 known.asks(new, now);
             }
->>>>>>> origin/claude/believe-a-lamp
         }
         self.control.pick_scene(name, wants);
         self.changed = true;
@@ -457,17 +454,12 @@ impl Hub {
         if !self.devices.contains_key(device) {
             return Err(gone());
         }
-<<<<<<< HEAD
-        self.changed |= self.control.give_back(device);
-        self.unused.forget(device);
-        self.hurry(device);
-=======
         let before = wanted(&self.control, device);
+        self.unused.forget(device);
         if self.control.give_back(device) {
             self.asks_what_shows(device, &before, now);
             self.changed = true;
         }
->>>>>>> origin/claude/believe-a-lamp
         Ok(())
     }
 
@@ -525,11 +517,7 @@ impl Hub {
         };
         for (_, known) in self.devices.iter_mut().filter(|(device, _)| device.plugin() == id) {
             // Nobody can say how the lamp is until the plugin finds it again.
-<<<<<<< HEAD
-            if matches!(known.health, Health::Online | Health::Slow) {
-=======
             if known.here() {
->>>>>>> origin/claude/believe-a-lamp
                 known.leaves();
             }
             (known.health, known.reason, known.busy) = (Health::Offline, Some(reason.clone()), false);
@@ -556,59 +544,8 @@ impl Hub {
         match event {
             Event::Added { device, name, model, capabilities } => {
                 let was_more = self.devices.get(&device).is_some_and(|known| !known.is_lamp());
-<<<<<<< HEAD
-                let left = &mut self.left;
-                let known = self.devices.entry(device.clone()).or_insert_with(|| {
-                    let left = left.remove(&device);
-                    let stale = left.is_some();
-                    let Left { shows, told } = left.unwrap_or_default();
-                    Known {
-                        name: String::new(),
-                        model: None,
-                        capabilities: Vec::new(),
-                        health: Health::Unknown,
-                        reason: None,
-                        battery: None,
-                        pointer: None,
-                        network: None,
-                        appliance: None,
-                        switch: None,
-                        zones: None,
-                        heard: false,
-                        shows,
-                        told,
-                        sent: Sent::default(),
-                        busy: false,
-                        not_before: Moment::ZERO,
-                        gone: false,
-                        stale,
-                        back: None,
-                        silent: false,
-                        came: None,
-                    }
-=======
-                let known = self.devices.entry(device.clone()).or_insert_with(|| Known {
-                    name: String::new(),
-                    model: None,
-                    capabilities: Vec::new(),
-                    health: Health::Unknown,
-                    reason: None,
-                    battery: None,
-                    pointer: None,
-                    network: None,
-                    appliance: None,
-                    switch: None,
-                    zones: None,
-                    heard: false,
-                    shows: LightState::default(),
-                    told: LightState::default(),
-                    sent: Times::default(),
-                    asked: Times::default(),
-                    left: None,
-                    busy: false,
-                    not_before: Moment::ZERO,
->>>>>>> origin/claude/believe-a-lamp
-                });
+                let remembered = &mut self.remembered;
+                let known = self.devices.entry(device.clone()).or_insert_with(|| Known::new(remembered.remove(&device)));
                 (known.name, known.model, known.capabilities) = (name, model, capabilities);
                 // An update of its plugin can tell us that a lamp is a plug or an appliance. What was asked of the lamp
                 // would go out once it answers again. What the user sets from now on stays.
@@ -618,21 +555,15 @@ impl Hub {
             }
             Event::Removed(device) => {
                 if let Some(known) = self.devices.remove(&device)
-                    && known.shows != LightState::default()
+                    && known.capabilities.contains(&CapabilityKind::Light)
                 {
-                    self.left.insert(device, known.left());
+                    self.remembered.insert(device, known.memory());
                 }
             }
             Event::Health { device, state, reason } => {
                 let Some(known) = self.devices.get_mut(&device) else { return };
                 let was_here = known.here();
                 (known.health, known.reason) = (health(state), reason);
-<<<<<<< HEAD
-                match (was_here, matches!(known.health, Health::Online | Health::Slow)) {
-                    (true, false) => known.leaves(),
-                    (false, true) => known.returns(now),
-                    _ => {}
-=======
                 if was_here && !known.here() {
                     known.leaves();
                 } else if !was_here
@@ -644,21 +575,11 @@ impl Hub {
                         let shows = known.shows.clone();
                         returns(&mut self.control, &device, known, shows, now);
                     }
->>>>>>> origin/claude/believe-a-lamp
                 }
             }
             Event::Light { device, state } => {
                 let Some(known) = self.devices.get_mut(&device) else { return };
                 known.heard = true;
-<<<<<<< HEAD
-                let by_hand = if known.stale {
-                    known.hears_again(&state, &wanted(&self.control, &device))
-                } else {
-                    known.hears(&state, now)
-                };
-                if by_hand != Want::default() {
-                    self.control.ask(device, by_hand, Source::Outside, Until::GiveBack);
-=======
                 if known.left.is_none() {
                     let by_hand = known.hears(&state, &wanted(&self.control, &device), now);
                     if by_hand != Want::default() {
@@ -672,7 +593,6 @@ impl Hub {
                     if let Some(left) = &mut known.left {
                         left.spoke = true;
                     }
->>>>>>> origin/claude/believe-a-lamp
                 }
             }
             Event::Battery { device, state } => {
@@ -712,12 +632,6 @@ impl Hub {
             if !ready {
                 continue;
             }
-            if let Some(until) = known.back {
-                if now < until {
-                    continue;
-                }
-                known.says_nothing();
-            }
             let Some(set) = known.missing(&wanted(&self.control, device)) else { continue };
             known.sends(&set, now);
             return Some(Change { device: device.clone(), set });
@@ -734,16 +648,12 @@ impl Hub {
             known.forgets(change.set.get());
         }
         // After an error, the same change isn't sent again by itself: a lamp that says no would hear it forever. When
-<<<<<<< HEAD
-        // the lamp was only away, what it turns out not to show is sent once it is back.
-=======
         // the lamp was only away, [`returns`] decides once it is back.
->>>>>>> origin/claude/believe-a-lamp
     }
 
     /// When [`Hub::next_change`] may have something new although nothing happened.
     pub fn wake_at(&self, now: Moment) -> Option<Moment> {
-        self.devices.values().flat_map(|d| [Some(d.not_before), d.back]).flatten().filter(|at| *at > now).min()
+        self.devices.values().map(|d| d.not_before).filter(|at| *at > now).min()
     }
 
     /// What the window shows, if it changed since the last time.
@@ -800,72 +710,45 @@ fn says_something(set: &LightSet) -> bool {
 }
 
 impl Known {
+    /// One that is remembered counts as away until it has said what it shows.
+    fn new(memory: Option<Memory>) -> Self {
+        let left = memory.as_ref().map(|memory| Left { showed: memory.shows.clone(), spoke: false, back: None });
+        let Memory { shows, told, asked } = memory.unwrap_or_default();
+        Self {
+            name: String::new(),
+            model: None,
+            capabilities: Vec::new(),
+            health: Health::Unknown,
+            reason: None,
+            battery: None,
+            pointer: None,
+            network: None,
+            appliance: None,
+            switch: None,
+            zones: None,
+            heard: false,
+            shows,
+            told,
+            sent: Times::default(),
+            asked,
+            left,
+            busy: false,
+            not_before: Moment::ZERO,
+        }
+    }
+
+    /// Of one that is away, what it showed before is what its next words are compared with.
+    fn memory(&self) -> Memory {
+        let shows = self.left.as_ref().map_or(&self.shows, |left| &left.showed);
+        Memory { shows: shows.clone(), told: self.told.clone(), asked: self.asked }
+    }
+
     /// A scene may set it. Anything that can also be a plug or an appliance is not for scenes.
     fn is_lamp(&self) -> bool {
         let has = |kind| self.capabilities.contains(&kind);
         has(CapabilityKind::Light) && !has(CapabilityKind::Switch) && !has(CapabilityKind::Appliance)
     }
 
-<<<<<<< HEAD
-    fn left(&self) -> Left {
-        Left { shows: self.shows.clone(), told: self.told.clone() }
-    }
-
-    fn leaves(&mut self) {
-        (self.gone, self.stale, self.back, self.silent) = (true, true, None, false);
-    }
-
-    fn returns(&mut self, now: Moment) {
-        if std::mem::take(&mut self.gone) {
-            match self.came {
-                Some(came) if now < came + CALM => self.not_before = came + CALM,
-                _ => self.came = Some(now),
-            }
-        }
-        // Without stale, it has spoken already, or it is new.
-        if !self.stale {
-            return;
-        }
-        self.sent = Sent::default();
-        if self.shows == LightState::default() {
-            self.says_nothing();
-        } else {
-            self.back = Some(now + FIRST_WORDS);
-        }
-    }
-
-    /// Nothing to go by, so it is told everything.
-    fn says_nothing(&mut self) {
-        (self.told, self.stale, self.back, self.silent) = (LightState::default(), false, None, true);
-    }
-
-    /// The first words after it was away. Returns what somebody changed meanwhile.
-    fn hears_again(&mut self, state: &LightState, wanted: &Want) -> Want {
-        let (new, left, told) = (want(state), want(&self.shows), want(&self.told));
-        // A lamp that is off keeps what it had, and may say anything about it.
-        let lit = state.on != Some(false);
-        let by_hand = Want {
-            on: elsewhere(new.on, left.on, told.on, wanted.on, |a, b| a == b),
-            brightness: elsewhere(new.brightness, left.brightness, told.brightness, wanted.brightness, |a, b| {
-                a.get().abs_diff(b.get()) <= 1
-            })
-            .filter(|_| lit),
-            tone: elsewhere(new.tone, left.tone, told.tone, wanted.tone, same_tone).filter(|_| lit),
-        };
-        (self.shows, self.stale, self.back) = (state.clone(), false, None);
-        // From here on it has been told what it shows, so only the rest of what it should show goes out.
-        self.remember(state);
-        by_hand
-    }
-
-    /// Takes what the lamp says, and returns what somebody else changed.
-    fn hears(&mut self, state: &LightState, now: Moment) -> Want {
-        if std::mem::take(&mut self.silent) {
-            self.shows = state.clone();
-            return Want::default();
-        }
-        let quiet = |sent: Option<Moment>| !self.busy && sent.is_none_or(|at| now.saturating_sub(at) >= SETTLES_WITHIN);
-=======
     fn here(&self) -> bool {
         matches!(self.health, Health::Online | Health::Slow)
     }
@@ -907,7 +790,6 @@ impl Known {
 
     /// Takes what the lamp says, and returns what somebody else changed.
     fn hears(&mut self, state: &LightState, wanted: &Want, now: Moment) -> Want {
->>>>>>> origin/claude/believe-a-lamp
         let (new, old, told) = (want(state), want(&self.shows), want(&self.told));
         let on = other(new.on, old.on, told.on).filter(|_| self.quiet(self.sent.on, now));
         let brightness = other(new.brightness, old.brightness, told.brightness).filter(|_| self.quiet(self.sent.brightness, now));
@@ -1064,6 +946,7 @@ fn returns(control: &mut Control, device: &DeviceId, known: &mut Known, state: L
     let (told_tone, asked_tone) = settles(tone, new.tone, told.tone, wanted.tone, known.asked.tone);
     known.told = shown(&Want { on: told_on, brightness: told_brightness, tone: told_tone });
     known.asked = Times { on: asked_on, brightness: asked_brightness, tone: asked_tone };
+    // What it was sent before it left, or before the restart, is judged now and has no say over its next words.
 }
 
 /// One field, at the moment a lamp that was away speaks.
@@ -1072,7 +955,7 @@ struct Heard<T> {
     before: Option<T>,
     told: Option<T>,
     wanted: Option<T>,
-    asked: Option<Moment>,
+    asked: Option<Wished>,
     fresh: bool,
     quiet: bool,
 }
@@ -1088,7 +971,7 @@ impl<T: Copy + PartialEq> Heard<T> {
             return Verdict::Stays;
         }
         match self.asked.filter(|_| self.wanted.is_some()) {
-            Some(at) if now.saturating_sub(at) <= STILL_SENT => Verdict::Send,
+            Some(wished) if wished.is_young(now) => Verdict::Send,
             _ if changed => Verdict::Changed,
             Some(_) => Verdict::Dropped,
             None => Verdict::Stays,
@@ -1102,8 +985,8 @@ fn settles<T: Copy + PartialEq>(
     new: Option<T>,
     told: Option<T>,
     wanted: Option<T>,
-    asked: Option<Moment>,
-) -> (Option<T>, Option<Moment>) {
+    asked: Option<Wished>,
+) -> (Option<T>, Option<Wished>) {
     match verdict {
         Verdict::Send => (None, asked),
         Verdict::Ours => (told, asked.filter(|_| new != wanted || told != wanted)),
@@ -1117,18 +1000,18 @@ fn waits<T: Copy + PartialEq>(
     new: Option<T>,
     shows: Option<T>,
     told: Option<T>,
-    before: Option<Moment>,
+    before: Option<Wished>,
     can_show: bool,
     now: Moment,
-) -> Option<Moment> {
+) -> Option<Wished> {
     if new.is_none() {
         return before;
     }
     let shown_already = can_show && shows == new && told.is_none_or(|told| new == Some(told));
-    (!shown_already).then_some(now)
+    (!shown_already).then_some(Wished::At(now))
 }
 
-/// What a lamp has in one field after the rules. What something else wants shows anyway, so there it changes nothing.
+/// What a lamp has in one field after the rules. `above` is what is asked now: what an earlier end left there gives way.
 fn rests<T: Copy + PartialEq>(
     before: Option<T>,
     set: Option<T>,
@@ -1164,35 +1047,8 @@ fn other<T: Copy + PartialEq>(new: Option<T>, old: Option<T>, told: Option<T>) -
     new.filter(|_| old.is_some() && old != new && told != new)
 }
 
-/// Changed while the lamp was away: it isn't what it showed, was told or should show. What it never got is still
-/// owed to it, and that goes first: nobody can tell which of the two is newer.
-fn elsewhere<T: Copy>(
-    new: Option<T>,
-    left: Option<T>,
-    told: Option<T>,
-    wanted: Option<T>,
-    same: impl Fn(T, T) -> bool,
-) -> Option<T> {
-    let (new, left) = (new?, left?);
-    let owed = wanted.is_some_and(|wanted| told.is_none_or(|told| !same(wanted, told)));
-    let ours = [Some(left), told, wanted].into_iter().flatten().any(|old| same(new, old));
-    (!owed && !ours).then_some(new)
-}
-
-/// Lamps round a white to what they can do.
-fn same_tone(a: Tone, b: Tone) -> bool {
-    match (a, b) {
-        (Tone::White(a), Tone::White(b)) => a.get().abs_diff(b.get()) <= 50,
-        _ => a == b,
-    }
-}
-
 /// A lamp that names a colour and a white shows the colour: the white is what it remembers.
-<<<<<<< HEAD
 pub(crate) fn want(light: &LightState) -> Want {
-=======
-pub fn want(light: &LightState) -> Want {
->>>>>>> origin/claude/believe-a-lamp
     let tone = light.color.map(Tone::Color).or(light.kelvin.map(Tone::White));
     Want { on: light.on, brightness: light.brightness, tone }
 }

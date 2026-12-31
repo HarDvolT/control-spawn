@@ -237,11 +237,7 @@ fn a_late_word_about_our_own_change_is_not_by_hand() {
 }
 
 #[test]
-<<<<<<< HEAD
-fn a_lamp_that_was_changed_while_away_stays_so_and_gets_what_it_is_still_owed() {
-=======
 fn a_lamp_that_lost_its_power_and_forgot_stays_as_it_comes_back() {
->>>>>>> origin/claude/believe-a-lamp
     let mut room = Room::new();
     room.wish(set(json!({ "brightness": 20, "kelvin": 2700 })));
     room.next();
@@ -251,22 +247,6 @@ fn a_lamp_that_lost_its_power_and_forgot_stays_as_it_comes_back() {
     assert_eq!(room.next(), None);
     room.now = S(100);
     room.online();
-<<<<<<< HEAD
-    assert_eq!(room.next(), None, "it reads before it writes");
-    // Somebody dimmed it in its own app. The colour it never got is still to come.
-    room.shows(json!({ "on": true, "brightness": 100, "kelvin": 2700 }));
-    assert_eq!(room.next(), Some(json!({ "color": "#00FF00" })));
-    room.arrived();
-    assert_eq!(room.device().wanted.brightness.map(|b| b.get()), Some(100));
-    room.hub.give_back(&lamp(1)).unwrap();
-    assert_eq!((room.device().by, room.next()), (None, None), "nobody else asks, so it stays as it is");
-}
-
-#[test]
-fn a_change_in_another_app_while_away_gives_way_to_the_scene_when_given_back() {
-    let mut room = Room::new();
-    room.hub.start_scene("Work", &every_lamp(dim(80)));
-=======
     // It lost power, and shows what it shows then.
     room.shows(json!({ "on": true, "brightness": 100, "kelvin": 4000 }));
     assert_eq!(room.next(), None);
@@ -352,66 +332,10 @@ fn a_wish_that_waits_is_sent_if_it_is_young_when_the_lamp_speaks() {
 fn a_click_after_the_lamp_is_back_is_sent_before_it_speaks() {
     let mut room = Room::new();
     room.scene("Work", &every_lamp(dim(80)));
->>>>>>> origin/claude/believe-a-lamp
     room.next();
     room.arrived();
     room.shows(json!({ "on": true, "brightness": 80, "color": "#FF0000" }));
     room.health(HealthState::Offline);
-<<<<<<< HEAD
-    room.online();
-    room.shows(json!({ "on": false, "brightness": 80, "color": "#FF0000" }));
-    assert_eq!((room.device().by, room.next()), (Some(By::Outside), None));
-    room.hub.give_back(&lamp(1)).unwrap();
-    // The scene says nothing about on or off, so only nobody is left for that.
-    assert_eq!((room.device().by, room.next()), (Some(By::Scene("Work".into())), None));
-}
-
-#[test]
-fn rounding_is_no_change_by_hand() {
-    let mut room = Room::new();
-    room.shows(json!({ "on": true, "brightness": 50, "kelvin": 3000 }));
-    // From red to white was a change. Out of the way with it.
-    room.hub.give_back(&lamp(1)).unwrap();
-    room.health(HealthState::Offline);
-    room.online();
-    room.shows(json!({ "on": true, "brightness": 51, "kelvin": 3040 }));
-    assert_eq!((room.device().by, room.next()), (None, None));
-}
-
-#[test]
-fn a_lamp_that_flaps_is_not_flooded() {
-    let mut room = Room::new();
-    room.wish(dim(20));
-    let mut sent = 0;
-    for second in 2..102 {
-        room.now = S(second);
-        if let Some(change) = room.hub.next_change(room.now) {
-            sent += 1;
-            room.hub.done(&change, &Went::Wrong(gone()), room.now);
-        }
-        room.health(HealthState::Offline);
-        room.online();
-        // It never takes it.
-        room.shows(json!({ "on": true, "brightness": 50, "color": "#FF0000" }));
-    }
-    assert!((2..=8).contains(&sent), "{sent} in 100 seconds");
-    // A person doesn't wait for that.
-    room.wish(dim(30));
-    assert_eq!(room.next(), Some(json!({ "brightness": 30 })));
-}
-
-#[test]
-fn a_lamp_that_says_nothing_after_coming_back_is_told_a_little_later() {
-    let mut room = Room::new();
-    room.wish(dim(20));
-    room.next();
-    room.arrived();
-    room.health(HealthState::Offline);
-    room.now = S(100);
-    room.online();
-    assert_eq!(room.next(), None);
-    room.now = room.hub.wake_at(room.now).unwrap();
-=======
     room.wish(set(json!({ "color": "#0000FF" })));
     room.now += S(100);
     room.online();
@@ -496,67 +420,10 @@ fn only_online_and_slow_count_as_there() {
     let mut room = Room::new();
     room.health(HealthState::Slow);
     room.wish(dim(20));
->>>>>>> origin/claude/believe-a-lamp
     assert_eq!(room.next(), Some(json!({ "brightness": 20 })));
 }
 
 #[test]
-<<<<<<< HEAD
-fn late_first_words_don_t_override_what_was_asked_meanwhile() {
-    let mut room = Room::new();
-    room.health(HealthState::Offline);
-    room.online();
-    room.now = room.hub.wake_at(room.now).unwrap();
-    assert_eq!(room.next(), None, "nothing was asked of it");
-    room.wish(dim(20));
-    // Not what it showed before it went, and no newer than the wish as far as anybody can tell.
-    room.shows(json!({ "on": true, "brightness": 70, "color": "#FF0000" }));
-    assert_eq!((room.device().by, room.next()), (Some(By::App), Some(json!({ "brightness": 20 }))));
-    room.arrived();
-    // From then on a change in its own app counts again.
-    room.now += S(60);
-    room.shows(json!({ "on": true, "brightness": 90, "color": "#FF0000" }));
-    assert_eq!(room.device().by, Some(By::Outside));
-}
-
-#[test]
-fn a_restart_keeps_who_is_in_control_and_what_was_changed_meanwhile_stays() {
-    let mut room = Room::new();
-    room.hub.start_scene("Work", &every_lamp(dim(80)));
-    room.next();
-    room.arrived();
-    room.shows(json!({ "on": true, "brightness": 80, "color": "#FF0000" }));
-    let file = room.hub.kept();
-
-    // At 15 it was changed in its own app while the core was away.
-    for (shows, by) in [(80, By::Scene("Work".into())), (15, By::Outside)] {
-        let mut again = Room { hub: Hub::default(), now: S(1) };
-        again.hub.restore(Saved::read(file.clone()).unwrap());
-        again.hub.add_plugin(plugin(), "Lamps".into());
-        again.hub.plugin_state(&plugin(), State::Running { since: S(1) });
-        again.add();
-        assert_eq!(again.device().light, LightState::default(), "it hasn't said anything yet");
-        again.online();
-        assert_eq!(again.next(), None);
-        again.shows(json!({ "on": true, "brightness": shows, "color": "#FF0000" }));
-        assert_eq!((again.device().by, again.next()), (Some(by), None));
-        again.hub.give_back(&lamp(1)).unwrap();
-        assert_eq!(again.device().by, Some(By::Scene("Work".into())));
-        assert_eq!(again.next(), (shows != 80).then(|| json!({ "brightness": 80 })));
-    }
-}
-
-#[test]
-fn what_a_rule_gave_back_does_not_hide_beneath_a_scene() {
-    let mut room = Room::new();
-    let before = room.device().light;
-    room.hub.control().pick_scene("Work", [(lamp(1), Want { brightness: Some(80.try_into().unwrap()), ..Want::default() })]);
-    assert!(room.hub.rest_on(&lamp(1), &before));
-    room.next();
-    room.arrived();
-    room.hub.control().end(&Source::Scene("Work".into()));
-    assert_eq!(room.device().wanted.brightness, None, "the scene was deleted, and nothing old comes out");
-=======
 fn leaving_again_before_it_spoke_keeps_the_old_picture() {
     let mut room = Room::new();
     room.away_for(5);
@@ -585,7 +452,109 @@ fn a_crash_in_the_middle_of_a_change() {
         let wanted = room.device().wanted.brightness.map(|b| b.get());
         assert_eq!(wanted, (arrived || sent).then_some(20), "{arrived} {seconds}");
     }
->>>>>>> origin/claude/believe-a-lamp
+}
+
+/// The core starts again with what `control.json` held, and finds the lamp. It hasn't said yet what it shows.
+fn restarted(file: serde_json::Value) -> Room {
+    let mut room = Room { hub: Hub::default(), now: S(1) };
+    room.hub.restore(Saved::read(file).unwrap());
+    room.hub.add_plugin(plugin(), "Lamps".into());
+    room.hub.plugin_state(&plugin(), State::Running { since: S(1) });
+    room.add();
+    room.online();
+    room
+}
+
+#[test]
+fn a_restart_keeps_who_is_in_control_and_what_was_changed_meanwhile_stays() {
+    let mut room = Room::new();
+    room.scene("Work", &every_lamp(dim(80)));
+    room.next();
+    room.arrived();
+    room.shows(json!({ "on": true, "brightness": 80, "color": "#FF0000" }));
+    let file = room.hub.kept();
+
+    // At 15 it was changed in its own app while the core was away.
+    for (shows, by) in [(80, By::Scene("Work".into())), (15, By::Outside)] {
+        let mut again = restarted(file.clone());
+        assert_eq!(again.device().light, LightState::default(), "it hasn't said anything yet");
+        assert_eq!(again.next(), None);
+        again.shows(json!({ "on": true, "brightness": shows, "color": "#FF0000" }));
+        assert_eq!((again.device().by, again.next()), (Some(by), None));
+        again.give_back();
+        assert_eq!(again.device().by, Some(By::Scene("Work".into())));
+        assert_eq!(again.next(), (shows != 80).then(|| json!({ "brightness": 80 })));
+    }
+}
+
+#[test]
+fn a_wish_that_never_arrived_is_old_after_a_restart() {
+    let mut room = Room::new();
+    room.wish(dim(20));
+    let file = room.hub.kept();
+    // However quick the restart was. Whether it did arrive is only known from what the lamp says.
+    for (shows, wanted) in [(50, None), (20, Some(20)), (70, Some(70))] {
+        let mut again = restarted(file.clone());
+        again.shows(json!({ "on": true, "brightness": shows, "color": "#FF0000" }));
+        assert_eq!(again.next(), None, "{shows}");
+        assert_eq!(again.device().wanted.brightness.map(|b| b.get()), wanted, "{shows}");
+    }
+}
+
+#[test]
+fn a_click_before_the_lamp_has_spoken_after_a_restart_is_sent() {
+    let mut room = Room::new();
+    room.wish(set(json!({ "color": "#FF0000" })));
+    room.next().unwrap();
+    room.arrived();
+    let mut again = restarted(room.hub.kept());
+    // What it was told last time is no reason to keep this back: nobody knows what it shows now.
+    again.wish(set(json!({ "color": "#FF0000" })));
+    assert_eq!(again.next(), Some(json!({ "color": "#FF0000" })));
+}
+
+#[test]
+fn a_wish_without_a_picture_of_its_lamp_sends_it_nothing() {
+    let mut room = Room::new();
+    room.scene("Work", &every_lamp(dim(80)));
+    let mut file = room.hub.kept();
+    file.as_object_mut().unwrap().remove("lamps");
+    let mut again = restarted(file);
+    assert_eq!(again.next(), None);
+    again.shows(as_before());
+    assert_eq!(again.next(), None);
+}
+
+#[test]
+fn a_restart_before_the_lamp_is_found_forgets_nothing() {
+    let mut room = Room::new();
+    room.wish(dim(20));
+    let file = room.hub.kept();
+    let mut idle = Hub::default();
+    idle.restore(Saved::read(file.clone()).unwrap());
+    assert_eq!(idle.kept(), file);
+}
+
+#[test]
+fn a_lamp_that_was_removed_and_found_again_gets_a_young_wish() {
+    let mut room = Room::new();
+    room.wish(dim(20));
+    room.heard(Event::Removed(lamp(1)));
+    room.add();
+    room.online();
+    assert_eq!(room.next(), None);
+    room.shows(as_before());
+    assert_eq!(room.next(), Some(json!({ "brightness": 20 })));
+}
+
+#[test]
+fn what_a_rule_gave_back_does_not_hide_beneath_a_scene() {
+    let mut room = Room::new();
+    let before = room.device().light;
+    room.hub.control().pick_scene("Work", [(lamp(1), want(dim(80).get()))]);
+    assert!(room.hub.rest_on(&lamp(1), &before, &LightState::default(), room.now));
+    room.hub.control().end(&Source::Scene("Work".into()));
+    assert_eq!(room.device().wanted.brightness, None, "the scene was deleted, and nothing old comes out");
 }
 
 #[test]
@@ -618,12 +587,8 @@ fn when_a_plugin_stops_its_lamps_say_why_and_come_back() {
     room.add();
     assert_eq!(room.next(), None, "found, but it hasn't said that it is there");
     room.online();
-<<<<<<< HEAD
-    room.shows(json!({ "on": true, "brightness": 50, "color": "#FF0000" }));
-=======
     assert_eq!(room.next(), None, "there, but it hasn't said what it shows");
     room.shows(as_before());
->>>>>>> origin/claude/believe-a-lamp
     assert_eq!(room.next(), Some(json!({ "brightness": 30 })));
 }
 

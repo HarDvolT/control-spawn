@@ -30,6 +30,7 @@ use crate::connectors::{At, Step, Tries};
 use crate::desk::Question;
 use crate::guard::Resize;
 use crate::hub::{Change, Hub, Went};
+use crate::keeper::Keeper;
 use crate::lights::Lights;
 use crate::scenes::{Refused, SavedScenes};
 use crate::service::{self, Resizes, Rules};
@@ -46,6 +47,9 @@ const REPORTS: usize = 64;
 const ASKS: usize = 32;
 /// A plugin that is being ended has a second. More would hold up Windows when the PC shuts down.
 const PLUGINS_END_WITHIN: Duration = Duration::from_secs(3);
+
+/// How often `control.json` is written at most: dragging a slider changes it many times a second.
+const KEEPS_EVERY: Duration = Duration::from_secs(2);
 
 /// How often we look whether another program sets the lights of the PC.
 const LOOKS_AROUND_EVERY: Duration = Duration::from_secs(2);
@@ -105,12 +109,9 @@ pub struct Core {
     /// None when `scenes.json` couldn't be read. Then nothing may write it.
     scenes: Option<SavedScenes>,
     rules: ruling::Ruling,
-<<<<<<< HEAD
-    /// What `control.json` holds. None without a store, or when it couldn't be read: then nothing may write it.
-    kept: Option<Value>,
-=======
+    /// Writes `control.json`. None without a store, or when the file couldn't be read: then nothing may write it.
+    keeper: Option<Keeper>,
     undoing: undoing::Undoing,
->>>>>>> origin/claude/believe-a-lamp
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
     /// Somebody else sets them, or we may not, so we don't.
@@ -153,11 +154,8 @@ impl Core {
             chosen: SavedLights::default(),
             scenes: Some(SavedScenes::default()),
             rules: ruling::Ruling::default(),
-<<<<<<< HEAD
-            kept: None,
-=======
+            keeper: None,
             undoing: undoing::Undoing::default(),
->>>>>>> origin/claude/believe-a-lamp
             others_light: None,
             looks_around_at: Moment::ZERO,
             waits: None,
@@ -208,10 +206,10 @@ impl Core {
 
     /// Before the plugins find anything.
     fn load_control(&mut self, store: &Store) {
-        self.kept = store.control().ok().map(|saved| {
+        if let Ok(saved) = store.control() {
             self.hub.restore(saved);
-            self.hub.kept()
-        });
+            self.keeper = Keeper::start(self.hub.kept(), KEEPS_EVERY, store.control_writer());
+        }
         // A scene that is gone, because we ended between saving the two files, sets nothing.
         if let Some(scenes) = &self.scenes {
             self.hub.control().retain(|_, source| match source {
@@ -221,12 +219,10 @@ impl Core {
         }
     }
 
-    /// Saves who is in control, if that changed. If it can't be saved now, the next change saves it too.
+    /// Has who is in control written, if that changed. A power cut may lose the last [`KEEPS_EVERY`] of it.
     fn keep_control(&mut self) {
-        let (Some(store), Some(kept)) = (&self.store, &mut self.kept) else { return };
-        let now = self.hub.kept();
-        if now != *kept && store.save_control(&now).is_ok() {
-            *kept = now;
+        if let Some(keeper) = &mut self.keeper {
+            keeper.keep(self.hub.kept());
         }
     }
 
@@ -750,7 +746,6 @@ impl Core {
                 if sent { Ok(()) } else { Err(RpcError::new(code::NOT_ALLOWED, "That plugin can't be turned on or off now.")) }
             }
         };
-        // Before the answer: what is answered is also kept.
         self.keep_control();
         // Whoever asked may have gone.
         let _ = answer.send(result.map(|()| json!({})));
@@ -1106,6 +1101,8 @@ mod tests {
         core.start_scene("Work").unwrap();
         assert!(core.hub.next_change(now).is_some());
 
+        // Or it would still write while the folder goes.
+        drop(core);
         std::fs::remove_file(folder.join("scenes.json")).unwrap();
         std::fs::create_dir(folder.join("scenes.json")).unwrap();
         let mut core = open();

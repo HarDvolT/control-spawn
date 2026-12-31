@@ -270,11 +270,13 @@ impl Store {
     }
 
     pub fn save_control(&self, control: &Value) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(control)?;
-        if bytes.len() as u64 > LONGEST_CONTROL {
-            return Err(io::Error::other("there is too much in control.json"));
-        }
-        replace(&self.folder.join("control.json"), &bytes)
+        write_control(&self.folder, control)
+    }
+
+    /// The same as [`Store::save_control`], for a thread of its own. Says whether it could.
+    pub(crate) fn control_writer(&self) -> impl FnMut(&Value) -> bool + Send + 'static {
+        let folder = self.folder.clone();
+        move |control| write_control(&folder, control).is_ok()
     }
 
     /// What was running. No file, or one that can't be used, is nothing.
@@ -334,6 +336,14 @@ fn read_up_to(file: &Path, longest: u64) -> io::Result<Option<Vec<u8>>> {
     let mut text = Vec::new();
     open.take(longest + 1).read_to_end(&mut text)?;
     Ok(Some(text))
+}
+
+fn write_control(folder: &Path, control: &Value) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(control)?;
+    if bytes.len() as u64 > LONGEST_CONTROL {
+        return Err(io::Error::other("there is too much in control.json"));
+    }
+    replace(&folder.join("control.json"), &bytes)
 }
 
 /// The old file stays whole until the new one is, also when the power goes.

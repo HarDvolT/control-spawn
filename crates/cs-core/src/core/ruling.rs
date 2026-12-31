@@ -262,7 +262,6 @@ impl Core {
         self.hub.rules_asked(&wanted, now);
         self.rules.note_runs(now, time);
         self.rules.save(self.store.as_ref());
-        // After the rules: a crash in between gives a lamp back once more, and doesn't forget it.
         self.keep_control();
         self.tell_rules();
     }
@@ -776,6 +775,7 @@ pub(crate) mod tests {
             assert_eq!(pc.state("r"), OVER);
             let sent: Vec<_> = pc.sent().iter().filter_map(|(_, set)| set.brightness.map(|b| b.get())).collect();
             assert_eq!(sent, gets.into_iter().collect::<Vec<_>>(), "{shows} {knows}");
+            drop(pc);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
@@ -993,6 +993,7 @@ pub(crate) mod tests {
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.wanted(), pc.pc_lights()), (OVER, Some(50), 1.0));
         assert_eq!(pc.sent().len(), 1);
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1009,6 +1010,7 @@ pub(crate) mod tests {
         let mut pc = Pc::new(&world, Some(&folder), 10);
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.wanted(), pc.pc_lights()), (OVER, Some(50), 1.0));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1032,6 +1034,7 @@ pub(crate) mod tests {
             }
             let ended = RuleNow::Ended { why: Why::TimeUp };
             assert_eq!((pc.state("d"), pc.wanted()), (ended, Some(50)), "{away}");
+            drop(pc);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
@@ -1053,6 +1056,7 @@ pub(crate) mod tests {
         pc.tick(1);
         pc.tick(60);
         assert_eq!((pc.seen("t").ran, pc.sent()), (ran, Vec::new()));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1071,6 +1075,7 @@ pub(crate) mod tests {
         let mut pc = Pc::new(&world, Some(&folder), 90);
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.pc_lights(), pc.sent()), (picked, 0.9, Vec::new()));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1089,6 +1094,7 @@ pub(crate) mod tests {
         assert_eq!((by(&pc), pc.sent()), (Some(cs_ipc::core::By::App), Vec::new()));
         pc.ask(Ask::GiveBack { device: lamp() }).unwrap();
         assert_eq!((by(&pc), pc.wanted()), (Some(cs_ipc::core::By::Scene("Bright".into())), Some(90)));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1205,6 +1211,7 @@ pub(crate) mod tests {
         let mut pc = Pc::new(&world, Some(&folder), 50);
         pc.tick(1);
         assert_eq!((pc.state("r"), shows(&pc)), (RuleNow::Running, "DARK".into()));
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1229,6 +1236,7 @@ pub(crate) mod tests {
                 let kept = std::fs::read_to_string(folder.join("rules.json")).unwrap();
                 assert!(kept.contains("Dim") && !kept.contains("Dark"), "{kept}");
             }
+            drop(pc);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
@@ -1243,6 +1251,7 @@ pub(crate) mod tests {
         let refused = pc.ask(Ask::SaveRule(RuleSave { rule: locked_dims() })).unwrap_err();
         assert!(refused.message.contains("couldn't be read"));
         assert_eq!(std::fs::read_to_string(folder.join("rules.json")).unwrap(), newer);
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
