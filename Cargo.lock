@@ -1127,6 +1127,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-fan-logic"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "cs-history"
 version = "0.0.0"
 dependencies = [
