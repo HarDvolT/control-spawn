@@ -4,6 +4,7 @@ use crate::devices;
 use crate::health::{self, Service};
 use crate::scale::Scale;
 use crate::scene::Rgb;
+use crate::scenes;
 use crate::state::{Fan, State};
 
 pub const NO_READING: &str = "No reading";
@@ -71,8 +72,9 @@ const MOST_ROWS: usize = 5;
 const MOST_SCENES: usize = 4;
 
 pub fn home(state: &State) -> Home {
-    let shown: Vec<&str> = scenes(state);
-    let running = state.automations.as_ref().and_then(|a| a.scene.as_deref());
+    let all = scenes::list(state);
+    // The user puts the core's in order.
+    let shown = if all.of_core { all.names.iter().copied().take(MOST_SCENES).collect() } else { first_scenes(&all.names) };
     let (radiator, case_fans, pump) = fans(&state.fans);
     Home {
         cpu: degrees(state.scale, state.system.cpu_temp),
@@ -92,7 +94,7 @@ pub fn home(state: &State) -> Home {
         case_fans,
         pump,
         room: room(state),
-        scene: running.and_then(|name| shown.iter().position(|s| *s == name)),
+        scene: all.on.and_then(|name| shown.iter().position(|s| *s == name)),
         scenes: shown.into_iter().map(str::to_owned).collect(),
         fan_mode: state.fan_mode.clone().unwrap_or_else(|| NO_READING.into()),
         safety: safety(state),
@@ -156,8 +158,7 @@ pub fn fans(fans: &[Fan]) -> (String, String, String) {
 }
 
 /// The four of the mockups come first. Somebody who renamed them sees their own first four.
-fn scenes(state: &State) -> Vec<&str> {
-    let all: Vec<&str> = state.scenes.iter().flatten().map(|s| s.name.as_str()).collect();
+fn first_scenes<'a>(all: &[&'a str]) -> Vec<&'a str> {
     let usual = ["Gaming", "Work", "Movie", "Night"].into_iter().filter(|name| all.contains(name));
     let others = all.iter().copied().filter(|name| !["Gaming", "Work", "Movie", "Night"].contains(name));
     usual.chain(others).take(MOST_SCENES).collect()

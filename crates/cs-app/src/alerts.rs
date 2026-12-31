@@ -11,14 +11,14 @@ use std::time::Duration;
 use cs_ipc::core::{Health as CoreHealth, PluginState};
 
 use crate::devices::{self, Device};
-use crate::health::{COOLING, CoreLink, DEVICES, PLUGINS, Service, YOUR_PC};
+use crate::health::{COOLING, CUT_OFF, CoreLink, DEVICES, PLUGINS, Service, YOUR_PC};
 use crate::notices::{Muted, Notice};
 use crate::scale::Scale;
 use crate::state::{Fan, State};
 use crate::view::Icon;
 
 /// The page of the bell, as the window numbers it.
-pub const ALERTS: i32 = 7;
+pub const ALERTS: i32 = 8;
 
 /// A trouble that comes back within this is still the same one: a temperature at its limit goes up and down.
 const SAME: Duration = Duration::from_secs(120);
@@ -190,6 +190,8 @@ fn connection(state: &State) -> Vec<Trouble> {
     let core = match state.core_link {
         CoreLink::Gone => Some((gone, "What plugins bring can't be reached. Start Control Spawn again.")),
         CoreLink::Waits => Some((gone, "Restart the PC, or start the preview's service in Windows' Services.")),
+        // Starting it by hand doesn't help: only setup switches it on again.
+        CoreLink::Disabled => Some(("The part that runs plugins is switched off", CUT_OFF)),
         CoreLink::Differs => {
             Some(("The window and the plugin part don't match", "Controls of plugins are off. Install the same version of both."))
         }
@@ -603,6 +605,7 @@ mod tests {
             ("service-version", "The window and the service don't match"),
             ("no-core", "The part that runs plugins isn't running"),
             ("versions", "The window and the plugin part don't match"),
+            ("setup-cut-off", "The part that runs plugins is switched off"),
         ] {
             let all = troubles(&pretend(name));
             assert!(all.iter().any(|t| t.title == wanted), "{name}: {all:?}");
