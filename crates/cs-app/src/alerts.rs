@@ -28,9 +28,9 @@ const AGAIN: Duration = Duration::from_secs(30 * 60);
 /// What comes within this after a notice waits, and then goes out as one. Danger doesn't wait.
 const GATHER: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
-/// Notices in an hour, of all troubles together. The last ones are kept for danger. What finds no room waits for it.
-const MOST_NOTICES: usize = 10;
-const MOST_SMALL_NOTICES: usize = 6;
+/// Notices in an hour, of all troubles together. What finds no room waits for it. Danger always has room: each is told
+/// once in [`AGAIN`] anyway.
+const MOST_NOTICES: usize = 6;
 /// As much of the past as the page keeps.
 const MOST_PAST: usize = 20;
 
@@ -141,16 +141,11 @@ impl Trouble {
     fn urgent(&self) -> bool {
         self.severity == Severity::Danger && self.source != Source::Window
     }
-
-    /// What Windows' notices take for one and the same: a processor and a graphics card get hot together.
-    fn event(&self) -> &str {
-        if self.key.starts_with("hot:") { HOT } else { &self.key }
-    }
 }
 
 /// How the title of a device ends that can't be reached.
 const SILENT: &str = "doesn't answer";
-const HOT: &str = "hot";
+const HOT: &str = "hot:";
 const FAILSAFE: &str = "failsafe";
 
 struct Say {
@@ -286,7 +281,7 @@ fn heat(state: &State) -> Vec<Trouble> {
         let t = t.filter(|t| t.is_finite() && *t >= limit)?;
         let trouble = say(Kind::Heat, Severity::Danger, Source::Service, Some(YOUR_PC));
         let words = "Close what is heavy, and check that the fans turn and air can get through.";
-        Some(trouble.trouble(format!("hot:{key}"), format!("The {name} is at {t:.0}°"), words))
+        Some(trouble.trouble(format!("{HOT}{key}"), format!("The {name} is at {t:.0}°"), words))
     });
     hot.collect()
 }
@@ -294,6 +289,7 @@ fn heat(state: &State) -> Vec<Trouble> {
 /// The service's own sentences, with what to do about the ones we know. Left out: the pump's while the pump has an entry
 /// of its own, and what only says that the service is starting or only looking.
 fn warnings(state: &State) -> Vec<Trouble> {
+    const PUMP: &str = "The AIO pump";
     // How the service's sentence goes, and what we say instead.
     const KNOWN: [(&str, &str, &str); 6] = [
         ("PawnIO is missing", "A driver for fans and sensors is missing", "Run Control Spawn's installer again."),
@@ -301,15 +297,19 @@ fn warnings(state: &State) -> Vec<Trouble> {
         ("OpenRGB connection lost", "OpenRGB doesn't answer", "Start OpenRGB. The service tries again by itself."),
         ("GPU sensors stopped", "The graphics card's sensors stopped", "The fans run at full speed until they come back."),
         ("The fan guard stopped", "The fan guard stopped", "The BIOS has the fans until it is back."),
-        ("The AIO pump", "The pump stopped spinning", "Check the pump's cable and power now."),
+        (PUMP, "The pump stopped spinning", "Check the pump's cable and power now. Without it the processor overheats."),
     ];
     let pump = state.fans.iter().any(|fan| fan.is_pump && fan.stalled);
     let shown = state.health.warnings.iter().filter(|warning| {
         let quiet = *warning == "Sensors are starting." || warning.starts_with("Observe mode");
-        !quiet && !(pump && warning.starts_with("The AIO pump"))
+        !quiet && !(pump && warning.starts_with(PUMP))
     });
     let all = shown.map(|warning| {
-        let trouble = say(Kind::Service, Severity::Look, Source::Service, None);
+        let trouble = if warning.contains(PUMP) {
+            say(Kind::Fans, Severity::Danger, Source::Service, Some(COOLING))
+        } else {
+            say(Kind::Service, Severity::Look, Source::Service, None)
+        };
         match KNOWN.iter().find(|(part, ..)| warning.contains(part)) {
             Some((part, title, words)) => trouble.trouble(format!("warning:{part}"), *title, *words),
             None => {
@@ -393,7 +393,7 @@ struct Entry {
     unheard: bool,
 }
 
-/// What Windows was told of one [`Trouble::event`].
+/// What Windows was told of the trouble with one key. It outlives the entry on the page.
 #[derive(Debug)]
 struct Event {
     on: bool,
@@ -456,11 +456,11 @@ impl Log {
         self.tell(&current, now, muted)
     }
 
-    /// Which events are there now.
+    /// Which are there now.
     fn follow(&mut self, current: &[Trouble], now: Duration) {
         // While nobody can tell, it is as it was.
-        let unheard = self.entries.iter().filter(|e| e.unheard).map(|e| e.trouble.event());
-        let here: BTreeSet<&str> = current.iter().map(Trouble::event).chain(unheard).collect();
+        let unheard = self.entries.iter().filter(|e| e.unheard).map(|e| e.trouble.key.as_str());
+        let here: BTreeSet<&str> = current.iter().map(|t| t.key.as_str()).chain(unheard).collect();
         for (name, event) in &mut self.events {
             event.on &= here.contains(name.as_str());
         }
@@ -478,36 +478,42 @@ impl Log {
     }
 
     fn tell(&mut self, current: &[Trouble], now: Duration, muted: &Muted) -> Option<Notice> {
-        let hot = self.events.get(HOT).is_some_and(|hot| hot.on || hot.told_lately(now));
+        // Heat is why the fans run at full speed, also a little after it.
+        let hot = |(key, event): (&String, &Event)| key.starts_with(HOT) && now.saturating_sub(event.seen) <= SAME;
+        let hot = self.events.iter().any(hot);
         let mut due: Vec<&Trouble> = Vec::new();
         for trouble in current {
-            let Some(event) = self.events.get_mut(trouble.event()) else { continue };
-            // Switching a kind on later shouldn't bring up old news. And heat is why the fans run at full speed.
-            if muted.has(trouble.kind) || (hot && trouble.key == FAILSAFE) {
+            let Some(event) = self.events.get_mut(&trouble.key) else { continue };
+            // Switching a kind on later shouldn't bring up old news.
+            if muted.has(trouble.kind) {
                 event.news = false;
                 event.worst = Some(event.worst.map_or(trouble.severity, |worst| worst.min(trouble.severity)));
+                continue;
+            }
+            // Only held back: when the heat has passed and the fans don't slow down, there is another reason.
+            if hot && trouble.key == FAILSAFE {
                 continue;
             }
             // Such as a plugin that was starting again and has given up.
             let worse = event.worst.is_some_and(|worst| trouble.severity < worst);
             let lasts = trouble.urgent() || now.saturating_sub(event.since) >= SETTLE;
             let news = event.news && !event.told_lately(now);
-            if lasts && (news || worse) && due.iter().all(|other| other.event() != trouble.event()) {
+            if lasts && (news || worse) {
                 due.push(trouble);
             }
         }
         while self.sent.front().is_some_and(|at| now.saturating_sub(*at) >= HOUR) {
             self.sent.pop_front();
         }
-        let urgent = due.iter().any(|trouble| trouble.urgent());
+        // Also when the service is gone: nobody can check the fans then.
+        let danger = due.iter().any(|trouble| trouble.severity == Severity::Danger);
         let gathers = self.sent.back().is_some_and(|at| now.saturating_sub(*at) < GATHER);
-        let most = if urgent { MOST_NOTICES } else { MOST_SMALL_NOTICES };
-        if self.sent.len() >= most || (gathers && !urgent) {
+        if !danger && (gathers || self.sent.len() >= MOST_NOTICES) {
             return None;
         }
         let notice = notice(&due)?;
         for trouble in due {
-            if let Some(event) = self.events.get_mut(trouble.event()) {
+            if let Some(event) = self.events.get_mut(&trouble.key) {
                 (event.news, event.told, event.worst) = (false, Some(now), Some(trouble.severity));
             }
         }
@@ -836,7 +842,7 @@ mod tests {
     }
 
     #[test]
-    fn there_is_a_limit_for_all_together_and_danger_has_room_left() {
+    fn there_is_a_limit_for_all_together_but_not_for_danger() {
         let (mut log, muted) = (Log::default(), Muted::default());
         let mut state = demo::state("Gaming");
         let mut told = 0;
@@ -845,11 +851,58 @@ mod tests {
             state.health.warnings = vec![format!("Trouble {}.", second / 120)];
             told += usize::from(log.update(&state, after(second), &muted).is_some());
         }
-        assert_eq!(told, MOST_SMALL_NOTICES);
+        assert_eq!(told, MOST_NOTICES);
         state.fans = pretend("fan-stopped").fans;
         let notice = log.update(&state, after(3500), &muted).unwrap();
         assert_eq!(notice.title, "Radiator is not turning");
         assert!(notice.words.ends_with("One more thing is wrong."), "what found no room comes along: {}", notice.words);
+        // Each fan at once, however many there were.
+        for header in 20..28 {
+            state.fans.push(Fan { header, name: format!("Fan {header}"), stalled: true, ..Fan::default() });
+            let now = after(3500 + u64::try_from(header).unwrap());
+            assert_eq!(log.update(&state, now, &muted).unwrap().title, format!("Fan {header} is not turning"));
+        }
+        // And the service, once it has been gone for 10 seconds.
+        let gone = health::lost(&state, false);
+        assert!(log.update(&gone, after(3540), &muted).is_none());
+        let told = log.update(&gone, after(3550), &muted).unwrap();
+        assert_eq!(told.title, "Control Spawn's service stopped answering");
+    }
+
+    #[test]
+    fn full_speed_is_told_when_heat_is_not_the_reason() {
+        let muted = Muted::default();
+        let fine = demo::state("Gaming");
+        let mut hot = pretend("limit");
+        hot.health.fan_failsafe_active = true;
+        let mut fast = fine.clone();
+        fast.health.fan_failsafe_active = true;
+        let full_speed = |told: Option<Notice>| told.is_some_and(|notice| notice.title == "Fans run at full speed");
+        // Ten minutes after the heat, for another reason.
+        let mut log = Log::default();
+        assert!(log.update(&hot, START, &muted).is_some());
+        log.update(&fine, after(5), &muted);
+        assert!(full_speed(log.update(&fast, after(605), &muted)));
+        // Or it doesn't end with the heat.
+        let mut log = Log::default();
+        log.update(&hot, START, &muted);
+        for second in 1..=120 {
+            assert!(log.update(&fast, after(second), &muted).is_none(), "{second}");
+        }
+        assert!(full_speed(log.update(&fast, after(121), &muted)));
+    }
+
+    #[test]
+    fn a_second_part_that_gets_hot_is_told_too() {
+        let (mut log, muted) = (Log::default(), Muted::default());
+        let mut hot = pretend("limit");
+        assert_eq!(log.update(&hot, START, &muted).unwrap().title, "The processor is at 91°");
+        assert!(log.update(&hot, after(599), &muted).is_none());
+        hot.system.gpu_temp = Some(99.0);
+        assert_eq!(log.update(&hot, after(600), &muted).unwrap().title, "The graphics card is at 99°");
+        // Together they share one.
+        let told = Log::default().update(&hot, START, &muted).unwrap();
+        assert!(told.words.ends_with("One more thing is wrong."), "{told:?}");
     }
 
     #[test]
@@ -925,6 +978,8 @@ mod tests {
         assert_eq!(titles(&state), ["OpenRGB doesn't answer", "The service reports a problem"]);
         assert!(troubles(&state)[1].all_words().starts_with("Something new happened."));
         state.health.warnings = vec!["The AIO pump has stopped spinning. Check it.".into()];
+        let pump = troubles(&state).remove(0);
+        assert_eq!((pump.title.as_str(), pump.severity), ("The pump stopped spinning", Severity::Danger));
         state.fans[2].stalled = true;
         assert_eq!(titles(&state), ["The pump is too slow or stands still"]);
     }
