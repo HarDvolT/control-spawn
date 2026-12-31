@@ -188,6 +188,43 @@ fn state_is_put_together_from_the_changes() {
 }
 
 #[test]
+fn after_an_absence_the_next_state_is_news_even_when_it_is_the_same() {
+    let mut talk = Talk::with_lamp();
+    let full = json!({"on":true,"kelvin":4000});
+    let news = [Event::Light { device: lamp(), state: serde_json::from_value(full.clone()).unwrap() }];
+    let shows = |talk: &mut Talk, state: &Value| {
+        talk.says(json!({"method":"state.update","params":{"device":"0x1","capability":"light@1","state":state}}), s(1));
+        talk.events()
+    };
+    let health = |talk: &mut Talk, state: &str| {
+        talk.says(json!({"method":"device.health","params":{"device":"0x1","state":state}}), s(1));
+        assert!(matches!(talk.events()[..], [Event::Health { .. }]), "{state}");
+    };
+    assert_eq!(shows(&mut talk, &full), news);
+    // Slow is still there.
+    health(&mut talk, "slow");
+    assert_eq!(shows(&mut talk, &full), []);
+    for away in ["offline", "needsSetup", "unsupported"] {
+        health(&mut talk, away);
+        health(&mut talk, "online");
+        assert_eq!(shows(&mut talk, &full), news, "{away}");
+        assert_eq!(shows(&mut talk, &full), [], "only the first one");
+    }
+    // What the lamp leaves out is what we knew.
+    health(&mut talk, "offline");
+    health(&mut talk, "online");
+    assert_eq!(shows(&mut talk, &json!({"on":true})), news);
+    // Said before it is back, and said again after: both get through. Found again in between changes nothing.
+    health(&mut talk, "offline");
+    assert_eq!(shows(&mut talk, &full), news);
+    talk.says(json!({"id":2,"method":"device.add","params":{"id":"0x1","name":"Desk","capabilities":["light@1"]}}), s(1));
+    talk.events();
+    health(&mut talk, "online");
+    assert_eq!(shows(&mut talk, &full), news);
+    assert_eq!(shows(&mut talk, &full), []);
+}
+
+#[test]
 fn a_mouse_says_how_it_is_and_the_core_talks_to_it() {
     let capabilities = vec![CapabilityKind::Pointer, CapabilityKind::Battery];
     let mut talk = Talk(Session::new(Allowed { capabilities, hid: true, ..allowed() }, String::new(), Map::new(), s(0)));

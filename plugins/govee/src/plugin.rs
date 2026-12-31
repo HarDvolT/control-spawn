@@ -196,6 +196,8 @@ impl Light {
             self.wanted = Wanted::default();
             if self.online == Some(true) {
                 host.health(id, HealthState::Unsupported, Some(ONLY_READ)).await;
+                // The app forgets what a lamp showed while it can't be changed.
+                self.told = LightState::default();
             }
         }
     }

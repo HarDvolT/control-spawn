@@ -102,13 +102,13 @@ impl Core {
         let Some(Step { before, .. }) = step else {
             return Err(RpcError::new(code::NOT_ALLOWED, "That can't be taken back any more."));
         };
-        self.put_back(before.state, &before.shown)
+        self.put_back(before.state, &before.shown, now)
     }
 
-    fn put_back(&mut self, state: State, shown: &BTreeMap<DeviceId, Want>) -> Result<(), RpcError> {
+    fn put_back(&mut self, state: State, shown: &BTreeMap<DeviceId, Want>, now: Moment) -> Result<(), RpcError> {
         match state {
             State::Lamp { device, asked, held } => {
-                self.hub.put_back(&device, asked, shown.get(&device).copied().unwrap_or_default());
+                self.hub.put_back(&device, asked, shown.get(&device).copied().unwrap_or_default(), now);
                 self.rules.hold_again(&device, held);
                 self.rules.save(self.store.as_ref());
                 Ok(())
@@ -120,7 +120,7 @@ impl Core {
                 self.keep_lights()
             }
             // All of them, also when the lights couldn't be saved.
-            State::All(states) => states.into_iter().map(|state| self.put_back(state, shown)).fold(Ok(()), Result::and),
+            State::All(states) => states.into_iter().map(|state| self.put_back(state, shown, now)).fold(Ok(()), Result::and),
         }
     }
 
@@ -149,8 +149,8 @@ impl Core {
             same &= wants == asked;
             let mut shown = shows.only(&wants);
             shown.yield_to(&asked);
-            // Of a lamp that never said what it shows, nobody knows what to give back.
-            if shows == Want::default() && wants != wants.only(&asked) {
+            // What a lamp never said, nobody can give back: a brightness, of one that only said that it is on.
+            if wants != wants.only(&asked.or(shows)) {
                 return started;
             }
             before.shown.insert(lamp.clone(), shown);
@@ -185,7 +185,7 @@ impl Core {
         };
         let changed = Changed::Lamp { device: device.clone(), change };
         self.undoable(before, changed, now, |core| {
-            core.hub.set(device, set)?;
+            core.hub.set(device, set, now)?;
             core.lamp_by_hand(device, set);
             Ok(())
         })
@@ -637,16 +637,22 @@ mod tests {
 
     #[test]
     fn a_lamp_that_was_away_is_told_once_it_is_back() {
-        let (_, mut pc) = pc();
-        pc.set(json!({ "brightness": 20 }));
-        pc.sent();
-        let health = |state| Event::Health { device: lamp(), state, reason: None };
-        pc.core.hub.heard(health(HealthState::Offline), Duration::ZERO);
-        assert!(pc.take_back());
-        assert_eq!(pc.sent(), []);
-        pc.core.hub.heard(health(HealthState::Online), Duration::ZERO);
-        let back = LightState { brightness: Some(50.try_into().unwrap()), ..LightState::default() };
-        assert_eq!(pc.sent(), [(lamp(), back)]);
+        let by_hand = |pc: &mut Pc| pc.set(json!({ "brightness": 10 }));
+        for change in [by_hand, |pc: &mut Pc| pc.pick("Dim")] {
+            let (_, mut pc) = pc();
+            change(&mut pc);
+            pc.sent();
+            let health = |state| Event::Health { device: lamp(), state, reason: None };
+            pc.core.hub.heard(health(HealthState::Offline), Duration::ZERO);
+            assert!(pc.take_back());
+            assert_eq!(pc.sent(), []);
+            pc.core.hub.heard(health(HealthState::Online), Duration::ZERO);
+            assert_eq!(pc.sent(), [], "it hasn't said yet what it shows");
+            let state = serde_json::from_value(json!({ "on": true, "brightness": 10 })).unwrap();
+            pc.core.hub.heard(Event::Light { device: lamp(), state }, Duration::ZERO);
+            let back = LightState { brightness: Some(50.try_into().unwrap()), ..LightState::default() };
+            assert_eq!(pc.sent(), [(lamp(), back)]);
+        }
     }
 
     #[test]
@@ -744,14 +750,20 @@ mod tests {
 
     #[test]
     fn a_scene_is_not_offered_back_with_a_lamp_that_never_said_what_it_shows() {
-        let (_, mut pc) = pc();
-        let (device, health) = (other("2"), HealthState::Online);
-        let capabilities = vec![CapabilityKind::Light];
-        let silent = Event::Added { device: device.clone(), name: "2".into(), model: None, capabilities };
-        for event in [silent, Event::Health { device, state: health, reason: None }] {
-            pc.core.hub.heard(event, Duration::ZERO);
+        for says in [None, Some(json!({ "on": true }))] {
+            let (_, mut pc) = pc();
+            let (device, health) = (other("2"), HealthState::Online);
+            let capabilities = vec![CapabilityKind::Light];
+            let new = Event::Added { device: device.clone(), name: "2".into(), model: None, capabilities };
+            for event in [new, Event::Health { device: device.clone(), state: health, reason: None }] {
+                pc.core.hub.heard(event, Duration::ZERO);
+            }
+            if let Some(says) = says {
+                let state = serde_json::from_value(says).unwrap();
+                pc.core.hub.heard(Event::Light { device, state }, Duration::ZERO);
+            }
+            pc.pick("Dim");
+            assert_eq!((pc.offer(), pc.should().1), (None, Some(10)));
         }
-        pc.pick("Dim");
-        assert_eq!((pc.offer(), pc.should().1), (None, Some(10)));
     }
 }

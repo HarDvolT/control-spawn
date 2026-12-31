@@ -463,7 +463,7 @@ impl Core {
         let mut skipped = Vec::new();
         // First, because it can fail: then no lamp has changed.
         self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
-        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps));
+        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps, self.now()));
         self.rules_scene_picked();
         Ok(Started { skipped })
     }
@@ -697,7 +697,7 @@ impl Core {
             Ask::SetPart(part) => self.set_part_look(part, self.now()),
             Ask::Undo(step) => self.undo(step.number, self.now()),
             Ask::SetConnector(connector) => self.set_connector(connector),
-            Ask::GiveBack { device } => self.hub.give_back(&device).map(|()| self.lamp_given_back(&device)),
+            Ask::GiveBack { device } => self.hub.give_back(&device, self.now()).map(|()| self.lamp_given_back(&device)),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
                     self.find_devices(&id);
