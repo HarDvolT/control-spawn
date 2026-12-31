@@ -14,6 +14,8 @@ pub mod demo;
 pub mod devices;
 pub mod history;
 pub mod lighting;
+#[cfg(test)]
+mod nothing;
 pub mod plugins;
 pub mod room;
 pub mod rules;

@@ -692,3 +692,21 @@ fn a_pump_that_stops_is_warned_about() {
     let stalled: Vec<_> = (0..10).flat_map(|_| world.step().stalled).collect();
     assert_eq!(stalled, [FanId::Pump]);
 }
+
+/// Found by the random test. The wake needed both tries to hand back, and the same step then handed back once more,
+/// because the baseline had been damaged in the meantime.
+#[test]
+fn a_wake_and_a_damaged_baseline_are_two_steps_of_work() {
+    let mut world = World::driving();
+    world.store.baseline = Stored::Bytes(b"{ broken".to_vec());
+    world.chip.lose_next = 2;
+    world.chip.lose_duty = 0b11_1011;
+    world.now += Duration::from_secs(5);
+    // Each step counts its own chip calls.
+    world.step();
+    assert!(safe(&world.chip.regs, &bios()), "handed back in the step of the wake");
+    world.chip.heal();
+    world.run(10);
+    assert!(world.stop());
+    assert!(safe(&world.chip.regs, &bios()), "{:?}", world.chip.regs);
+}

@@ -215,4 +215,14 @@ mod tests {
         };
         assert_eq!(home(&scenes_of(&["Away", "Night", "Gaming", "Reading"])).scenes, ["Gaming", "Night", "Away", "Reading"]);
     }
+
+    #[test]
+    fn a_start_with_nothing_names_nothing() {
+        for state in crate::nothing::states() {
+            let home = home(&state);
+            assert!(home.room.is_empty() && home.scenes.is_empty());
+            assert_eq!([&home.radiator, &home.case_fans, &home.pump], ["", "", ""]);
+            crate::nothing::nameless(&crate::nothing::said(&home));
+        }
+    }
 }

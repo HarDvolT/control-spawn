@@ -1,0 +1,14 @@
+{
+  "id": "com.controlspawn.lifx",
+  "name": "LIFX",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["light@1"] },
+  "permissions": { "network.lan": true },
+  "setup": [
+    { "name": "bulbs", "label": "Plain bulbs that may be changed", "hint": "Their names as shown here, with commas between: never a strip, tile or candle. All other lights are only read", "kind": "text", "optional": true }
+  ],
+  "backend": { "run": "lifx.exe" }
+}

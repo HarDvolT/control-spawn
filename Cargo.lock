@@ -3189,6 +3189,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lifx"
+version = "0.1.0"
+dependencies = [
+ "cs-plugin-host",
+ "cs-plugin-protocol",
+ "cs-plugin-sdk",
+ "proptest",
+ "semver",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
