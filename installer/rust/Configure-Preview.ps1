@@ -246,6 +246,38 @@ function Restore-Previous {
     Write-Host 'The earlier version runs again. Open Control Spawn Preview from the Start menu.'
 }
 
+# The account's profile holds what Windows keeps for the boxed plugins, and the key for the locked passwords. After the
+# service has ended, Windows can hold on to it for a while.
+function Remove-Profile([string]$Sid) {
+    $left = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
+    if (!$left) { return }
+    $folder = $left.LocalPath
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance
+            # Windows' record of it can go while its files stay.
+            if (Test-Path -LiteralPath $folder) { throw "$folder is still there." }
+            Write-Host "The service's profile was gone after $([int]$clock.Elapsed.TotalSeconds) s."
+            return
+        } catch {
+            if ($clock.Elapsed.TotalSeconds -ge 60) { Write-Warning "The service's profile stays: $_"; break }
+        }
+        Start-Sleep -Seconds 1
+    }
+    # Who holds it: "Loaded" means Windows itself, with the account's registry. Else a program with a file open.
+    try {
+        $left = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
+        $loaded = if ($left) { $left.Loaded } else { 'no record of it any more' }
+        Write-Host "It is in $folder, Loaded: $loaded. Files in use:"
+        $shown = 0
+        foreach ($file in Get-ChildItem -LiteralPath $folder -Recurse -Force -File -ErrorAction SilentlyContinue) {
+            try { [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'None').Dispose() }
+            catch { Write-Host "$($file.FullName): $($_.Exception.InnerException.Message)"; if (++$shown -ge 10) { break } }
+        }
+    } catch { Write-Warning "Could not look into it: $_" }
+}
+
 function Uninstall-Core {
     $sid = $null
     if ($null -ne (Get-ServiceFolder)) { $sid = Get-CoreSid }
@@ -255,13 +287,7 @@ function Uninstall-Core {
         # 1072: marked for deletion already. Windows removes it when the last window on it closes.
         if ($LASTEXITCODE -notin 0, 1072) { throw "sc.exe delete $serviceName failed ($LASTEXITCODE)." }
     }
-    # The account's profile holds what Windows keeps for the boxed plugins. It can take a moment to be let go.
-    if ($sid) {
-        for ($try = 1; $try -le 15; $try++) {
-            try { Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance; break }
-            catch { if ($try -eq 15) { Write-Warning "The service's profile stays: $_" } else { Start-Sleep -Seconds 1 } }
-        }
-    }
+    if ($sid) { Remove-Profile $sid }
     # Settings and typed-in keys of the preview. Nothing of today's app is in here.
     Remove-Folder $dataRoot
 }

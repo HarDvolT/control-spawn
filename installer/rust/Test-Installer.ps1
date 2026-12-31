@@ -89,6 +89,7 @@ public static class Token {
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr info, int length, out int needed);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool LookupPrivilegeName(string system, IntPtr luid, StringBuilder name, ref int length);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     public static string[] Privileges(int pid) {
         IntPtr process = OpenProcess(0x1000, false, pid), token;
         if (process == IntPtr.Zero || !OpenProcessToken(process, 8, out token)) throw new Win32Exception();
@@ -102,6 +103,10 @@ public static class Token {
             if (!LookupPrivilegeName(null, IntPtr.Add(info, 4 + i * 12), name, ref length)) throw new Win32Exception();
             names[i] = name.ToString();
         }
+        // Left open, they could keep the account signed in, and its profile with it.
+        Marshal.FreeHGlobal(info);
+        CloseHandle(token);
+        CloseHandle(process);
         return names;
     }
 }
@@ -206,6 +211,7 @@ try {
 
     Write-Host '== uninstall'
     $sid = (New-Object Security.Principal.NTAccount($account)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $profileFolder = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").LocalPath
     Start-Process -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$Setups\uninstall.log" -Wait
     # The uninstaller goes on in a copy of itself, which may take a moment longer.
     for ($try = 0; $try -lt 60 -and (Test-Path $app); $try++) { Start-Sleep -Seconds 1 }
@@ -216,6 +222,7 @@ try {
     Assert (!(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5B0E8C2A-9D47-4F16-A3C1-7E2B6D94F058}_is1')) 'it is off the list of installed programs'
     Assert (!(Get-Process -Name (@('controlspawn-core', 'ControlSpawn-Preview') + $plugins) -ErrorAction SilentlyContinue)) 'nothing of it runs'
     Assert (!(Get-CimInstance Win32_UserProfile -Filter "SID='$sid'")) "the service account's profile is gone"
+    Assert (!(Test-Path -LiteralPath $profileFolder)) "and so are its files, with the key for the locked passwords ($profileFolder)"
 
     Write-Host '== today''s app'
     $after = @(Get-StandIn)
