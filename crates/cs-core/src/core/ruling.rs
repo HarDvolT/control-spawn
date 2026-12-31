@@ -75,6 +75,25 @@ impl Ruling {
         self.journal.lights.as_mut().map(|lit| &mut lit.before)
     }
 
+    pub(super) fn held(&self, lamp: &DeviceId) -> Option<&Held> {
+        self.journal.lamps.get(lamp)
+    }
+
+    pub(super) fn hold_again(&mut self, lamp: &DeviceId, held: Option<Held>) {
+        match held {
+            Some(held) => drop(self.journal.lamps.insert(lamp.clone(), held)),
+            None => drop(self.journal.lamps.remove(lamp)),
+        }
+    }
+
+    pub(super) fn lit(&self) -> Option<&Lit> {
+        self.journal.lights.as_ref()
+    }
+
+    pub(super) fn lit_again(&mut self, lit: Option<Lit>) {
+        self.journal.lights = lit;
+    }
+
     fn programs(&mut self, now: Moment) -> Option<Vec<String>> {
         let needed = self.list().iter().any(|r| r.enabled && matches!(r.when, When::GameRuns | When::ProgramRuns(_)));
         if !needed {
@@ -417,7 +436,7 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -436,7 +455,7 @@ mod tests {
     use crate::store::Vault;
 
     const DAY: u64 = 24 * 3600;
-    const NOON: u64 = 10 * DAY + 12 * 3600;
+    pub(crate) const NOON: u64 = 10 * DAY + 12 * 3600;
 
     struct World {
         unix: u64,
@@ -446,14 +465,14 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct Pretend(Arc<Mutex<World>>);
+    pub(crate) struct Pretend(Arc<Mutex<World>>);
 
     impl Pretend {
-        fn at(unix: u64) -> Self {
+        pub(crate) fn at(unix: u64) -> Self {
             let world = World { unix, locked: Some(false), programs: Some(Vec::new()), readings: BTreeMap::new() };
             Self(Arc::new(Mutex::new(world)))
         }
-        fn lock(&self, locked: bool) {
+        pub(crate) fn lock(&self, locked: bool) {
             self.0.lock().unwrap().locked = Some(locked);
         }
         fn run(&self, names: &[&str]) {
@@ -498,10 +517,10 @@ mod tests {
     fn plugin() -> PluginId {
         "com.example.lamp".parse().unwrap()
     }
-    fn lamp() -> DeviceId {
+    pub(crate) fn lamp() -> DeviceId {
         plugin().device("1").unwrap()
     }
-    fn dimmed(brightness: f64) -> LightsLook {
+    pub(crate) fn dimmed(brightness: f64) -> LightsLook {
         LightsLook { brightness, ..LightsLook::default() }
     }
     fn scene(name: &str, brightness: u8, pc: f64) -> cs_ipc::core::Scene {
@@ -512,13 +531,13 @@ mod tests {
             lamps: SceneLamps { all: Some(lamps), own: BTreeMap::new() },
         }
     }
-    fn rule(id: &str, when: Value, action: Value, then: Value) -> Rule {
+    pub(crate) fn rule(id: &str, when: Value, action: Value, then: Value) -> Rule {
         serde_json::from_value(json!({ "id": id, "enabled": true, "when": when, "do": action, "then": then })).unwrap()
     }
-    fn locked_dims() -> Rule {
+    pub(crate) fn locked_dims() -> Rule {
         rule("r", json!("pcLocked"), json!({ "scene": "Dim" }), json!("goBackWhenItEnds"))
     }
-    fn set_lamp(percent: u8) -> Value {
+    pub(crate) fn set_lamp(percent: u8) -> Value {
         json!({ "set": { "device": "com.example.lamp:1", "brightness": percent } })
     }
     fn done() -> DeviceEvent {
@@ -526,14 +545,14 @@ mod tests {
     }
 
     /// A core with one lamp that is on, and the PC's memory lights. No plugin runs: the hub hears what one would say.
-    struct Pc {
-        core: Core,
+    pub(crate) struct Pc {
+        pub(crate) core: Core,
         world: Pretend,
         seconds: u64,
     }
 
     impl Pc {
-        fn new(world: &Pretend, folder: Option<&PathBuf>, brightness: u8) -> Self {
+        pub(crate) fn new(world: &Pretend, folder: Option<&PathBuf>, brightness: u8) -> Self {
             let (mut core, _) = Core::new();
             core.colour_memory_too();
             if let Some(folder) = folder {
@@ -555,7 +574,7 @@ mod tests {
             pc
         }
 
-        fn add(&mut self, local: &str, capabilities: Vec<CapabilityKind>, brightness: u8) {
+        pub(crate) fn add(&mut self, local: &str, capabilities: Vec<CapabilityKind>, brightness: u8) {
             let device = plugin().device(local).unwrap();
             let state = serde_json::from_value(json!({ "on": true, "brightness": brightness })).unwrap();
             for event in [
@@ -567,28 +586,28 @@ mod tests {
             }
         }
 
-        fn save(&mut self, rule: Rule) {
+        pub(crate) fn save(&mut self, rule: Rule) {
             self.ask(Ask::SaveRule(RuleSave { rule })).unwrap();
         }
-        fn ask(&mut self, ask: Ask) -> Result<Value, RpcError> {
+        pub(crate) fn ask(&mut self, ask: Ask) -> Result<Value, RpcError> {
             let (answer, mut answered) = oneshot::channel();
             self.core.asked(ask, answer);
             answered.try_recv().unwrap()
         }
-        fn tick(&mut self, seconds: u64) {
+        pub(crate) fn tick(&mut self, seconds: u64) {
             self.seconds += seconds;
             self.world.0.lock().unwrap().unix += seconds;
             self.core.run_rules(Duration::from_secs(self.seconds));
         }
 
         /// What the lamp should show.
-        fn wanted(&self) -> Option<u8> {
+        pub(crate) fn wanted(&self) -> Option<u8> {
             let devices = self.core.hub.snapshot().devices;
             let found = devices.iter().find(|d| d.id == lamp()).unwrap();
             found.wanted.brightness.map(|b| b.get())
         }
         /// Everything that would go out now.
-        fn sent(&mut self) -> Vec<(DeviceId, LightState)> {
+        pub(crate) fn sent(&mut self) -> Vec<(DeviceId, LightState)> {
             let now = Duration::from_secs(self.seconds);
             let mut sent = Vec::new();
             while let Some(change) = self.core.hub.next_change(now) {
@@ -605,7 +624,7 @@ mod tests {
         fn state(&self, id: &str) -> RuleNow {
             self.seen(id).state
         }
-        fn pc_lights(&self) -> f64 {
+        pub(crate) fn pc_lights(&self) -> f64 {
             self.core.chosen.look.brightness
         }
     }

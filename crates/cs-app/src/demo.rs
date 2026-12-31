@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cs_ipc::core::{self, Device, Field, Filled, Plugin, PluginState, Snapshot};
+use cs_ipc::core::{self, Ask, Device, Field, Filled, Plugin, PluginState, Snapshot};
 use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Switch, Zone as LightZone, Zones};
 use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
@@ -186,6 +186,7 @@ pub fn state(scene: &str) -> State {
         health: Health { mock: true, handback: Some("Armed".into()), ..Health::default() },
         core: Some(plugins()),
         rules: Some(rules(PRETEND_RULES)),
+        clock: None,
     };
     pc.history = Arc::new(readings(&pc, WEEK));
     pc
@@ -239,6 +240,24 @@ pub fn turn_off(state: &mut State, plug: &DeviceId) {
     }
 }
 
+/// What the core does with a rule that was saved or deleted. No pretend rule ever runs.
+pub fn change_rules(state: &mut State, ask: &Ask) {
+    let Some(list) = &mut state.rules else { return };
+    match ask {
+        Ask::SaveRule(save) => {
+            let new = SeenRule { rule: save.rule.clone(), last: Last::NotYet };
+            match list.rules.iter_mut().find(|seen| seen.rule.id == new.rule.id) {
+                // Switching it on or off leaves what it did.
+                Some(old) if (Rule { enabled: old.rule.enabled, ..new.rule.clone() }) == old.rule => old.rule = new.rule,
+                Some(old) => *old = new,
+                None => list.rules.push(new),
+            }
+        }
+        Ask::DeleteRule(gone) => list.rules.retain(|seen| seen.rule.id != gone.id),
+        _ => {}
+    }
+}
+
 /// How many pretend rules differ from each other.
 const PRETEND_RULES: usize = 9;
 
@@ -258,7 +277,9 @@ pub fn rules(count: usize) -> RuleList {
         let id = format!("r{}", i + 1).parse().ok()?;
         Some(SeenRule { rule: Rule { id, ..seen.rule.clone() }, last: seen.last.clone() })
     });
-    RuleList { rules: rules.collect(), names }
+    let lamps = [(DESK, "Desk lamp"), (ROOM, "Room lamp"), (FLOOR, "Floor lamp")];
+    let lamps = lamps.into_iter().filter_map(|(id, name)| Some((id.parse().ok()?, name.to_owned())));
+    RuleList { rules: rules.collect(), names, scenes: SCENES.map(str::to_owned).to_vec(), lamps: lamps.collect() }
 }
 
 const DESK: &str = "com.controlspawn.yeelight:pretend-desk";
@@ -391,7 +412,7 @@ fn plugins() -> Snapshot {
         plugins: plugins.into_iter().flatten().collect(),
         // The window has no scene buttons yet.
         scenes: Vec::new(),
-        // Nor does its Rules page read the core's rules yet.
+        // The pretend PC has rules of its own.
         rules: Vec::new(),
         lights: Some(core::Lights {
             from_scene: Default::default(),
@@ -408,6 +429,7 @@ fn plugins() -> Snapshot {
                 .into_iter()
                 .collect(),
         }),
+        undo: None,
     }
 }
 
@@ -459,6 +481,23 @@ fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
 mod tests {
     use super::*;
     use crate::devices;
+
+    #[test]
+    fn pretend_rules_can_be_made_switched_and_deleted() {
+        let mut pc = state("Gaming");
+        let save = |pc: &mut State, rule: Rule| change_rules(pc, &Ask::SaveRule(core::RuleSave { rule }));
+        let list = |pc: &State| pc.rules.clone().unwrap().rules;
+        let first = list(&pc)[0].clone();
+        assert_ne!(first.last, Last::NotYet);
+        save(&mut pc, Rule { enabled: false, ..first.rule.clone() });
+        assert_eq!((list(&pc).len(), list(&pc)[0].rule.enabled, &list(&pc)[0].last), (9, false, &first.last));
+        save(&mut pc, Rule { then: WhenOver::Stay, ..first.rule.clone() });
+        assert_eq!((list(&pc).len(), &list(&pc)[0].last), (9, &Last::NotYet));
+        save(&mut pc, Rule { id: "new".parse().unwrap(), ..first.rule.clone() });
+        assert_eq!((list(&pc).len(), list(&pc)[9].rule.id.as_str()), (10, "new"));
+        change_rules(&mut pc, &Ask::DeleteRule(core::RuleName { id: first.rule.id.clone() }));
+        assert!(list(&pc).len() == 9 && list(&pc).iter().all(|seen| seen.rule.id != first.rule.id));
+    }
 
     #[test]
     fn the_pretend_plug_goes_off_and_stays_off() {

@@ -9,9 +9,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, By, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
+use cs_ipc::core::{self as wire, By, CanUndo, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
 use cs_ipc::rpc::RpcError;
-use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
+use cs_model::control::{Asked, Control, Moment, Source, Tier, Tone, Until, Want};
 use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};
 use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
@@ -38,6 +38,7 @@ pub struct Hub {
     offered: Vec<wire::Connector>,
     scenes: Vec<Scene>,
     rules: Vec<SeenRule>,
+    undo: Option<CanUndo>,
     changed: bool,
     told: Snapshot,
 }
@@ -209,6 +210,39 @@ impl Hub {
         }
     }
 
+    /// What the user can take back. The hub only passes it on.
+    pub fn can_undo(&mut self, undo: Option<CanUndo>) {
+        if self.undo != undo {
+            self.undo = undo;
+            self.changed = true;
+        }
+    }
+
+    /// It is there, and nothing but a lamp.
+    pub fn is_lamp(&self, device: &DeviceId) -> bool {
+        self.devices.get(device).is_some_and(Known::is_lamp)
+    }
+
+    /// What the device should show, and what it says it shows.
+    pub fn values(&self, device: &DeviceId) -> (Want, Want) {
+        let shows = self.devices.get(device).map(|known| want(&known.shows)).unwrap_or_default();
+        (wanted(&self.control, device), shows)
+    }
+
+    pub fn asked_of(&self, device: &DeviceId) -> Asked {
+        self.control.asked_of(device)
+    }
+
+    /// The user takes a change back. `shown` is what the lamp had where nobody had asked anything. It goes under everything
+    /// else, as in [`Hub::rest_on`]: as a change by hand it would beat the next rule.
+    pub fn put_back(&mut self, device: &DeviceId, asked: Asked, shown: Want, now: Moment) {
+        let before = wanted(&self.control, device);
+        self.control.put_back(device, asked);
+        self.control.ask(device.clone(), shown, Source::Default, Until::SourceEnds);
+        self.asks_what_shows(device, &before, now);
+        self.changed = true;
+    }
+
     /// The lamps a rule may touch: never a plug or an appliance. One that is offline counts too. One that never said
     /// what it shows doesn't yet, because then nobody could give that back to it.
     pub fn rule_lamps(&self) -> impl Iterator<Item = &DeviceId> {
@@ -306,20 +340,28 @@ impl Hub {
 
     /// The scene, or whatever else is below the user's own change, shows again.
     pub fn give_back(&mut self, device: &DeviceId, now: Moment) -> Result<(), RpcError> {
-        let Some(known) = self.devices.get_mut(device) else { return Err(gone()) };
+        if !self.devices.contains_key(device) {
+            return Err(gone());
+        }
         let before = wanted(&self.control, device);
         if self.control.give_back(device) {
-            // What shows now is as much the user's wish as a click.
-            let after = wanted(&self.control, device);
-            let new = Want {
-                on: after.on.filter(|_| after.on != before.on),
-                brightness: after.brightness.filter(|_| after.brightness != before.brightness),
-                tone: after.tone.filter(|_| after.tone != before.tone),
-            };
-            known.asks(&new, now);
+            self.asks_what_shows(device, &before, now);
             self.changed = true;
         }
         Ok(())
+    }
+
+    /// After the user gave a lamp back or took a change back: what shows now is as much their wish as a click.
+    fn asks_what_shows(&mut self, device: &DeviceId, before: &Want, now: Moment) {
+        let after = wanted(&self.control, device);
+        let new = Want {
+            on: after.on.filter(|_| after.on != before.on),
+            brightness: after.brightness.filter(|_| after.brightness != before.brightness),
+            tone: after.tone.filter(|_| after.tone != before.tone),
+        };
+        if let Some(known) = self.devices.get_mut(device) {
+            known.asks(&new, now);
+        }
     }
 
     /// The name of a plug that can be told to go off now. The hub keeps no wish for a plug, so nothing is ever sent
@@ -565,8 +607,8 @@ impl Hub {
             setup: plugin.setup.clone(),
         });
         let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
-        let (scenes, rules) = (self.scenes.clone(), self.rules.clone());
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules }
+        let (scenes, rules, undo) = (self.scenes.clone(), self.rules.clone(), self.undo.clone());
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo }
     }
 }
 
@@ -848,7 +890,7 @@ fn other<T: Copy + PartialEq>(new: Option<T>, old: Option<T>, told: Option<T>) -
 }
 
 /// A lamp that names a colour and a white shows the colour: the white is what it remembers.
-fn want(light: &LightState) -> Want {
+pub fn want(light: &LightState) -> Want {
     let tone = light.color.map(Tone::Color).or(light.kelvin.map(Tone::White));
     Want { on: light.on, brightness: light.brightness, tone }
 }

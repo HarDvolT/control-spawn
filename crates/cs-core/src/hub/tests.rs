@@ -358,6 +358,21 @@ fn a_click_that_hasn_t_gone_out_beats_the_lamp_s_first_words() {
 }
 
 #[test]
+fn a_change_taken_back_while_the_lamp_is_away_reaches_it() {
+    let mut room = Room::new();
+    let (asked, shown) = (room.hub.asked_of(&lamp(1)), room.hub.values(&lamp(1)).1);
+    room.wish(dim(20));
+    room.next().unwrap();
+    room.arrived();
+    room.shows(json!({ "on": true, "brightness": 20, "color": "#FF0000" }));
+    room.health(HealthState::Offline);
+    room.hub.put_back(&lamp(1), asked, shown, room.now);
+    room.online();
+    room.shows(json!({ "on": true, "brightness": 20, "color": "#FF0000" }));
+    assert_eq!(room.next(), Some(json!({ "brightness": 50 })));
+}
+
+#[test]
 fn what_the_rules_give_back_before_the_lamp_speaks_is_sent_unless_somebody_changed_it() {
     for (brightness, sent) in [(50, true), (70, false)] {
         let mut room = Room::new();
