@@ -1,6 +1,6 @@
 # Control Spawn 2: the Rust plan
 
-Status: plan, 2026-12-30. The ground work is written: the shared types and messages, the part that runs plugins (`cs-plugin-host`), the kit for plugin authors (`cs-plugin-sdk`) and the Yeelight plugin. They work together in tests, against a pretend lamp. The sandbox (`cs-win`) passes its tests on GitHub's Windows machine, with a test program inside it. The new window (`cs-app`) has its Home, Lighting, Devices and Plugins pages. They show what today's service knows. The core (`cs-core`) runs the plugins and decides who controls a lamp. For now it is a program that the window starts, not a service. No real lamp was tried, and nothing in it touches fans. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
+Status: plan, 2026-12-30. The ground work is written: the shared types and messages, the part that runs plugins (`cs-plugin-host`), the kit for plugin authors (`cs-plugin-sdk`) and the Yeelight plugin. They work together in tests, against a pretend lamp. A WLED plugin for one light strip is written too, and was only tried against a pretend strip. The sandbox (`cs-win`) passes its tests on GitHub's Windows machine, with a test program inside it. The new window (`cs-app`) has its Home, Lighting, Devices and Plugins pages. They show what today's service knows. The core (`cs-core`) runs the plugins and decides who controls a lamp. For now it is a program that the window starts, not a service. No real lamp was tried, and nothing in it touches fans. The plan moves the app, the services, sensors, fan control and FanGuard from C# to Rust, one stage at a time, with a plugin system for the PC's lights, lamps, the fryer, the router and gear on the desk. The goal: an app open to everyone, that each person makes fit their own PC and gadgets.
 
 **Fan safety comes first.** Fan control is verified on one board only, the ASUS ROG STRIX B850-F GAMING WIFI, and only in C#. In Rust it counts as unverified until the live tests pass on that PC.
 
@@ -10,6 +10,7 @@ Status: plan, 2026-12-30. The ground work is written: the shared types and messa
 | [fans.md](fans.md) | Sensors, fan logic, BIOS handback, live tests L0 to L8 |
 | [core-and-plugins.md](core-and-plugins.md) | Services, pipes, who's in control, rules, plugin sandbox, SDK, handover from C# |
 | [lighting.md](lighting.md) | The PC's lights as plugins: OpenRGB first, then our own, one driver for each device |
+| [first-plugin.md](first-plugin.md) | Write your first plugin, and test it |
 | [peripherals.md](peripherals.md) | Mice, keyboards, headsets: what the app draws, USB access, safety, brands in order |
 | [other-pcs.md](other-pcs.md) | What works on any PC, readings, verified boards, the picture of the user's PC, plugins from others |
 | [app.md](app.md) | UI toolkit, 3D scene, design system, UX rules, budgets |
