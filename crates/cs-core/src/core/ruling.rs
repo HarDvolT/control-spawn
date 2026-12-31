@@ -712,6 +712,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rule_that_came_and_went_while_the_lamp_was_away_overrules_nobody() {
+        let world = Pretend::at(NOON);
+        let mut pc = Pc::new(&world, None, 50);
+        pc.save(rule("r", json!("pcLocked"), set_lamp(5), json!("goBackWhenItEnds")));
+        pc.tick(1);
+        pc.core.start_scene("Bright").unwrap();
+        assert_eq!(pc.sent().len(), 1);
+        pc.shows(90);
+        pc.health(HealthState::Offline);
+        for locked in [true, false] {
+            world.lock(locked);
+            pc.tick(1);
+        }
+        pc.health(HealthState::Online);
+        // Somebody dimmed it at the lamp itself.
+        pc.shows(40);
+        assert_eq!((pc.sent(), pc.wanted()), (vec![], Some(40)));
+    }
+
+    #[test]
     fn a_lamp_that_was_away_when_its_rule_ended_gets_back_what_nobody_changed() {
         for (scene_below, shows, gets) in [(false, 10, Some(50)), (true, 10, Some(90)), (false, 70, None), (true, 70, None)] {
             let world = Pretend::at(NOON);
