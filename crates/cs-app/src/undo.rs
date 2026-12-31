@@ -1,12 +1,10 @@
 //! Ten seconds to take back a change of a look, a lamp or a scene.
 //!
-//! There is no way in here to say anything about a plug or about heat: [`Revert`] only knows lights. A lamp that can also
-//! cut the power or heat isn't offered at all.
+//! Only on the pretend PC. The core will take its own changes back: only it knows whether a rule, the wall switch or
+//! another app was there in between, and whether the lamp is still one. There is no way in here to say anything about a
+//! plug or about heat: [`Revert`] only knows lights.
 
 use std::time::{Duration, Instant};
-
-use cs_ipc::core::{self as wire, Ask, By, EveryPart, PartLook};
-use cs_model::{LightSet, LightState};
 
 use crate::demo;
 use crate::devices::{self, LampChange, Which};
@@ -16,13 +14,12 @@ use crate::state::{Lamp, Lighting, State};
 
 pub const FOR: Duration = Duration::from_secs(10);
 
-/// How a change is taken back. The first three are the pretend PC's, the last goes to the core.
+/// How a change is taken back.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Revert {
     Lighting(Box<Lighting>),
     Lamp { at: usize, before: Box<Lamp> },
     Scene(Box<State>),
-    Core(Vec<Ask>),
 }
 
 /// One change that can be taken back.
@@ -70,20 +67,13 @@ impl Undo {
         self.offer.take().map(|(step, _)| step.revert)
     }
 
-    /// The core went away or said no. What would have gone to it is not offered any more.
-    pub fn forget_core(&mut self) {
-        if matches!(&self.offer, Some((Step { revert: Revert::Core(_), .. }, _))) {
-            self.offer = None;
-        }
-    }
-
     pub fn clear(&mut self) {
         self.offer = None;
     }
 }
 
-/// Takes it back on the pretend PC, or says what to ask the core.
-pub fn apply(revert: Revert, state: &mut State) -> Vec<Ask> {
+/// Takes it back.
+pub fn apply(revert: Revert, state: &mut State) {
     match revert {
         Revert::Lighting(before) => {
             state.lighting = *before;
@@ -103,9 +93,7 @@ pub fn apply(revert: Revert, state: &mut State) -> Vec<Ask> {
                 (state.fan_mode, state.fans) = (before.fan_mode, before.fans);
             }
         }
-        Revert::Core(asks) => return asks,
     }
-    Vec::new()
 }
 
 /// A scene of the pretend PC. None when it changed nothing.
@@ -120,7 +108,7 @@ pub fn scene(before: &State, after: &State, name: &str) -> Option<Step> {
 
 /// A change on the Lighting page, of one part or with `None` of the whole PC. Without a change the part's own look is
 /// thrown away.
-pub fn look(before: &State, part: Option<Light>, change: Option<&Change>, pretend: bool) -> Option<Step> {
+pub fn look(before: &State, part: Option<Light>, change: Option<&Change>) -> Option<Step> {
     let lighting = &before.lighting;
     let own = part.and_then(|part| lighting::own(lighting, part));
     let any_own = PARTS.iter().any(|part| lighting::own(lighting, *part).is_some());
@@ -148,33 +136,14 @@ pub fn look(before: &State, part: Option<Light>, change: Option<&Change>, preten
             (field, format!("{what} of {name} changed{parts}."))
         }
     };
-    let revert = if pretend {
-        Revert::Lighting(Box::new(lighting.clone()))
-    } else {
-        Revert::Core(core_looks(before.core.as_ref()?.lights.as_ref()?, part))
-    };
+    let revert = Revert::Lighting(Box::new(lighting.clone()));
     Some(Step { key: format!("look {name} {field}"), line, revert })
 }
 
-/// What puts the core's looks back as they are now.
-fn core_looks(lights: &wire::Lights, part: Option<Light>) -> Vec<Ask> {
-    let own = |part| Ask::SetPart(PartLook { part, look: lights.own.get(&part).cloned() });
-    match part {
-        Some(part) => vec![own(lighting::named(part))],
-        // Every part first, then each look of its own again.
-        None => {
-            let every = Ask::SetEveryPart(EveryPart { look: lights.look.clone() });
-            std::iter::once(every).chain(lights.own.keys().map(|part| own(*part))).collect()
-        }
-    }
-}
-
-/// A change of a lamp. None when it changes nothing, or when nobody knows what it showed before.
+/// A change of a lamp. None when it changes nothing, and for one of the core.
 pub fn lamp(before: &State, device: &devices::Device, change: &LampChange) -> Option<Step> {
     let shown = device.panel.lamp.as_ref()?;
-    if !devices::only_a_lamp(before, &shown.which) {
-        return None;
-    }
+    let Which::Service(at) = &shown.which else { return None };
     let name = &device.row.name;
     let (field, line) = match change {
         LampChange { on: Some(on), .. } => ("power", format!("{name} is {}.", if *on { "on" } else { "off" })),
@@ -183,58 +152,18 @@ pub fn lamp(before: &State, device: &devices::Device, change: &LampChange) -> Op
         LampChange { matches_pc: Some(true), .. } => ("match", format!("{name} follows the PC.")),
         _ => ("match", format!("{name} no longer follows the PC.")),
     };
-    let (key, revert) = match &shown.which {
-        Which::Service(at) => {
-            let was = before.lamps.as_ref()?.get(*at)?;
-            let mut now = was.clone();
-            devices::change(&mut now, change);
-            if now == *was {
-                return None;
-            }
-            (format!("lamp {at} {field}"), Revert::Lamp { at: *at, before: Box::new(was.clone()) })
-        }
-        Which::Core(id) => {
-            let lamp = before.core.as_ref()?.devices.iter().find(|d| d.id == *id)?;
-            (format!("lamp {id} {field}"), Revert::Core(vec![core_lamp(lamp, change)?]))
-        }
-    };
-    Some(Step { key, line, revert })
-}
-
-fn core_lamp(lamp: &wire::Device, change: &LampChange) -> Option<Ask> {
-    // Something else had it, and giving it back shows that again.
-    if !lamp.by_hand && !matches!(lamp.by, None | Some(By::App | By::Outside)) {
-        return Some(Ask::GiveBack { device: lamp.id.clone() });
-    }
-    let (wanted, light) = (&lamp.wanted, &lamp.light);
-    let mut back = LightState::default();
-    if change.on.is_some() {
-        back.on = Some(wanted.on.or(light.on)?);
-    }
-    if change.brightness.is_some() {
-        back.brightness = Some(wanted.brightness.or(light.brightness)?);
-    }
-    if change.colour.is_some() {
-        let tone = if wanted.color.is_some() || wanted.kelvin.is_some() { wanted } else { light };
-        back.color = tone.color;
-        back.kelvin = tone.kelvin.filter(|_| tone.color.is_none());
-        if back.color.is_none() && back.kelvin.is_none() {
-            return None;
-        }
-    }
-    if back == LightState::default() {
-        return None;
-    }
-    Some(Ask::SetLight { device: lamp.id.clone(), set: LightSet::new(back).ok()? })
+    let was = before.lamps.as_ref()?.get(*at)?;
+    let mut now = was.clone();
+    devices::change(&mut now, change);
+    let revert = Revert::Lamp { at: *at, before: Box::new(was.clone()) };
+    (now != *was).then(|| Step { key: format!("lamp {at} {field}"), line, revert })
 }
 
 #[cfg(test)]
 mod tests {
-    use cs_ipc::core::{LightPart, LightsLook};
     use serde_json::json;
 
     use super::*;
-    use crate::scene::Rgb;
 
     fn paint(color: &str) -> Change {
         Change { color: Some(color.into()), ..Change::default() }
@@ -247,7 +176,7 @@ mod tests {
     #[test]
     fn it_lasts_ten_seconds_and_works_once() {
         let state = demo::state("Gaming");
-        let step = look(&state, None, Some(&paint("#0000FF")), true).unwrap();
+        let step = look(&state, None, Some(&paint("#0000FF"))).unwrap();
         let start = Instant::now();
         let mut undo = Undo::default();
         undo.offer(step.clone(), start);
@@ -274,7 +203,7 @@ mod tests {
             undo.offer(lamp(&state, &device, &dim(brightness)).unwrap(), start + Duration::from_secs(i as u64));
             devices::change(&mut state.lamps.as_mut().unwrap()[0], &dim(brightness));
         }
-        assert!(apply(undo.take(start + Duration::from_secs(3)).unwrap(), &mut state).is_empty());
+        apply(undo.take(start + Duration::from_secs(3)).unwrap(), &mut state);
         assert_eq!(state.lamps.as_ref().unwrap()[0].brightness, 70);
         // Another control is another change.
         let device = devices::all(&state).remove(lamp_at);
@@ -289,20 +218,20 @@ mod tests {
     fn a_thrown_away_look_comes_back() {
         let mut state = demo::state("Movie");
         let before = state.lighting.clone();
-        let step = look(&state, Some(Light::Pump), None, true).unwrap();
+        let step = look(&state, Some(Light::Pump), None).unwrap();
         assert_eq!(step.line, "Pump follows the whole PC.");
         lighting::follow(&mut state.lighting, Light::Pump);
         assert_ne!(state.lighting, before);
         apply(step.revert, &mut state);
         assert_eq!(state.lighting, before);
 
-        let every = look(&state, None, Some(&paint("#000009")), true).unwrap();
+        let every = look(&state, None, Some(&paint("#000009"))).unwrap();
         assert!(every.line.ends_with("The parts' own looks are gone."), "{}", every.line);
         lighting::change(&mut state.lighting, None, &paint("#000009"));
         apply(every.revert, &mut state);
         assert_eq!(state.lighting, before);
-        assert_eq!(look(&demo::state("Gaming"), Some(Light::Pump), None, true), None);
-        assert_eq!(look(&demo::state("Gaming"), None, Some(&paint("#FF5A1F")), true), None);
+        assert_eq!(look(&demo::state("Gaming"), Some(Light::Pump), None), None);
+        assert_eq!(look(&demo::state("Gaming"), None, Some(&paint("#FF5A1F"))), None);
     }
 
     #[test]
@@ -321,60 +250,12 @@ mod tests {
     }
 
     #[test]
-    fn the_core_is_asked_for_what_it_had() {
+    fn a_lamp_of_the_core_is_not_offered_here() {
         let mut state = demo::state("Gaming");
-        let lights = state.core.as_mut().and_then(|core| core.lights.as_mut()).unwrap();
-        let blue = LightsLook { color: "#0000FF".parse().unwrap(), ..LightsLook::default() };
-        lights.own.insert(LightPart::Pump, blue.clone());
-        lighting::use_core(&mut state);
-        let green = paint("#00FF00");
-        let part = |part, look| Ask::SetPart(PartLook { part, look });
-
-        let card = look(&state, Some(Light::Card), Some(&green), false).unwrap();
-        assert_eq!(card.revert, Revert::Core(vec![part(LightPart::GraphicsCard, None)]));
-        let every = look(&state, None, Some(&green), false).unwrap();
-        let back = Ask::SetEveryPart(EveryPart { look: LightsLook::default() });
-        assert_eq!(every.revert, Revert::Core(vec![back, part(LightPart::Pump, Some(blue))]));
-
-        let mut undo = Undo::default();
-        undo.offer(every, Instant::now());
-        undo.forget_core();
-        assert_eq!(undo.line(), "");
-    }
-
-    #[test]
-    fn a_lamp_that_also_switches_power_or_heats_is_not_offered() {
-        for (more, offered) in [(None, true), (Some("switch@1"), false), (Some("appliance@1"), false)] {
-            let mut state = demo::state("Gaming");
-            let capabilities: Vec<&str> = std::iter::once("light@1").chain(more).collect();
-            let lamp_there = json!({ "id": "com.example.lamp:1", "name": "Heat lamp", "capabilities": capabilities,
-                "health": "online", "light": { "on": true, "brightness": 40 } });
-            state.core.as_mut().unwrap().devices.push(serde_json::from_value(lamp_there).unwrap());
-            let device = devices::all(&state).into_iter().find(|d| d.row.name == "Heat lamp").unwrap();
-            assert!(device.panel.lamp.is_some());
-            for change in [dim(0.1), LampChange { on: Some(false), ..LampChange::default() }] {
-                assert_eq!(lamp(&state, &device, &change).is_some(), offered, "{more:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_lamp_of_the_core_gets_back_only_what_was_changed() {
-        let asked = |more: serde_json::Value, change: LampChange| {
-            let mut device = json!({ "id": "com.example.lamp:1", "name": "Lamp", "capabilities": ["light@1"],
-                "health": "online" });
-            device.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-            core_lamp(&serde_json::from_value(device).unwrap(), &change)
-        };
-        let id: cs_model::DeviceId = "com.example.lamp:1".parse().unwrap();
-        let set = |set: serde_json::Value| Some(Ask::SetLight { device: id.clone(), set: serde_json::from_value(set).unwrap() });
-        let lit = json!({ "light": { "on": true, "brightness": 40, "kelvin": 2700 }, "wanted": { "brightness": 80 } });
-        assert_eq!(asked(lit.clone(), dim(0.1)), set(json!({ "brightness": 80 })));
-        let red = LampChange { colour: Some(Rgb(255, 0, 0)), ..LampChange::default() };
-        assert_eq!(asked(lit, red.clone()), set(json!({ "kelvin": 2700 })));
-        assert_eq!(asked(json!({}), dim(0.1)), None, "nothing is made up");
-        assert_eq!(asked(json!({}), red), None);
-        let ruled = json!({ "by": { "who": "scene", "name": "Night" } });
-        assert_eq!(asked(ruled, dim(0.1)), Some(Ask::GiveBack { device: id.clone() }));
+        let there = json!({ "id": "com.example.lamp:1", "name": "Real lamp", "capabilities": ["light@1"], "health": "online",
+            "light": { "on": true, "brightness": 40 } });
+        state.core.as_mut().unwrap().devices.push(serde_json::from_value(there).unwrap());
+        let device = devices::all(&state).into_iter().find(|d| d.row.name == "Real lamp").unwrap();
+        assert_eq!(lamp(&state, &device, &dim(0.1)), None);
     }
 }

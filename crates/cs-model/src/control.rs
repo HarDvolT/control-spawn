@@ -202,10 +202,9 @@ impl Control {
         self.requests.len() != before
     }
 
-    /// This device isn't a lamp any more, so a scene or a rule may ask nothing of it, not even later. What the user set
-    /// by hand stays.
-    pub fn only_by_hand(&mut self, device: &DeviceId) {
-        self.requests.retain(|r| r.device != *device || r.source.tier() == Tier::Hand);
+    /// This device isn't a lamp any more. Whatever was asked of the lamp, by hand too, isn't meant for what it is now.
+    pub fn forget(&mut self, device: &DeviceId) {
+        self.requests.retain(|r| r.device != *device);
     }
 
     /// Drops requests whose time has passed. True when one was dropped.

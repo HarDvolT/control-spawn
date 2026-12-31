@@ -475,10 +475,6 @@ impl Shown {
 
     /// The core has its own news. The rest stays as it is.
     fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>, link: CoreLink) {
-        if core.is_none() {
-            self.undo().forget_core();
-            self.put_undo(window);
-        }
         *self.core() = core;
         *self.core_link() = link;
         if self.pretends() {
@@ -628,13 +624,8 @@ fn listen_to_undo(window: &MainWindow, shown: &Arc<Shown>) {
         for_take.put_undo(&window);
         let Some(revert) = revert else { return };
         let mut state = for_take.state().clone();
-        let asks = undo::apply(revert, &mut state);
-        if asks.is_empty() {
-            for_take.show(&window, state);
-        }
-        for ask in asks {
-            for_take.ask(ask);
-        }
+        undo::apply(revert, &mut state);
+        for_take.show(&window, state);
     });
     let (weak, shown) = (window.as_weak(), shown.clone());
     window.on_undo_tick(move || {
@@ -686,17 +677,16 @@ fn choose_scene(window: &MainWindow, shown: &Shown, name: &str) {
 fn edit_look(window: &MainWindow, shown: &Shown, part: Option<Light>, change: Option<Change>) {
     let before = shown.state().clone();
     let pretend = shown.pretends();
-    let step = undo::look(&before, part, change.as_ref(), pretend);
     if !pretend {
         if lighting::of_core(&before).is_none() {
             return only_looks(window, "the lights");
         }
         if let Some(ask) = lighting::ask(&before.lighting, part, change.as_ref()) {
-            shown.offer(window, step);
             shown.ask(ask);
         }
         return;
     }
+    let step = undo::look(&before, part, change.as_ref());
     let mut state = before;
     match change {
         Some(change) => lighting::change(&mut state.lighting, part, &change),
@@ -716,10 +706,7 @@ fn change_lamp(window: &MainWindow, shown: &Shown, device: &Device, change: Lamp
     let mut state = shown.state().clone();
     let step = undo::lamp(&state, device, &change);
     let index = match which {
-        Which::Core(device) => {
-            shown.offer(window, step);
-            return shown.ask(Ask::SetLight { device, set: devices::to_core(&change) });
-        }
+        Which::Core(device) => return shown.ask(Ask::SetLight { device, set: devices::to_core(&change) }),
         Which::Service(index) => index,
     };
     if !shown.pretends() {
@@ -1283,12 +1270,7 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
                     core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot), CoreLink::Fine),
                     core::News::Gone => shown.heard_core(&window, None, gone),
                     core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
-                    core::News::Refused(why) => {
-                        // What didn't happen can't be taken back.
-                        shown.undo().forget_core();
-                        shown.put_undo(&window);
-                        window.set_hint(why.into());
-                    }
+                    core::News::Refused(why) => window.set_hint(why.into()),
                 })
                 .is_ok()
         });

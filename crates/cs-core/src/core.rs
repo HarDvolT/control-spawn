@@ -529,6 +529,8 @@ impl Core {
     }
 
     /// The rules that show the scene get its new name too, or neither has it: nobody would know that a rule died of it.
+    /// Should the power go between the two files, the rule names a scene that isn't there and says so. Picking the scene
+    /// again repairs it.
     fn scene_with_new_name(
         &mut self,
         old: &str,

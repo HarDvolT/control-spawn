@@ -929,20 +929,28 @@ mod tests {
     #[test]
     fn a_lamp_that_turns_out_to_be_a_plug_or_an_appliance_gets_nothing_that_was_left_for_it() {
         for other in [CapabilityKind::Switch, CapabilityKind::Appliance] {
-            for picked in [false, true] {
+            for left_by in ["rule", "scene", "hand", "outside"] {
                 let world = Pretend::at(NOON);
                 let mut pc = Pc::new(&world, None, 50);
-                if picked {
-                    pc.core.start_scene("Bright").unwrap();
-                } else {
-                    pc.save(locked_dims());
-                    world.lock(true);
-                    pc.tick(1);
-                    assert_eq!(pc.sent().len(), 1);
-                    world.lock(false);
-                    pc.tick(1);
+                let dim = json!({ "on": true, "brightness": 30 });
+                match left_by {
+                    "rule" => {
+                        pc.save(locked_dims());
+                        world.lock(true);
+                        pc.tick(1);
+                        assert_eq!(pc.sent().len(), 1);
+                        world.lock(false);
+                        pc.tick(1);
+                    }
+                    "scene" => drop(pc.core.start_scene("Bright").unwrap()),
+                    "hand" => pc.core.hub.set(&lamp(), &serde_json::from_value(dim).unwrap()).unwrap(),
+                    _ => {
+                        let state = serde_json::from_value(dim).unwrap();
+                        pc.core.hub.heard(Event::Light { device: lamp(), state }, Duration::from_secs(1));
+                    }
                 }
-                assert_eq!(pc.sent().len(), 1, "{other:?} {picked}");
+                assert_eq!(pc.sent().len(), usize::from(left_by != "outside"), "{other:?} {left_by}");
+                assert!(pc.wanted().is_some(), "{other:?} {left_by}");
                 let health = |pc: &mut Pc, state| {
                     pc.core.hub.heard(Event::Health { device: lamp(), state, reason: None }, Duration::ZERO);
                 };
@@ -952,10 +960,15 @@ mod tests {
                 pc.core.hub.heard(added, Duration::ZERO);
                 health(&mut pc, HealthState::Online);
                 for _ in 0..3 {
-                    assert_eq!(pc.sent(), [], "{other:?} {picked}");
+                    assert_eq!(pc.sent(), [], "{other:?} {left_by}");
                     pc.tick(60);
                 }
                 assert_eq!(pc.wanted(), None);
+                // On its own page the user can still set its light, and an update of its plugin keeps that.
+                let set = serde_json::from_value(json!({ "brightness": 20 })).unwrap();
+                pc.core.hub.set(&lamp(), &set).unwrap();
+                pc.add("1", vec![CapabilityKind::Light, other], 50);
+                assert_eq!((pc.sent().len(), pc.wanted()), (1, Some(20)), "{other:?} {left_by}");
             }
         }
     }
