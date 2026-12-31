@@ -89,9 +89,16 @@ pub fn in_the_room(state: &State) -> Vec<Device> {
     let new = plugged.iter().filter(|d| !taken.contains(&&d.id));
     lamps.extend(new.map(|d| (plugin_lamp(d), None, Which::Core(d.id.clone()))));
     let lamps = lamps.into_iter().enumerate().map(|(i, (shown, name, which))| {
+        let from = match &which {
+            Which::Core(id) => plugged.iter().find(|d| d.id == *id),
+            Which::Service(_) => None,
+        };
         let mut device = lamp(i, &shown, which);
         device.row.name = name.filter(|n| !n.is_empty()).unwrap_or(device.row.name);
-        device
+        match from {
+            Some(from) => hold_back(device, from, reading(&from.light)),
+            None => device,
+        }
     });
     let router = the_router(state);
     lamps.chain(appliances(state)).chain(router).chain(plugs(state)).collect()
@@ -120,7 +127,7 @@ fn plug(device: &wire::Device) -> Device {
         Some(watts) if state.on != Some(false) => format!("{watts} W"),
         _ => words.into(),
     };
-    Device {
+    let shown = Device {
         thing: Thing::Box,
         row: Row { icon: Icon::Plug, name: device.name.clone(), note: String::new(), value, colour: Rgb::DARK, trouble: !here },
         colours: vec![if here { READY } else { Rgb::DARK }],
@@ -133,7 +140,8 @@ fn plug(device: &wire::Device) -> Device {
             plug: (here && state.on != Some(false)).then(|| device.id.clone()),
             ..Panel::default()
         },
-    }
+    };
+    hold_back(shown, device, NOT_SUPPORTED.into())
 }
 
 /// Ours when a plugin reads one of the same name, or when nobody else does.
@@ -182,7 +190,7 @@ fn plugin_appliance(device: &wire::Device) -> Device {
         remaining_minutes: state.minutes_left().map(f64::from),
         warning,
     };
-    appliance(&shown, "Through a plugin")
+    hold_back(appliance(&shown, "Through a plugin"), device, NOT_SUPPORTED.into())
 }
 
 /// Through the plugin when that reads it, or when nobody else does.
@@ -206,7 +214,7 @@ fn the_router(state: &State) -> Option<Device> {
         if ours.health == wire::Health::NeedsSetup {
             device.row.value = "Needs setup".into();
         }
-        return Some(device);
+        return Some(hold_back(device, ours, NOT_SUPPORTED.into()));
     }
     if network.connected == Some(false) {
         (panel.says, device.row.value) = ("No connection to the internet".into(), "No internet".into());
@@ -221,7 +229,8 @@ fn the_router(state: &State) -> Option<Device> {
 pub fn on_the_desk(state: &State) -> Vec<Device> {
     let desk = Place::Devices(Half::Desk);
     let plugged = state.core.iter().flat_map(|core| &core.devices);
-    plugged.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == desk).map(gear).collect()
+    let here = plugged.filter(|d| Place::of(&d.capabilities, d.zones.as_ref().map(|z| z.part), true) == desk);
+    here.map(|d| hold_back(gear(d), d, NOT_SUPPORTED.into())).collect()
 }
 
 fn pc(state: &State) -> Device {
@@ -258,6 +267,34 @@ fn is_here(device: &wire::Device) -> bool {
     matches!(device.health, wire::Health::Online | wire::Health::Slow)
 }
 
+const NOT_SUPPORTED: &str = "Not supported";
+
+/// It answers, but this version can't use it, or not all of it, and its plugin says why.
+fn held_back(device: &wire::Device) -> Option<&str> {
+    device.reason.as_deref().filter(|_| device.health == wire::Health::Unsupported)
+}
+
+/// Such a thing gives its real reason, and offers nothing that would do nothing.
+fn hold_back(mut shown: Device, device: &wire::Device, value: String) -> Device {
+    if let Some(why) = held_back(device) {
+        shown.row.value = value;
+        shown.row.note = why.into();
+        shown.row.trouble = false;
+        shown.panel = Panel { says: why.into(), source: shown.panel.source, ..Panel::default() };
+    }
+    shown
+}
+
+/// What a lamp that is only read says it shows.
+fn reading(light: &LightState) -> String {
+    match (light.on, light.brightness) {
+        (Some(false), _) => "Off".into(),
+        (Some(true), Some(brightness)) => format!("{}%", brightness.get()),
+        (Some(true), None) => "On".into(),
+        (None, _) => NO_READING.into(),
+    }
+}
+
 /// Yeelight's own name for a bulb is Xiaomi's number for it, in hexadecimal. If a bulb ever breaks that, it only shows
 /// up twice.
 fn is_same(device: &wire::Device, lamp: &Lamp) -> bool {
@@ -271,12 +308,15 @@ fn number(device: &wire::Device) -> Option<u32> {
 /// What the user wants counts before what the lamp says: the lamp needs a second to say it, and a slider shouldn't
 /// jump back.
 fn plugin_lamp(device: &wire::Device) -> Lamp {
-    let (wanted, light) = (&device.wanted, &device.light);
+    let read_only = held_back(device).is_some();
+    // What was asked of a lamp that is only read never reached it.
+    let unasked = LightState::default();
+    let (wanted, light) = (if read_only { &unasked } else { &device.wanted }, &device.light);
     let tone = if wanted.color.is_some() || wanted.kelvin.is_some() { wanted } else { light };
     Lamp {
         model: device.model.clone().unwrap_or_else(|| "Lamp".into()),
         name: Some(device.name.clone()),
-        connected: is_here(device),
+        connected: is_here(device) || read_only,
         on: wanted.on.or(light.on).unwrap_or(false),
         brightness: wanted.brightness.or(light.brightness).map_or(100, |b| i32::from(b.get())),
         color: tone.color.map(|c| c.to_string()).unwrap_or_default(),
@@ -521,9 +561,10 @@ mod tests {
     fn the_room_of_the_pretend_pc() {
         let all = all(&demo::state("Gaming"));
         let things: Vec<_> = all.iter().map(|d| d.thing).collect();
-        assert_eq!(things, [Thing::Globe, Thing::Pc, Thing::Stem, Thing::Fryer, Thing::Router]);
+        assert_eq!(things, [Thing::Globe, Thing::Pc, Thing::Stem, Thing::Fryer, Thing::Router, Thing::Box]);
         let says: Vec<_> = all.iter().map(|d| d.panel.says.as_str()).collect();
-        assert_eq!(says, ["Connected", "Gaming scene", "Connected", "Ready", "Connected, fair signal"]);
+        assert_eq!(says, ["Connected", "Gaming scene", "Connected", "Ready", "Connected, fair signal", "On"]);
+        assert_eq!(all.iter().filter(|d| d.panel.plug.is_some()).count(), 1);
         for device in &all {
             assert_eq!(device.colours.len(), device.thing.lights(), "{:?}", device.thing);
         }
@@ -536,7 +577,7 @@ mod tests {
         assert_eq!((desk.len(), desk[0].thing, desk[0].row.value.as_str()), (1, Thing::Mouse, "87%"));
         assert_eq!(desk[0].panel.big, Some(("87".into(), "% battery")));
         assert_eq!(desk[0].colours.len(), Thing::Mouse.lights());
-        assert_eq!(all(&state).len(), 5);
+        assert_eq!(all(&state).len(), 6);
 
         let mouse = &mut state.core.as_mut().unwrap().devices[0];
         (mouse.health, mouse.reason) = (wire::Health::Offline, Some("It's asleep.".into()));
@@ -643,6 +684,59 @@ mod tests {
         let away = room("offline", json!({ "on": true, "watts": 1800 }));
         assert_eq!((away.row.value.as_str(), away.row.trouble), ("Not responding", true));
         assert_eq!((away.panel.big, away.panel.plug), (None, None), "an old reading isn't shown as if it were now");
+    }
+
+    const WHY: &str = "Only read, never changed: it is a ceiling fan.";
+
+    fn unsupported(capability: &str, more: serde_json::Value) -> State {
+        let mut device = json!({ "id": "com.example.thing:1", "name": "Ceiling light", "capabilities": [capability],
+            "health": "unsupported", "reason": WHY });
+        device.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let core = json!({ "devices": [device], "plugins": [] });
+        State { core: Some(serde_json::from_value(core).unwrap()), ..State::default() }
+    }
+
+    #[test]
+    fn a_lamp_that_is_only_read_shows_what_it_says_and_offers_nothing() {
+        // Somebody asked for something else. It never got there.
+        let asked = json!({ "on": false, "brightness": 90 });
+        let lamp = |light| in_the_room(&unsupported("light@1", json!({ "light": light, "wanted": asked }))).remove(0);
+        let on = lamp(json!({ "on": true, "brightness": 40 }));
+        assert_eq!((on.row.value.as_str(), on.row.note.as_str(), on.row.trouble), ("40%", WHY, false));
+        assert_eq!(on.panel, Panel { says: WHY.into(), source: "Through a plugin", ..Panel::default() });
+        assert!(on.colours.iter().all(|c| *c != Rgb::DARK), "it is lit");
+
+        assert_eq!(lamp(json!({ "on": false, "brightness": 40 })).row.value, "Off");
+        assert_eq!(lamp(json!({ "on": true })).row.value, "On");
+        let silent = lamp(json!({}));
+        assert_eq!((silent.row.value.as_str(), silent.colours[0]), (NO_READING, Rgb::DARK), "nothing is made up");
+    }
+
+    #[test]
+    fn anything_else_that_is_unsupported_gives_its_reason_too() {
+        let switch = json!({ "switch": { "on": true, "watts": 50 } });
+        let battery = json!({ "battery": { "percent": 50 } });
+        for (capability, more) in
+            [("switch@1", switch), ("appliance@1", json!({})), ("network@1", json!({})), ("pointer@1", battery)]
+        {
+            let state = unsupported(capability, more);
+            let mut shown = in_the_room(&state);
+            shown.extend(on_the_desk(&state));
+            assert_eq!(shown.len(), 1, "{capability}");
+            let row = &shown[0].row;
+            assert_eq!((row.value.as_str(), row.note.as_str(), row.trouble), (NOT_SUPPORTED, WHY, false), "{capability}");
+            let panel = Panel { says: WHY.into(), source: "Through a plugin", ..Panel::default() };
+            assert_eq!(shown[0].panel, panel, "{capability}");
+        }
+    }
+
+    #[test]
+    fn without_a_reason_it_stays_as_it_was() {
+        let mut state = unsupported("light@1", json!({}));
+        state.core.as_mut().unwrap().devices[0].reason = None;
+        let lamp = in_the_room(&state).remove(0);
+        assert_eq!((lamp.row.value.as_str(), lamp.row.trouble), ("Not responding", true));
+        assert_eq!(lamp.panel.lamp, None);
     }
 
     #[test]

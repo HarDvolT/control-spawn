@@ -238,8 +238,10 @@ These are budgets, not measurements. L4 measures them. A bus lock stuck for long
 
 **What nothing covers.** If the guardian and FanGuard both *freeze* at the same moment, the fans keep their last speed and the pump stays at 100%. If both *die*, Windows starts the service again after 5 s and rule 9 restores the BIOS values.
 
+**Waits.** After an error the guardian waits 1, 2, 4 and so on up to 30 s, but 5 s at most while speeds of an earlier run may still be on the chip.
+
 **FanGuard's messages.** `beat` and `stop` as today, the answer to a beat, plus two:
-- `armed`, sent before the first fan write. The 3 s rule counts only while armed.
+- `armed`, sent before the first fan write, also before restoring what an earlier run left. The 3 s rule counts only while armed.
 - `released`, sent after a handback that was read back. So a guardian that waits to try again isn't killed. In C# today it is killed after 3 s of waiting, which is safe but needless.
 - On `stop` or closed stdin, armed or not, FanGuard compares the chip with the baseline and restores if they differ.
 

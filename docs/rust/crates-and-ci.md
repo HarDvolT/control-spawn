@@ -149,6 +149,8 @@ Pull requests go into `main`. The owner merges and releases. The C# build and te
 
 Snapshot changes fail by default on CI (insta). Scheduled: nightly `cargo deny check advisories`; weekly long fuzz and a build-twice hash compare.
 
+**The preview's installer** is a script of its own, `installer/rust/ControlSpawnPreview.iss`, and leaves `ControlSpawn.iss` alone. Its job in `rust.yml` builds it with `/DCI_BUILD` and runs `installer/rust/Test-Installer.ps1`, with a pretend `ControlSpawn` service that has to stay as it was. It doesn't use `cargo auditable` yet.
+
 **`CI_BUILD`.** Setup refuses to run on Windows Server (`installer/ControlSpawn.iss:66`), and `windows-2025` is Server. This define skips only that check. CI never publishes such a build, and the release job builds without it. Before the first release of each stage from 1 on, the real installer runs once on the owner's Windows 11 PC: upgrade, Go back, upgrade.
 
 What the cloud can't test is listed in the [README](README.md#how-the-work-is-done).

@@ -295,10 +295,8 @@ fn a_guard_that_cant_be_armed_or_started_means_no_writes() {
     }
 }
 
-#[test]
-fn the_wait_after_an_error_doubles_up_to_thirty_seconds() {
-    let mut world = World::new(two_fans());
-    world.chip.gone = true;
+/// The waits after errors that a guardian without a chip makes in 200 seconds.
+fn waits(world: &mut World) -> Vec<u64> {
     let mut waits = Vec::new();
     for _ in 0..200 {
         if let State::Backoff(wait) = world.step().state
@@ -307,7 +305,27 @@ fn the_wait_after_an_error_doubles_up_to_thirty_seconds() {
             waits.push(wait.as_secs());
         }
     }
-    assert_eq!(waits, [1, 2, 4, 8, 16, 30]);
+    waits
+}
+
+#[test]
+fn the_wait_after_an_error_doubles_up_to_thirty_seconds() {
+    let mut world = World::new(two_fans());
+    world.chip.gone = true;
+    assert_eq!(waits(&mut world), [1, 2, 4, 8, 16, 30]);
+}
+
+#[test]
+fn the_wait_stays_short_while_an_earlier_runs_speeds_may_be_on_the_chip() {
+    let mut world = World::driving();
+    world.restart();
+    world.chip.gone = true;
+    assert_eq!(waits(&mut world), [1, 2, 4, 5]);
+
+    // Handed back and then without a FanGuard: there is nothing to hurry for.
+    let mut world = World::driving();
+    (world.guard.alive, world.guard.refuses_start) = (false, true);
+    assert_eq!(waits(&mut world), [1, 2, 4, 8, 16, 30]);
 }
 
 #[test]
@@ -468,8 +486,43 @@ fn a_stop_before_the_first_step_restores_an_earlier_runs_speeds_first() {
     assert_eq!(world.run(2).state, State::ReadOnly(Reason::Stopped));
     assert_eq!(world.chip.regs, bios());
     assert_eq!(world.count("stop"), 1);
-    assert_eq!(world.count("armed"), 0);
+    // Armed for the restore only: FanGuard finishes it if we hang between two of these writes.
+    assert_eq!((world.count("armed"), world.count("released")), (1, 1));
+    let log = world.log.borrow().clone();
+    let at = |what: &str| log.iter().position(|line| line.starts_with(what));
+    assert!(at("armed") < at("write") && at("write") < at("released"), "{log:?}");
     assert!(world.stop());
+}
+
+#[test]
+fn a_chip_that_fanguard_handed_back_already_is_not_written_again() {
+    let mut world = World::driving();
+    world.restart();
+    world.chip.regs = bios();
+    world.clear_log();
+    assert!(!world.stop());
+    assert_eq!(world.run(2).state, State::ReadOnly(Reason::Stopped));
+    assert_eq!((world.count("write"), world.count("armed"), world.count("released")), (0, 0, 0));
+}
+
+#[test]
+fn a_fanguard_that_ends_before_it_is_ready_makes_the_guardian_look_again() {
+    let mut world = World::driving();
+    world.guard.alive = false;
+    world.step();
+    assert_eq!(world.chip.regs, bios(), "handed back");
+    world.guard.gets_ready = false;
+    while world.guardian.state() != State::WaitingForGuard {
+        world.step();
+    }
+    // It wrote one header and died.
+    world.chip.regs[2] = HeaderRegs { mode: 0, duty: 101 };
+    world.guard.alive = false;
+    world.guard.gets_ready = true;
+    // Nothing that asks for a drive: the restore can't wait for a reading.
+    world.cpu = None;
+    world.run(10);
+    assert_eq!(world.chip.regs, bios());
 }
 
 #[test]
@@ -482,11 +535,11 @@ fn a_sleep_before_the_first_step_still_restores() {
         if woken_first {
             world.guardian.resume();
             assert_eq!(world.run(4).state, State::Driving);
-            assert_eq!(world.count("released"), 0);
+            assert_eq!((world.count("armed"), world.count("released")), (2, 1), "for the restore, and to drive");
         } else {
             assert_eq!(world.run(3).state, State::ReadOnly(Reason::Asleep));
             assert_eq!(world.chip.regs, bios());
-            assert_eq!(world.count("armed"), 0);
+            assert_eq!((world.count("armed"), world.count("released")), (1, 1));
         }
     }
 }
@@ -570,15 +623,15 @@ fn one_step(world: &mut World) {
 fn a_failing_handback_is_a_bounded_amount_of_work() {
     let mut world = World::driving();
     world.chip.unreadable = true;
-    // The read that finds it, then two rounds of 7 writes and a read, then 7 writes of 100%.
+    // The read that finds it, a look whether it is right already, then two rounds of 7 writes and a read, then 7 writes of 100%.
+    assert_eq!(calls(&mut world, one_step), 25);
     assert_eq!(calls(&mut world, one_step), 24);
-    assert_eq!(calls(&mut world, one_step), 23);
 
     // A guard that dies in the same step doesn't double it.
     let mut world = World::driving();
     world.chip.unreadable = true;
     world.guard.alive = false;
-    assert_eq!(calls(&mut world, one_step), 23);
+    assert_eq!(calls(&mut world, one_step), 24);
 }
 
 #[test]
