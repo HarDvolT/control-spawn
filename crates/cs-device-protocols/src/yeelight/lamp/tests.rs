@@ -234,6 +234,19 @@ fn a_bulb_that_was_gone_says_what_it_shows_again_and_gets_nothing_from_before() 
 }
 
 #[test]
+fn a_change_that_arrives_after_the_bulb_was_lost_is_forgotten() {
+    let mut room = Room::new(&[]);
+    room.run_until(MS(1_000));
+    room.reachable = false;
+    room.run_until(MS(60_000));
+    assert_eq!(room.count(&Event::Offline), 1);
+    room.set(bright(40));
+    room.reachable = true;
+    room.run_until(MS(120_000));
+    assert_eq!((room.count(&Event::Online), room.bright), (2, 100));
+}
+
+#[test]
 fn a_bulb_that_lets_us_in_and_says_nothing_is_not_back() {
     let mut room = Room::new(&[Mood::Silent; 30]);
     room.run_until(MS(120_000));
@@ -278,6 +291,18 @@ fn a_change_from_the_phone_shows_at_once() {
     let events = room.lamp.received(b"{\"method\":\"props\",\"params\":{\"color_mode\":\"2\",\"ct\":\"2700\"}}\r\n", MS(120));
     let [Event::Shows(state)] = &events[..] else { panic!("{events:?}") };
     assert_eq!((state.color, state.kelvin.map(Kelvin::get)), (None, Some(2700)));
+}
+
+#[test]
+fn what_the_bulb_says_unasked_waits_until_it_counts_as_there() {
+    let mut lamp = Lamp::default();
+    lamp.next(MS(0));
+    lamp.connected(MS(0));
+    lamp.next(MS(0));
+    let unasked = b"{\"method\":\"props\",\"params\":{\"power\":\"on\"}}\r\n";
+    assert_eq!(lamp.received(unasked, MS(10)), vec![]);
+    let events = lamp.received(b"{\"id\":1,\"result\":[\"on\",\"1\",\"1\",\"4000\",\"1\"]}\r\n", MS(20));
+    assert!(matches!(events[..], [Event::Online, Event::Shows(_)]), "{events:?}");
 }
 
 #[test]

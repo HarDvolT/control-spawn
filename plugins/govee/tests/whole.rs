@@ -313,6 +313,22 @@ async fn on_with_a_colour_takes_the_place_of_a_waiting_off() {
 }
 
 #[tokio::test]
+async fn a_change_that_was_waiting_when_the_light_was_lost_is_forgotten() {
+    let (light, mut core) = with_an_off_waiting(9).await;
+    // Another light answers at its address, so this one is lost while its "off" still waits.
+    light.told.lock().unwrap().id = SECOND;
+    let (done, _found) = oneshot::channel();
+    core.orders.send(Order::Discover { done }).await.unwrap();
+    core.health(FIRST, HealthState::Offline).await;
+
+    light.told.lock().unwrap().id = FIRST;
+    core.discover().await;
+    core.health(FIRST, HealthState::Online).await;
+    sleep(SLOW_TICK).await;
+    assert_eq!(light.changes(), ["turn"]);
+}
+
+#[tokio::test]
 async fn a_silent_light_is_offline_asked_more_and_more_rarely_and_found_at_its_new_address() {
     let old = PretendLight::start("127.0.3.2", FIRST, "H6072").await;
     let new = PretendLight::start("127.0.3.3", FIRST, "H6072").await;
@@ -333,6 +349,7 @@ async fn a_silent_light_is_offline_asked_more_and_more_rarely_and_found_at_its_n
     new.told.lock().unwrap().silent = false;
     core.discover().await;
     core.health(FIRST, HealthState::Online).await;
+    core.shows("said again, though nothing changed", |s| s.on == Some(false) && s.brightness.map(u8::from) == Some(50)).await;
     core.light(FIRST, json!({ "brightness": 70 })).await.unwrap();
     core.shows("the change", |s| s.brightness.map(u8::from) == Some(70)).await;
     assert_eq!(new.changes(), ["brightness"], "nothing from before was kept for later");
@@ -378,6 +395,7 @@ async fn a_light_that_turns_out_to_be_a_fan_stays_one_and_so_does_its_address() 
     light.told.lock().unwrap().model = "H1310";
     core.discover().await;
     core.health(FIRST, HealthState::Unsupported).await;
+    core.shows("said again, though nothing changed", |s| s.on == Some(false)).await;
 
     // Another id from the fan's address.
     {

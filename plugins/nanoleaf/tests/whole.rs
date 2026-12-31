@@ -386,6 +386,47 @@ async fn silent_panels_are_offline_until_they_answer_again() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// The core sends it only once the panels have said what they show, though that is the same as before.
+#[tokio::test]
+async fn a_wish_made_while_the_panels_were_away_gets_there() {
+    let panels = Pretend::start().await;
+    let folder = folder("back");
+    let app = App::start(&folder);
+    app.pair(&panels).await;
+
+    panels.told().silent = true;
+    app.until_health(Health::Offline, "No answer").await;
+    app.light(asks_for(r#"{"brightness":30}"#)).await;
+    panels.told().silent = false;
+    app.until_panels("30%", |d| d.health == Health::Online && d.light.brightness.map(u8::from) == Some(30)).await;
+    assert_eq!(panels.changes().first().map(String::as_str), Some(r#"{"brightness":{"value":30}}"#));
+    app.close().await;
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_change_the_panels_missed_is_not_kept_by_the_plugin() {
+    let panels = Pretend::start().await;
+    let folder = folder("missed");
+    let app = App::start(&folder);
+    app.pair(&panels).await;
+
+    // Silent panels note nothing, so any change that is noted later was kept.
+    panels.told().silent = true;
+    app.light(asks_for(r#"{"brightness":30}"#)).await;
+    app.light(asks_for(r#"{"on":true}"#)).await;
+    app.until_health(Health::Offline, "No answer").await;
+    // The app itself would tell a lamp its wish again when it is back. Without the wish, only the plugin could.
+    let device = "com.controlspawn.nanoleaf:panels".parse().unwrap();
+    app.door.ask(Ask::GiveBack { device }).await.unwrap();
+    panels.told().silent = false;
+    app.until_health(Health::Online, "").await;
+    sleep(Duration::from_millis(500)).await;
+    assert!(panels.changes().is_empty(), "{:?}", panels.changes());
+    app.close().await;
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[tokio::test]
 async fn a_refused_key_needs_the_button_again() {
     let panels = Pretend::start().await;
