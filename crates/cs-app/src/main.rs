@@ -30,8 +30,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, RuleRow, Stage,
-    TempRow,
+    DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, RuleRow,
+    Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
