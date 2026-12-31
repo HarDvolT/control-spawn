@@ -1,0 +1,117 @@
+//! What the guardian gives orders to. The real ones aren't written. The tests have pretend ones.
+
+use cs_fan_logic::CurveHeader;
+use cs_hw_nct67xx::{ChipId, Files, Folder, Found, HEADERS, HeaderRegs, Owner};
+use cs_hw_sensors::Header;
+
+use crate::Handback;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipError {
+    /// The bus lock wasn't free within 100 ms. Nothing was done.
+    Busy,
+    Failed,
+}
+
+/// The fan chip. An implementation takes the ISA bus lock for each call, and never writes without it.
+///
+/// A write that returns `Ok` proves nothing: the guardian reads every write back.
+pub trait Chip {
+    /// The chip's ID and the address it sits at.
+    fn identify(&mut self) -> Result<(ChipId, u16), ChipError>;
+
+    /// The mode and the duty command register of all 7 headers, read under one lock.
+    fn registers(&mut self) -> Result<[HeaderRegs; HEADERS], ChipError>;
+
+    /// Manual mode at this duty byte.
+    fn drive(&mut self, header: CurveHeader, duty: u8) -> Result<(), ChipError>;
+
+    /// Header 7 in manual mode at 255.
+    fn pump_full(&mut self) -> Result<(), ChipError>;
+
+    /// Writes `to.regs(header)`: the mode and the duty.
+    fn restore(&mut self, header: Header, to: &Handback) -> Result<(), ChipError>;
+}
+
+/// One of the two files as it was found. See [`Found`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stored {
+    Missing,
+    Unreadable,
+    Bytes(Vec<u8>),
+}
+
+impl Stored {
+    fn found(&self) -> Found<'_> {
+        match self {
+            Self::Missing => Found::Missing,
+            Self::Unreadable => Found::Unreadable,
+            Self::Bytes(bytes) => Found::Bytes(bytes),
+        }
+    }
+}
+
+/// The `fans` folder as it was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Looked {
+    pub folder: Folder,
+    pub baseline: Stored,
+    pub baseline_owner: Owner,
+    pub mark: Stored,
+}
+
+impl Looked {
+    pub(crate) fn files(&self) -> Files<'_> {
+        Files {
+            folder: self.folder,
+            baseline: self.baseline.found(),
+            baseline_owner: self.baseline_owner,
+            mark: self.mark.found(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaveFailed;
+
+/// The two files shared with the C# app. A save returns `Ok` only once the whole file is safely on disk.
+pub trait Store {
+    fn look(&mut self) -> Looked;
+    fn save_baseline(&mut self, bytes: &[u8]) -> Result<(), SaveFailed>;
+    fn save_mark(&mut self, bytes: &[u8]) -> Result<(), SaveFailed>;
+}
+
+/// What is known of the FanGuard started last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GuardNews {
+    /// The number it was started with, so news of an older one is never taken for it.
+    pub generation: u32,
+    /// Its process hasn't ended.
+    pub alive: bool,
+    /// It said `ready`: it holds the baseline and the fan owner mutex.
+    pub ready: bool,
+    /// The number of the last beat it answered.
+    pub answered: Option<u64>,
+}
+
+/// The orders to FanGuard. None of them may block.
+pub trait GuardLink {
+    /// Starts a new one, ending any old one first. False: it couldn't be started.
+    fn start(&mut self, generation: u32) -> bool;
+    /// Sent before the first fan write. False: it couldn't be sent.
+    fn armed(&mut self) -> bool;
+    fn beat(&mut self, number: u64);
+    /// The fans were handed back and read back.
+    fn released(&mut self);
+    /// We are done. It checks the chip and exits.
+    fn stop(&mut self);
+    /// Ends a guard that doesn't answer.
+    fn end(&mut self);
+}
+
+/// Everything the guardian can touch.
+pub struct Ports<'a> {
+    pub chip: &'a mut dyn Chip,
+    pub store: &'a mut dyn Store,
+    pub guard: &'a mut dyn GuardLink,
+}

@@ -1110,6 +1110,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-guardian"
+version = "0.0.0"
+dependencies = [
+ "cs-fan-logic",
+ "cs-hw-nct67xx",
+ "cs-hw-sensors",
+ "proptest",
+]
+
+[[package]]
 name = "cs-history"
 version = "0.0.0"
 dependencies = [
