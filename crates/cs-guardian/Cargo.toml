@@ -1,0 +1,20 @@
+[package]
+name = "cs-guardian"
+description = "Decides when the fans are driven and when they go back to the BIOS. No driver, thread, clock or files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cs-fan-logic.workspace = true
+cs-hw-nct67xx.workspace = true
+cs-hw-sensors.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
