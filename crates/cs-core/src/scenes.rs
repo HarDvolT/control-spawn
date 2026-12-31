@@ -38,7 +38,7 @@ pub fn check(scene: &Scene) -> Result<(), Refused> {
 }
 
 /// Names count as the same in any capitals, as in the rules.
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
