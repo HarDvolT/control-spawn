@@ -80,7 +80,7 @@ How to read the tables:
 | Palette stops (2 to 6), direction, size, speed, comet count | L/SpatialEffects.cs:6, V/Lighting/LightingWorkspace.cs:18 | cs-app, cs-lighting | 3, 4 | yes (colour, speed only) |
 | Brightness and any colour | V/Lighting/LightingViewModel.cs:13 | cs-app | 3 | yes |
 | Effect library grouped Simple, Motion, Nature, Reactive | V/Lighting/EffectTile.cs:19 | cs-app | 3 | yes ("More effects") |
-| Case map: default fan places, rings, header defaults | L/SpatialEffects.cs:33 | cs-scene3d, cs-model | 3, 4 | yes (3D PC) |
+| Case map: default fan places, rings, header defaults | L/SpatialEffects.cs:33 | cs-scene-file (reads the files), cs-scene3d (draws), cs-model | 3, 4 | yes (3D PC) |
 | Arrange parts: drag, rotate, flip, reset | V/Lighting/DeviceStudio.cs:58 | cs-app, cs-scene3d | 3 | no |
 | Per part: follow, own look, sensor, off | V/Lighting/LightingViewModel.cs:11, S/CommandProcessor.cs:404 | cs-app, cs-core | 3, 4 | yes (part pick) |
 | Device sync on/off ("Applies to") | S/CommandProcessor.cs:421 | cs-core | 4 | no |

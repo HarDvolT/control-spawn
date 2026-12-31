@@ -5,10 +5,12 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use cs_ipc::rpc::{self, RpcError};
+use cs_model::MOST_LIGHTS;
 use cs_plugin_host::runner::Order;
 use cs_plugin_host::session::Ask;
 use cs_plugin_protocol::code;
@@ -26,8 +28,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(2);
 const HANGS_UP_AFTER: Duration = Duration::from_secs(15);
 
 /// Answers one plugin's questions, one after the other, until nobody can ask any more. It waits for OpenRGB, so it
-/// needs a thread of its own.
-pub fn answer(address: SocketAddr, questions: &Receiver<Question>, answers: &mpsc::Sender<Order>) {
+/// needs a thread of its own. Without `colours`, nothing that changes a light goes out.
+pub fn answer(address: SocketAddr, colours: &AtomicBool, questions: &Receiver<Question>, answers: &mpsc::Sender<Order>) {
     let mut line: Option<(u64, TcpStream)> = None;
     loop {
         match questions.recv_timeout(HANGS_UP_AFTER) {
@@ -35,7 +37,10 @@ pub fn answer(address: SocketAddr, questions: &Receiver<Question>, answers: &mps
                 // A plugin that was started again knows nothing about the old connection.
                 line.take_if(|(old, _)| *old != run);
                 let result = match ask {
-                    Ask::Service(request) => talk(address, run, &mut line, &request).map(|received| json!(received)),
+                    Ask::Service(request) => may_pass(&request.message.0, colours.load(Ordering::Relaxed))
+                        .map_err(|why| RpcError::new(code::NOT_ALLOWED, why))
+                        .and_then(|()| talk(address, run, &mut line, &request))
+                        .map(|received| json!(received)),
                     _ => Err(RpcError::new(rpc::code::INTERNAL, "That isn't about a program.")),
                 };
                 if answers.blocking_send(Order::Answer { run, id, result }).is_err() {
@@ -54,7 +59,6 @@ fn talk(
     line: &mut Option<(u64, TcpStream)>,
     ask: &ServiceRequest,
 ) -> Result<ServiceAnswer, RpcError> {
-    may_pass(&ask.message.0).map_err(|why| RpcError::new(code::NOT_ALLOWED, why))?;
     if ask.fresh {
         *line = None;
         let new = TcpStream::connect_timeout(&address, CONNECTS_WITHIN).map_err(|error| offline(&error))?;
@@ -72,8 +76,11 @@ fn talk(
 
 fn exchange(open: &mut TcpStream, message: &[u8], wait: Duration) -> io::Result<Vec<u8>> {
     open.write_all(message)?;
-    // Zero would mean "wait forever".
-    open.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+    // Zero as a time would mean "wait forever", and Windows makes a very short one much longer.
+    open.set_nonblocking(wait.is_zero())?;
+    if !wait.is_zero() {
+        open.set_read_timeout(Some(wait))?;
+    }
     let mut received = vec![0; HexBytes::MOST];
     let count = loop {
         match open.read(&mut received) {
@@ -85,14 +92,14 @@ fn exchange(open: &mut TcpStream, message: &[u8], wait: Duration) -> io::Result<
             Err(error) => return Err(error),
         }
     };
+    open.set_nonblocking(false)?;
     received.truncate(count);
     Ok(received)
 }
 
-/// The messages that may go to OpenRGB, by number and the sizes they can have: whole ones only, and only questions so
-/// far. It has many more, such as "save into the device" and "change your settings". None of those are listed, and
-/// neither are the ones that change a light.
-fn may_pass(mut bytes: &[u8]) -> Result<(), &'static str> {
+/// The messages that may go to OpenRGB, by number and the sizes they can have: whole ones only. It has many
+/// more, such as "save into the device" and "change your settings". None of those are listed.
+fn may_pass(mut bytes: &[u8], colours: bool) -> Result<(), &'static str> {
     const HEADER: usize = 16;
     while !bytes.is_empty() {
         let (head, rest) = bytes.split_first_chunk::<HEADER>().ok_or("That isn't a whole message.")?;
@@ -101,11 +108,20 @@ fn may_pass(mut bytes: &[u8]) -> Result<(), &'static str> {
         if &head[..4] != b"ORGB" || size > rest.len() {
             return Err("That isn't a whole message.");
         }
+        let data = &rest[..size];
+        // It says its own length, and how many lights it has, after `before` other bytes. Each takes four.
+        let lights = |before: usize| {
+            let count = data.get(4 + before..6 + before).map_or(0, |b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+            data.starts_with(&(size as u32).to_le_bytes()) && count <= MOST_LIGHTS && size == 6 + before + 4 * count
+        };
         let fine = match kind {
-            0 => size == 0,              // how many devices
-            1 => size == 0 || size == 4, // what is this device
-            40 => size == 4,             // which version do you speak
-            50 => size <= 64,            // my name is
+            0 => size == 0,               // how many devices
+            1 => size == 0 || size == 4,  // what is this device
+            40 => size == 4,              // which version do you speak
+            50 => size <= 64,             // my name is
+            1050 => colours && lights(0), // all lights of a device
+            1051 => colours && lights(4), // the lights of one zone
+            1100 => colours && size == 0, // take our colours from now on
             _ => false,
         };
         if !fine {
@@ -132,21 +148,45 @@ mod tests {
     #[test]
     fn only_questions_pass() {
         // By number, everything that OpenRGB 1.1 knows and some it doesn't.
-        let passes: Vec<u32> =
-            (0..2000).filter(|kind| [0, 4].iter().any(|size| may_pass(&message(*kind, *size)).is_ok())).collect();
-        assert_eq!(passes, [0, 1, 40, 50]);
-        assert_eq!(may_pass(&[message(40, 4), message(50, 14), message(0, 0)].concat()), Ok(()));
-        assert_eq!(may_pass(&[]), Ok(()));
+        let passes = |colours| -> Vec<u32> {
+            let shapes = |kind| [message(kind, 0), message(kind, 4), lights(kind, 0, 3, 3), lights(kind, 4, 3, 3)];
+            (0..2000).filter(|kind| shapes(*kind).iter().any(|m| may_pass(m, colours).is_ok())).collect()
+        };
+        assert_eq!(passes(false), [0, 1, 40, 50]);
+        assert_eq!(passes(true), [0, 1, 40, 50, 1050, 1051, 1100]);
+        assert_eq!(may_pass(&[message(40, 4), message(50, 14), message(0, 0)].concat(), false), Ok(()));
+        assert_eq!(may_pass(&[], false), Ok(()));
+    }
+
+    /// `says` lights, with room for `real` ones.
+    fn lights(kind: u32, before: usize, says: u16, real: usize) -> Vec<u8> {
+        let size = 6 + before + 4 * real;
+        let mut whole = message(kind, size);
+        whole[16..20].copy_from_slice(&(size as u32).to_le_bytes());
+        whole[20 + before..22 + before].copy_from_slice(&says.to_le_bytes());
+        whole
+    }
+
+    #[test]
+    fn colours_have_the_size_they_say() {
+        assert_eq!(may_pass(&lights(1050, 0, 1024, 1024), true), Ok(()));
+        assert_eq!(may_pass(&lights(1051, 4, 0, 0), true), Ok(()));
+        let mut wrong_length = lights(1050, 0, 3, 3);
+        wrong_length[16] += 1;
+        let bad = [lights(1050, 0, 4, 3), lights(1050, 0, 2, 3), lights(1050, 0, 1025, 1025), wrong_length, message(1050, 0)];
+        for bad in [&bad[..], &[message(1051, 6), message(1100, 1)]].concat() {
+            assert!(may_pass(&bad, true).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
     fn nothing_hides_behind_a_good_message() {
         let good = message(0, 0);
-        for bad in [message(1050, 8), message(0, 4), message(50, 65), good[..15].to_vec(), b"GET / HTTP/1.1\r\n".to_vec()] {
-            assert!(may_pass(&[good.clone(), bad].concat()).is_err());
+        for bad in [message(1000, 8), message(0, 4), message(50, 65), good[..15].to_vec(), b"GET / HTTP/1.1\r\n".to_vec()] {
+            assert!(may_pass(&[good.clone(), bad].concat(), true).is_err());
         }
         let mut short = message(1, 4);
         short.pop();
-        assert!(may_pass(&short).is_err(), "the rest of it could be anything");
+        assert!(may_pass(&short, true).is_err(), "the rest of it could be anything");
     }
 }

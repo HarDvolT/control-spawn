@@ -23,6 +23,9 @@ pub struct State {
     /// What the new core says. It comes over a pipe of its own, and not at all when no core runs.
     #[serde(skip)]
     pub core: Option<Snapshot>,
+    /// Only the new core answers. Nothing is known about fans and temperatures then.
+    #[serde(skip)]
+    pub alone: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

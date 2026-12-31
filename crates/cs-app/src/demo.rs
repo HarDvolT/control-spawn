@@ -27,6 +27,7 @@ pub fn state(scene: &str) -> State {
         device_id: None,
     };
     State {
+        alone: false,
         system: System {
             cpu_temp: Some(48.0),
             cpu_load: Some(22.0),
@@ -107,7 +108,12 @@ fn plugins() -> Snapshot {
     ];
     let lights = lights.into_iter().filter_map(|(id, name, part, zones)| {
         let id = format!("com.controlspawn.openrgb:{id}");
-        let zones = zones.iter().map(|(name, lights)| LightZone { name: (*name).into(), lights: *lights }).collect();
+        let zones = zones.iter().map(|(name, lights)| LightZone {
+            name: (*name).into(),
+            lights: *lights,
+            most: name.starts_with("Connector").then_some(120),
+        });
+        let zones = zones.collect();
         let found = device(&id, name, "Pretend", vec![CapabilityKind::Zones])?;
         Some(Device { zones: Zones::new(part, zones).ok(), ..found })
     });
@@ -134,6 +140,7 @@ fn plugins() -> Snapshot {
     Snapshot {
         devices: mouse.into_iter().chain(router).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
+        lights: Some(core::Lights { on: true, look: core::LightsLook::default(), waits: None }),
     }
 }
 
