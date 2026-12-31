@@ -38,6 +38,7 @@ use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
 
 mod ruling;
+mod undoing;
 
 /// One change per lamp is on its way at most, so this is plenty for a scene with many lamps.
 const ORDERS: usize = 64;
@@ -104,8 +105,12 @@ pub struct Core {
     /// None when `scenes.json` couldn't be read. Then nothing may write it.
     scenes: Option<SavedScenes>,
     rules: ruling::Ruling,
+<<<<<<< HEAD
     /// What `control.json` holds. None without a store, or when it couldn't be read: then nothing may write it.
     kept: Option<Value>,
+=======
+    undoing: undoing::Undoing,
+>>>>>>> origin/claude/believe-a-lamp
     others_light: Option<OthersLight>,
     looks_around_at: Moment,
     /// Somebody else sets them, or we may not, so we don't.
@@ -148,7 +153,11 @@ impl Core {
             chosen: SavedLights::default(),
             scenes: Some(SavedScenes::default()),
             rules: ruling::Ruling::default(),
+<<<<<<< HEAD
             kept: None,
+=======
+            undoing: undoing::Undoing::default(),
+>>>>>>> origin/claude/believe-a-lamp
             others_light: None,
             looks_around_at: Moment::ZERO,
             waits: None,
@@ -286,6 +295,7 @@ impl Core {
             self.send_changes();
             self.look_around();
             self.set_connectors();
+            self.offer_undo(self.now());
             if let Some(mut snapshot) = self.hub.news() {
                 self.lights.are(&snapshot.devices);
                 // The hub only passes the lights on, and these follow from its devices.
@@ -299,7 +309,7 @@ impl Core {
             self.ticker.run(self.lights.moves());
             let now = self.now();
             let looks_around = self.chosen.on.then_some(self.looks_around_at);
-            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around, self.rules_wake()];
+            let wake = [self.hub.wake_at(now), self.lights.wake_at(now), looks_around, self.rules_wake(), self.undo_wakes()];
             let wake = wake.into_iter().flatten().min().map(|at| self.since + at);
             tokio::select! {
                 () = &mut stop => break,
@@ -487,7 +497,7 @@ impl Core {
         let mut skipped = Vec::new();
         // First, because it can fail: then no lamp has changed.
         self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
-        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps));
+        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps, self.now()));
         self.rules_scene_picked();
         self.keep_control();
         Ok(Started { skipped })
@@ -589,6 +599,7 @@ impl Core {
         if let Some(before) = self.rules.looks_before() {
             before.from_scene.rename(old, new);
         }
+        self.undoing.scene_is_now(old, new);
         let before = self.chosen.from_scene.clone();
         self.chosen.from_scene.rename(old, new);
         if before == self.chosen.from_scene { Ok(()) } else { self.keep_lights() }
@@ -720,12 +731,13 @@ impl Core {
             Ask::DeleteRule(rule) => self.delete_rule(&rule.id),
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
-            Ask::SetLight { device, set } => self.hub.set(&device, &set).map(|()| self.lamp_by_hand(&device, &set)),
+            Ask::SetLight { device, set } => self.set_lamp(&device, &set, self.now()),
             Ask::SetLights { on, look } => self.set_lights(on, look),
-            Ask::SetEveryPart(every) => self.set_every_part(every.look),
-            Ask::SetPart(part) => self.set_part(part),
+            Ask::SetEveryPart(every) => self.set_every_look(every, self.now()),
+            Ask::SetPart(part) => self.set_part_look(part, self.now()),
+            Ask::Undo(step) => self.undo(step.number, self.now()),
             Ask::SetConnector(connector) => self.set_connector(connector),
-            Ask::GiveBack { device } => self.hub.give_back(&device).map(|()| self.lamp_given_back(&device)),
+            Ask::GiveBack { device } => self.hub.give_back(&device, self.now()).map(|()| self.lamp_given_back(&device)),
             Ask::FindDevices {} => {
                 for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
                     self.find_devices(&id);

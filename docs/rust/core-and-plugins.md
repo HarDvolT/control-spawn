@@ -137,9 +137,21 @@ pub trait Module: Send {
 - A change by hand lasts until the user presses **Give back**, picks a scene, or a rule changes the scene.
 - A rule that will "go back when it ends" sets aside what was there, changes by hand included, and brings it back at the end. A change made while the rule runs stays after it ends. Both match today (`src/ControlSpawn.Service/CommandProcessor.Automations.cs:45`, `:81`).
 - **Give back** drops the user's request, and the one below shows. It works for the fan mode too: core sends the guardian the mode of the scene below.
+<<<<<<< HEAD
 - A change in Mi Home counts as by hand (`Outside`). Also one made while the lamp or core was away: core reads before it writes, and sends only what the lamp never got.
 - Who is in control, and what each lamp showed, is kept in `core\control.json` over a restart.
 - A lamp that goes and comes again within 30 seconds is not written to before those are over, unless a person asks.
+=======
+- A change in Mi Home counts as by hand (`Outside`).
+- **What a lamp says when it comes back counts.** It comes back after it was offline, needed setting up or was unsupported (only online and slow count as there), also because its plugin started again or the PC slept. Core only has its own time, so a sleep counts as away.
+  - Nothing that was waiting is sent before the lamp has said what it shows. Until then the window shows what it last said. A click or a scene made after it is back is sent at once.
+  - A field that is as it was is left alone, and whoever had it keeps it.
+  - A field that is different was changed by somebody, so it counts as by hand. That includes a lamp that lost its power and forgot its colour: picking the scene again sets it.
+  - The one exception: a wish by a person, a scene or a rule that the lamp never confirmed, and that is at most 60 s old when the lamp speaks, is sent. An older one is dropped.
+  - A lamp that was away when its rule ended, or while core was stopped, gets back what it had before the rule once it has spoken, and only in the fields that still show what the rule had set. Another value came from somebody else, so it stays.
+  - The plugin host passes on the first state after an absence even if it is the same as before. A plugin that doesn't say it again leaves the core waiting: what was waiting stays unsent.
+  - Every plugin with a light forgets a change it still held when a lamp counts as gone, so that only the core decides. The plugin kit can't do this or the line above for a plugin: it sees neither what waits inside it nor how old its picture of a lamp is.
+>>>>>>> origin/claude/believe-a-lamp
 - As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
 
 **Scenes** store requests, plus one fan mode that core sends to the guardian. Until Rust drives the fans, a scene has no fan mode. All six of today's scenes stay and show everywhere: page, tray, search and widgets.

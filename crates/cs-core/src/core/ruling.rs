@@ -75,6 +75,25 @@ impl Ruling {
         self.journal.lights.as_mut().map(|lit| &mut lit.before)
     }
 
+    pub(super) fn held(&self, lamp: &DeviceId) -> Option<&Held> {
+        self.journal.lamps.get(lamp)
+    }
+
+    pub(super) fn hold_again(&mut self, lamp: &DeviceId, held: Option<Held>) {
+        match held {
+            Some(held) => drop(self.journal.lamps.insert(lamp.clone(), held)),
+            None => drop(self.journal.lamps.remove(lamp)),
+        }
+    }
+
+    pub(super) fn lit(&self) -> Option<&Lit> {
+        self.journal.lights.as_ref()
+    }
+
+    pub(super) fn lit_again(&mut self, lit: Option<Lit>) {
+        self.journal.lights = lit;
+    }
+
     fn programs(&mut self, now: Moment) -> Option<Vec<String>> {
         let needed = self.list().iter().any(|r| r.enabled && matches!(r.when, When::GameRuns | When::ProgramRuns(_)));
         if !needed {
@@ -212,6 +231,7 @@ impl Core {
             scenes: &scenes,
             allowed: &allowed,
         };
+        let wanted = self.hub.wanted_of_lamps();
         let happened = self.rules.engine.tick(self.hub.control(), &facts);
         for happened in happened {
             match happened {
@@ -238,7 +258,8 @@ impl Core {
         {
             self.restore_looks(&lit.before);
         }
-        self.hold_lamps(&before);
+        self.hold_lamps(&before, now);
+        self.hub.rules_asked(&wanted, now);
         self.rules.note_runs(now, time);
         self.rules.save(self.store.as_ref());
         // After the rules: a crash in between gives a lamp back once more, and doesn't forget it.
@@ -247,7 +268,7 @@ impl Core {
     }
 
     /// Notes what a lamp had before the first rule took it, and gives it that back after the last.
-    fn hold_lamps(&mut self, before: &BTreeMap<DeviceId, LightState>) {
+    fn hold_lamps(&mut self, before: &BTreeMap<DeviceId, LightState>, now: Moment) {
         let running: BTreeSet<RuleId> = self.rules.engine.running().cloned().collect();
         for (lamp, before) in before {
             let on: Vec<RuleId> = self
@@ -261,13 +282,16 @@ impl Core {
             if on.is_empty() || !(journal.lamps.contains_key(lamp) || journal.may_hold_more()) {
                 continue;
             }
-            let new = || Held { before: before.clone(), hand: LightState::default(), rules: BTreeSet::new() };
-            journal.lamps.entry(lamp.clone()).or_insert_with(new).rules.extend(on);
+            let (hand, set) = (LightState::default(), LightState::default());
+            let new = || Held { before: before.clone(), hand, set, rules: BTreeSet::new() };
+            let held = journal.lamps.entry(lamp.clone()).or_insert_with(new);
+            held.rules.extend(on);
+            overlay(&mut held.set, &self.hub.set_by_rules(lamp));
         }
         let hub = &mut self.hub;
         self.rules.journal.lamps.retain(|lamp, held| {
             held.rules.retain(|id| running.contains(id));
-            !held.rules.is_empty() || !hub.rest_on(lamp, &held.after())
+            !held.rules.is_empty() || !hub.rest_on(lamp, &held.after(), &held.set, now)
         });
     }
 
@@ -358,8 +382,10 @@ impl Core {
         let list = saved.list().to_vec();
         self.rules.saved = Some(saved);
         self.rules.journal.rules.retain(|id, _| list.iter().any(|rule| rule.id == *id));
+        let (now, wanted) = (self.now(), self.hub.wanted_of_lamps());
         // The list was checked, so none is refused.
         let (happened, _) = self.rules.engine.set_rules(self.hub.control(), list);
+        self.hub.rules_asked(&wanted, now);
         for happened in happened {
             if let Happened::Ended(id, why) = happened
                 && self.rules.list().iter().any(|rule| rule.id == id)
@@ -435,7 +461,7 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -454,7 +480,7 @@ mod tests {
     use crate::store::Vault;
 
     const DAY: u64 = 24 * 3600;
-    const NOON: u64 = 10 * DAY + 12 * 3600;
+    pub(crate) const NOON: u64 = 10 * DAY + 12 * 3600;
 
     struct World {
         unix: u64,
@@ -464,14 +490,14 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct Pretend(Arc<Mutex<World>>);
+    pub(crate) struct Pretend(Arc<Mutex<World>>);
 
     impl Pretend {
-        fn at(unix: u64) -> Self {
+        pub(crate) fn at(unix: u64) -> Self {
             let world = World { unix, locked: Some(false), programs: Some(Vec::new()), readings: BTreeMap::new() };
             Self(Arc::new(Mutex::new(world)))
         }
-        fn lock(&self, locked: bool) {
+        pub(crate) fn lock(&self, locked: bool) {
             self.0.lock().unwrap().locked = Some(locked);
         }
         fn run(&self, names: &[&str]) {
@@ -516,10 +542,10 @@ mod tests {
     fn plugin() -> PluginId {
         "com.example.lamp".parse().unwrap()
     }
-    fn lamp() -> DeviceId {
+    pub(crate) fn lamp() -> DeviceId {
         plugin().device("1").unwrap()
     }
-    fn dimmed(brightness: f64) -> LightsLook {
+    pub(crate) fn dimmed(brightness: f64) -> LightsLook {
         LightsLook { brightness, ..LightsLook::default() }
     }
     fn scene(name: &str, brightness: u8, pc: f64) -> cs_ipc::core::Scene {
@@ -530,13 +556,13 @@ mod tests {
             lamps: SceneLamps { all: Some(lamps), own: BTreeMap::new() },
         }
     }
-    fn rule(id: &str, when: Value, action: Value, then: Value) -> Rule {
+    pub(crate) fn rule(id: &str, when: Value, action: Value, then: Value) -> Rule {
         serde_json::from_value(json!({ "id": id, "enabled": true, "when": when, "do": action, "then": then })).unwrap()
     }
-    fn locked_dims() -> Rule {
+    pub(crate) fn locked_dims() -> Rule {
         rule("r", json!("pcLocked"), json!({ "scene": "Dim" }), json!("goBackWhenItEnds"))
     }
-    fn set_lamp(percent: u8) -> Value {
+    pub(crate) fn set_lamp(percent: u8) -> Value {
         json!({ "set": { "device": "com.example.lamp:1", "brightness": percent } })
     }
     fn done() -> DeviceEvent {
@@ -544,14 +570,14 @@ mod tests {
     }
 
     /// A core with one lamp that is on, and the PC's memory lights. No plugin runs: the hub hears what one would say.
-    struct Pc {
-        core: Core,
+    pub(crate) struct Pc {
+        pub(crate) core: Core,
         world: Pretend,
         seconds: u64,
     }
 
     impl Pc {
-        fn new(world: &Pretend, folder: Option<&PathBuf>, brightness: u8) -> Self {
+        pub(crate) fn new(world: &Pretend, folder: Option<&PathBuf>, brightness: u8) -> Self {
             let (mut core, _) = Core::new();
             core.colour_memory_too();
             if let Some(folder) = folder {
@@ -573,7 +599,7 @@ mod tests {
             pc
         }
 
-        fn add(&mut self, local: &str, capabilities: Vec<CapabilityKind>, brightness: u8) {
+        pub(crate) fn add(&mut self, local: &str, capabilities: Vec<CapabilityKind>, brightness: u8) {
             let device = plugin().device(local).unwrap();
             let state = serde_json::from_value(json!({ "on": true, "brightness": brightness })).unwrap();
             for event in [
@@ -585,28 +611,37 @@ mod tests {
             }
         }
 
-        fn save(&mut self, rule: Rule) {
+        fn health(&mut self, state: HealthState) {
+            let event = Event::Health { device: lamp(), state, reason: None };
+            self.core.hub.heard(event, Duration::from_secs(self.seconds));
+        }
+        fn shows(&mut self, brightness: u8) {
+            let state = serde_json::from_value(json!({ "on": true, "brightness": brightness })).unwrap();
+            self.core.hub.heard(Event::Light { device: lamp(), state }, Duration::from_secs(self.seconds));
+        }
+
+        pub(crate) fn save(&mut self, rule: Rule) {
             self.ask(Ask::SaveRule(RuleSave { rule })).unwrap();
         }
-        fn ask(&mut self, ask: Ask) -> Result<Value, RpcError> {
+        pub(crate) fn ask(&mut self, ask: Ask) -> Result<Value, RpcError> {
             let (answer, mut answered) = oneshot::channel();
             self.core.asked(ask, answer);
             answered.try_recv().unwrap()
         }
-        fn tick(&mut self, seconds: u64) {
+        pub(crate) fn tick(&mut self, seconds: u64) {
             self.seconds += seconds;
             self.world.0.lock().unwrap().unix += seconds;
             self.core.run_rules(Duration::from_secs(self.seconds));
         }
 
         /// What the lamp should show.
-        fn wanted(&self) -> Option<u8> {
+        pub(crate) fn wanted(&self) -> Option<u8> {
             let devices = self.core.hub.snapshot().devices;
             let found = devices.iter().find(|d| d.id == lamp()).unwrap();
             found.wanted.brightness.map(|b| b.get())
         }
         /// Everything that would go out now.
-        fn sent(&mut self) -> Vec<(DeviceId, LightState)> {
+        pub(crate) fn sent(&mut self) -> Vec<(DeviceId, LightState)> {
             let now = Duration::from_secs(self.seconds);
             let mut sent = Vec::new();
             while let Some(change) = self.core.hub.next_change(now) {
@@ -623,7 +658,7 @@ mod tests {
         fn state(&self, id: &str) -> RuleNow {
             self.seen(id).state
         }
-        fn pc_lights(&self) -> f64 {
+        pub(crate) fn pc_lights(&self) -> f64 {
             self.core.chosen.look.brightness
         }
     }
@@ -649,6 +684,100 @@ mod tests {
         pc.tick(1);
         assert_eq!((pc.wanted(), pc.pc_lights(), pc.state("r")), (Some(50), 1.0, OVER));
         assert_eq!(pc.seen("r").ran, Some(NOON + 2));
+    }
+
+    #[test]
+    fn a_short_gap_loses_nothing_that_a_rule_did() {
+        // Whether the rule starts or ends then, how long the lamp is away, and what goes to it when it is back as it was.
+        for (starts, seconds, gets) in [(true, 5, Some(10)), (true, 90, None), (false, 5, Some(50)), (false, 90, None)] {
+            let world = Pretend::at(NOON);
+            let mut pc = Pc::new(&world, None, 50);
+            pc.save(locked_dims());
+            pc.tick(1);
+            if !starts {
+                world.lock(true);
+                pc.tick(1);
+                pc.sent();
+                pc.shows(10);
+            }
+            world.lock(starts);
+            pc.tick(1);
+            assert_eq!(pc.sent().len(), 1, "it was lost before it took that");
+            pc.health(HealthState::Offline);
+            pc.tick(seconds);
+            pc.health(HealthState::Online);
+            pc.tick(1);
+            assert_eq!(pc.sent(), [], "it hasn't said yet what it shows");
+            pc.shows(if starts { 50 } else { 10 });
+            pc.tick(1);
+            let sent: Vec<_> = pc.sent().iter().filter_map(|(_, set)| set.brightness.map(|b| b.get())).collect();
+            assert_eq!(sent, gets.into_iter().collect::<Vec<_>>(), "starts: {starts}, {seconds} s");
+        }
+    }
+
+    #[test]
+    fn a_lamp_that_was_away_when_its_rule_ended_gets_back_what_nobody_changed() {
+        for (scene_below, shows, gets) in [(false, 10, Some(50)), (true, 10, Some(90)), (false, 70, None), (true, 70, None)] {
+            let world = Pretend::at(NOON);
+            let mut pc = Pc::new(&world, None, 50);
+            if scene_below {
+                pc.core.start_scene("Bright").unwrap();
+                pc.sent();
+                pc.shows(90);
+            }
+            pc.save(locked_dims());
+            world.lock(true);
+            pc.tick(1);
+            pc.sent();
+            pc.shows(10);
+            pc.health(HealthState::Offline);
+            world.lock(false);
+            // Its age doesn't matter: what counts is that it still shows what the rule set.
+            pc.tick(3600);
+            pc.health(HealthState::Online);
+            pc.shows(shows);
+            pc.tick(1);
+            let sent: Vec<_> = pc.sent().iter().filter_map(|(_, set)| set.brightness.map(|b| b.get())).collect();
+            assert_eq!(sent, gets.into_iter().collect::<Vec<_>>(), "scene: {scene_below}, back at {shows}");
+
+            // A week later the wall switch says how it is, not an old rule.
+            pc.shows(gets.unwrap_or(shows));
+            pc.health(HealthState::Offline);
+            pc.tick(7 * 24 * 3600);
+            pc.health(HealthState::Online);
+            pc.shows(33);
+            pc.tick(1);
+            assert_eq!(pc.sent(), [], "scene: {scene_below}, back at {shows}");
+        }
+    }
+
+    #[test]
+    fn what_somebody_set_while_the_core_was_stopped_stays() {
+        // What the lamp shows when the core starts again, and whether the file knows what the rule had set.
+        for (shows, knows, gets) in [(10, true, Some(50)), (70, true, None), (10, false, None)] {
+            let folder = folder(&format!("stopped-{shows}-{knows}"));
+            let world = Pretend::at(NOON);
+            let mut pc = Pc::new(&world, Some(&folder), 50);
+            pc.save(locked_dims());
+            world.lock(true);
+            pc.tick(1);
+            pc.sent();
+            drop(pc);
+            if !knows {
+                let path = folder.join("rules-state.json");
+                let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                file["lamps"]["com.example.lamp:1"].as_object_mut().unwrap().remove("set").unwrap();
+                std::fs::write(&path, file.to_string()).unwrap();
+            }
+            world.lock(false);
+            let mut pc = Pc::new(&world, Some(&folder), shows);
+            pc.tick(1);
+            pc.tick(1);
+            assert_eq!(pc.state("r"), OVER);
+            let sent: Vec<_> = pc.sent().iter().filter_map(|(_, set)| set.brightness.map(|b| b.get())).collect();
+            assert_eq!(sent, gets.into_iter().collect::<Vec<_>>(), "{shows} {knows}");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]
@@ -796,14 +925,14 @@ mod tests {
         pc.save(locked_dims());
         world.lock(true);
         pc.tick(1);
-        let health = |pc: &mut Pc, state| {
-            pc.core.hub.heard(Event::Health { device: lamp(), state, reason: None }, Duration::ZERO);
-        };
-        health(&mut pc, HealthState::Offline);
+        pc.health(HealthState::Offline);
         world.lock(false);
         pc.tick(1);
         assert_eq!((pc.wanted(), pc.sent()), (None, Vec::new()));
-        health(&mut pc, HealthState::Online);
+        pc.health(HealthState::Online);
+        pc.tick(1);
+        assert_eq!(pc.wanted(), None, "it hasn't said yet what it shows");
+        pc.shows(50);
         pc.tick(1);
         assert_eq!(pc.wanted(), Some(50));
     }
@@ -1000,7 +1129,10 @@ mod tests {
                         pc.tick(1);
                     }
                     "scene" => drop(pc.core.start_scene("Bright").unwrap()),
-                    "hand" => pc.core.hub.set(&lamp(), &serde_json::from_value(dim).unwrap()).unwrap(),
+                    "hand" => {
+                        let now = Duration::from_secs(pc.seconds);
+                        pc.core.hub.set(&lamp(), &serde_json::from_value(dim).unwrap(), now).unwrap();
+                    }
                     _ => {
                         let state = serde_json::from_value(dim).unwrap();
                         pc.core.hub.heard(Event::Light { device: lamp(), state }, Duration::from_secs(1));
@@ -1023,7 +1155,8 @@ mod tests {
                 assert_eq!(pc.wanted(), None);
                 // On its own page the user can still set its light, and an update of its plugin keeps that.
                 let set = serde_json::from_value(json!({ "brightness": 20 })).unwrap();
-                pc.core.hub.set(&lamp(), &set).unwrap();
+                let now = Duration::from_secs(pc.seconds);
+                pc.core.hub.set(&lamp(), &set, now).unwrap();
                 pc.add("1", vec![CapabilityKind::Light, other], 50);
                 assert_eq!((pc.sent().len(), pc.wanted()), (1, Some(20)), "{other:?} {left_by}");
             }

@@ -54,7 +54,19 @@ impl Room {
         self.heard(Event::Light { device: lamp(1), state: light(state) });
     }
     fn wish(&mut self, set: LightSet) {
-        self.hub.set(&lamp(1), &set).unwrap();
+        self.hub.set(&lamp(1), &set, self.now).unwrap();
+    }
+    fn scene(&mut self, name: &str, lamps: &SceneLamps) -> Vec<Skipped> {
+        self.hub.start_scene(name, lamps, self.now)
+    }
+    fn give_back(&mut self) {
+        self.hub.give_back(&lamp(1), self.now).unwrap();
+    }
+    /// Stops answering, and is found again this much later. It hasn't said yet what it shows.
+    fn away_for(&mut self, seconds: u64) {
+        self.health(HealthState::Offline);
+        self.now += S(seconds);
+        self.online();
     }
     /// What goes out now. It is still on its way.
     fn next(&mut self) -> Option<serde_json::Value> {
@@ -104,7 +116,7 @@ fn giving_back_shows_the_scene_and_sends_only_the_difference() {
     room.wish(dim(20));
     assert_eq!(room.next(), Some(json!({ "brightness": 20 })));
     room.arrived();
-    room.hub.give_back(&lamp(1)).unwrap();
+    room.give_back();
     assert_eq!(room.next(), Some(json!({ "brightness": 80 })));
     assert_eq!(room.device().by, Some(By::Scene("Work".into())));
 }
@@ -131,7 +143,7 @@ fn a_scene_ends_hand_changes_and_says_who_set_the_lamp() {
     room.wish(dim(20));
     room.next();
     room.arrived();
-    assert_eq!(room.hub.start_scene("Work", &every_lamp(dim(80))), []);
+    assert_eq!(room.scene("Work", &every_lamp(dim(80))), []);
     assert_eq!(room.next(), Some(json!({ "brightness": 80 })));
     room.arrived();
     assert_eq!((room.device().by, room.device().by_hand), (Some(By::Scene("Work".into())), false));
@@ -142,11 +154,11 @@ fn a_scene_ends_hand_changes_and_says_who_set_the_lamp() {
 #[test]
 fn a_lamp_that_was_away_is_not_changed_by_the_scene_later() {
     let mut room = Room::new();
-    room.hub.start_scene("Old", &every_lamp(dim(10)));
+    room.scene("Old", &every_lamp(dim(10)));
     room.next();
     room.arrived();
     room.health(HealthState::Offline);
-    let skipped = room.hub.start_scene("Work", &every_lamp(dim(80)));
+    let skipped = room.scene("Work", &every_lamp(dim(80)));
     let why = "It isn't answering.".to_owned();
     assert_eq!(skipped, [Skipped::Lamp { device: lamp(1), name: Some("Desk".into()), why }]);
     room.online();
@@ -163,7 +175,7 @@ fn a_scene_names_what_isn_t_there_and_leaves_plugs_and_appliances_alone() {
         room.heard(Event::Health { device: lamp(n), state: HealthState::Online, reason: None });
     }
     // For every lamp: the others aren't lamps, and nobody has to hear about them.
-    assert_eq!(room.hub.start_scene("Away", &every_lamp(set(json!({ "on": false })))), []);
+    assert_eq!(room.scene("Away", &every_lamp(set(json!({ "on": false })))), []);
     assert_eq!(room.next(), Some(json!({ "on": false })));
     assert_eq!(room.next(), None);
 
@@ -171,7 +183,7 @@ fn a_scene_names_what_isn_t_there_and_leaves_plugs_and_appliances_alone() {
     let on = set(json!({ "on": true }));
     let own =
         [(lamp(2), on.clone()), (lamp(3), on.clone()), (lamp(4), on.clone()), (lamp(5), on), (lamp(6), LightSet::default())];
-    let skipped = room.hub.start_scene("On", &SceneLamps { all: None, own: own.into() });
+    let skipped = room.scene("On", &SceneLamps { all: None, own: own.into() });
     let named: Vec<_> = skipped
         .iter()
         .map(|skipped| match skipped {
@@ -188,12 +200,12 @@ fn a_scene_names_what_isn_t_there_and_leaves_plugs_and_appliances_alone() {
 fn a_lamp_s_own_setting_goes_before_the_one_for_all() {
     let mut room = Room::new();
     let lamps = SceneLamps { own: [(lamp(1), dim(5))].into(), ..every_lamp(dim(80)) };
-    room.hub.start_scene("Work", &lamps);
+    room.scene("Work", &lamps);
     assert_eq!(room.next(), Some(json!({ "brightness": 5 })));
     room.arrived();
     // And an empty one of its own leaves it as it is.
     let lamps = SceneLamps { own: [(lamp(1), LightSet::default())].into(), ..every_lamp(dim(80)) };
-    assert_eq!(room.hub.start_scene("Rest", &lamps), []);
+    assert_eq!(room.scene("Rest", &lamps), []);
     assert_eq!((room.next(), room.device().by), (None, None));
 }
 
@@ -208,7 +220,7 @@ fn a_change_in_another_app_counts_as_by_hand_and_is_not_undone() {
     room.now = S(60);
     room.shows(json!({ "on": true, "brightness": 10, "color": "#FF0000" }));
     assert_eq!((room.device().by, room.next()), (Some(By::Outside), None));
-    room.hub.give_back(&lamp(1)).unwrap();
+    room.give_back();
     assert_eq!(room.next(), Some(json!({ "brightness": 80 })));
 }
 
@@ -225,7 +237,11 @@ fn a_late_word_about_our_own_change_is_not_by_hand() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn a_lamp_that_was_changed_while_away_stays_so_and_gets_what_it_is_still_owed() {
+=======
+fn a_lamp_that_lost_its_power_and_forgot_stays_as_it_comes_back() {
+>>>>>>> origin/claude/believe-a-lamp
     let mut room = Room::new();
     room.wish(set(json!({ "brightness": 20, "kelvin": 2700 })));
     room.next();
@@ -235,6 +251,7 @@ fn a_lamp_that_was_changed_while_away_stays_so_and_gets_what_it_is_still_owed() 
     assert_eq!(room.next(), None);
     room.now = S(100);
     room.online();
+<<<<<<< HEAD
     assert_eq!(room.next(), None, "it reads before it writes");
     // Somebody dimmed it in its own app. The colour it never got is still to come.
     room.shows(json!({ "on": true, "brightness": 100, "kelvin": 2700 }));
@@ -249,10 +266,98 @@ fn a_lamp_that_was_changed_while_away_stays_so_and_gets_what_it_is_still_owed() 
 fn a_change_in_another_app_while_away_gives_way_to_the_scene_when_given_back() {
     let mut room = Room::new();
     room.hub.start_scene("Work", &every_lamp(dim(80)));
+=======
+    // It lost power, and shows what it shows then.
+    room.shows(json!({ "on": true, "brightness": 100, "kelvin": 4000 }));
+    assert_eq!(room.next(), None);
+    let device = room.device();
+    assert_eq!((device.by, device.wanted.brightness.map(|b| b.get())), (Some(By::Outside), Some(100)));
+}
+
+/// The lamp as it is in [`Room::new`].
+fn as_before() -> serde_json::Value {
+    json!({ "on": true, "brightness": 50, "color": "#FF0000" })
+}
+
+#[test]
+fn the_wall_switch_gives_light_although_the_night_scene_says_off() {
+    let mut room = Room::new();
+    room.scene("Night", &every_lamp(set(json!({ "on": false }))));
+    assert_eq!(room.next(), Some(json!({ "on": false })));
+    room.arrived();
+    room.shows(json!({ "on": false, "brightness": 50, "color": "#FF0000" }));
+    room.now = S(100);
+    room.away_for(5);
+    assert_eq!(room.next(), None, "it hasn't said anything yet");
+    room.shows(as_before());
+    assert_eq!(room.next(), None);
+    let device = room.device();
+    assert_eq!((device.wanted.on, device.by, device.by_hand), (Some(true), Some(By::Outside), true));
+}
+
+#[test]
+fn a_lamp_turned_off_elsewhere_while_away_stays_off() {
+    let mut room = Room::new();
+    room.scene("Work", &every_lamp(dim(80)));
+    room.next();
+    room.arrived();
+    room.shows(json!({ "on": true, "brightness": 80, "color": "#FF0000" }));
+    room.away_for(3600);
+    room.shows(json!({ "on": false, "brightness": 80, "color": "#FF0000" }));
+    assert_eq!(room.next(), None);
+    assert_eq!((room.device().wanted.on, room.device().by), (Some(false), Some(By::Outside)));
+}
+
+#[test]
+fn a_lamp_that_comes_back_unchanged_is_sent_nothing() {
+    let mut room = Room::new();
+    room.scene("Work", &every_lamp(dim(80)));
+    room.next();
+    room.arrived();
+    let after = json!({ "on": true, "brightness": 80, "color": "#FF0000" });
+    room.shows(after.clone());
+    room.away_for(3600);
+    assert_eq!(room.next(), None);
+    assert_eq!(room.device().light, light(after.clone()), "what was known, not a blank");
+    room.shows(after);
+    assert_eq!((room.next(), room.device().by), (None, Some(By::Scene("Work".into()))));
+}
+
+#[test]
+fn a_wish_that_waits_is_sent_if_it_is_young_when_the_lamp_speaks() {
+    for (age, sent) in [(4, true), (6, true), (10, true), (60, true), (61, false), (3600, false)] {
+        let mut room = Room::new();
+        room.health(HealthState::Offline);
+        room.wish(dim(20));
+        room.now += S(1);
+        room.online();
+        room.now += S(age - 1);
+        // However long it is silent, nothing goes out.
+        assert_eq!(room.next(), None, "{age}");
+        assert_eq!(room.device().light.brightness.map(|b| b.get()), Some(50), "{age}");
+        room.shows(as_before());
+        assert_eq!(room.next(), sent.then(|| json!({ "brightness": 20 })), "{age}");
+        let device = room.device();
+        assert_eq!(device.wanted.brightness.map(|b| b.get()), sent.then_some(20), "{age}");
+        assert_eq!(device.by, sent.then_some(By::App), "{age}");
+        // And it doesn't come up later either.
+        room.arrived();
+        room.now += S(120);
+        room.shows(json!({ "on": true, "brightness": 50, "color": "#0000FF" }));
+        assert_eq!(room.next(), None, "{age}");
+    }
+}
+
+#[test]
+fn a_click_after_the_lamp_is_back_is_sent_before_it_speaks() {
+    let mut room = Room::new();
+    room.scene("Work", &every_lamp(dim(80)));
+>>>>>>> origin/claude/believe-a-lamp
     room.next();
     room.arrived();
     room.shows(json!({ "on": true, "brightness": 80, "color": "#FF0000" }));
     room.health(HealthState::Offline);
+<<<<<<< HEAD
     room.online();
     room.shows(json!({ "on": false, "brightness": 80, "color": "#FF0000" }));
     assert_eq!((room.device().by, room.next()), (Some(By::Outside), None));
@@ -306,10 +411,97 @@ fn a_lamp_that_says_nothing_after_coming_back_is_told_a_little_later() {
     room.online();
     assert_eq!(room.next(), None);
     room.now = room.hub.wake_at(room.now).unwrap();
+=======
+    room.wish(set(json!({ "color": "#0000FF" })));
+    room.now += S(100);
+    room.online();
+    // The same value as it was told before it left.
+    room.wish(dim(80));
+    assert_eq!(room.next(), Some(json!({ "brightness": 80 })));
+    room.arrived();
+    assert_eq!(room.next(), None, "the old colour still waits");
+    room.shows(json!({ "on": true, "brightness": 80, "color": "#FF0000" }));
+    assert_eq!((room.next(), room.device().wanted.color), (None, None), "and it is too old");
+}
+
+#[test]
+fn a_click_that_hasn_t_gone_out_beats_the_lamp_s_first_words() {
+    let mut room = Room::new();
+    room.away_for(5);
+    room.wish(dim(20));
+    room.shows(json!({ "on": true, "brightness": 70, "color": "#FF0000" }));
+    assert_eq!((room.next(), room.device().by), (Some(json!({ "brightness": 20 })), Some(By::App)));
+}
+
+#[test]
+fn a_change_taken_back_while_the_lamp_is_away_reaches_it() {
+    let mut room = Room::new();
+    let (asked, shown) = (room.hub.asked_of(&lamp(1)), room.hub.values(&lamp(1)).1);
+    room.wish(dim(20));
+    room.next().unwrap();
+    room.arrived();
+    room.shows(json!({ "on": true, "brightness": 20, "color": "#FF0000" }));
+    room.health(HealthState::Offline);
+    room.hub.put_back(&lamp(1), asked, shown, room.now);
+    room.online();
+    room.shows(json!({ "on": true, "brightness": 20, "color": "#FF0000" }));
+    assert_eq!(room.next(), Some(json!({ "brightness": 50 })));
+}
+
+#[test]
+fn after_the_rules_a_lamp_gets_back_only_what_still_shows_theirs() {
+    // The rule set 20, over 50. Another value came from somebody else.
+    for (brightness, sent) in [(20, true), (70, false)] {
+        let mut room = Room::new();
+        room.hub.control().start_rule("r", [(lamp(1), want(dim(20).get()))]);
+        room.next().unwrap();
+        room.arrived();
+        room.shows(json!({ "on": true, "brightness": 20, "color": "#FF0000" }));
+        room.health(HealthState::Offline);
+        room.hub.control().end_rule("r");
+        let (before, set) = (light(json!({ "brightness": 50 })), light(json!({ "brightness": 20 })));
+        let rest = |room: &mut Room| room.hub.rest_on(&lamp(1), &before, &set, room.now);
+        assert!(!rest(&mut room), "it is away");
+        room.online();
+        assert!(!rest(&mut room), "it hasn't said anything yet");
+        room.shows(json!({ "on": true, "brightness": brightness, "color": "#FF0000" }));
+        assert!(rest(&mut room));
+        assert_eq!(room.next(), sent.then(|| json!({ "brightness": 50 })), "{brightness}");
+    }
+}
+
+#[test]
+fn what_a_lamp_says_before_it_counts_as_back_is_believed_too() {
+    let mut room = Room::new();
+    room.scene("Night", &every_lamp(set(json!({ "on": false }))));
+    room.next();
+    room.arrived();
+    room.shows(json!({ "on": false, "brightness": 50, "color": "#FF0000" }));
+    room.health(HealthState::Offline);
+    room.shows(as_before());
+    assert_eq!(room.device().light.on, Some(true));
+    room.online();
+    assert_eq!((room.next(), room.device().by), (None, Some(By::Outside)));
+}
+
+#[test]
+fn only_online_and_slow_count_as_there() {
+    for away in [HealthState::Offline, HealthState::NeedsSetup, HealthState::Unsupported] {
+        let mut room = Room::new();
+        room.health(away);
+        room.wish(dim(20));
+        room.health(HealthState::Slow);
+        assert_eq!(room.next(), None, "{away:?}");
+    }
+    let mut room = Room::new();
+    room.health(HealthState::Slow);
+    room.wish(dim(20));
+>>>>>>> origin/claude/believe-a-lamp
     assert_eq!(room.next(), Some(json!({ "brightness": 20 })));
 }
 
 #[test]
+<<<<<<< HEAD
 fn late_first_words_don_t_override_what_was_asked_meanwhile() {
     let mut room = Room::new();
     room.health(HealthState::Offline);
@@ -364,6 +556,36 @@ fn what_a_rule_gave_back_does_not_hide_beneath_a_scene() {
     room.arrived();
     room.hub.control().end(&Source::Scene("Work".into()));
     assert_eq!(room.device().wanted.brightness, None, "the scene was deleted, and nothing old comes out");
+=======
+fn leaving_again_before_it_spoke_keeps_the_old_picture() {
+    let mut room = Room::new();
+    room.away_for(5);
+    room.away_for(5);
+    room.shows(json!({ "on": false, "brightness": 50, "color": "#FF0000" }));
+    assert_eq!((room.next(), room.device().by), (None, Some(By::Outside)));
+}
+
+#[test]
+fn a_crash_in_the_middle_of_a_change() {
+    // Whether it arrived is only known from what the lamp says, and how long it took.
+    for (arrived, seconds, sent) in [(false, 8, true), (true, 8, false), (false, 100, false)] {
+        let mut room = Room::new();
+        room.wish(dim(20));
+        let change = room.hub.next_change(room.now).unwrap();
+        room.hub.plugin_state(&plugin(), State::Failed { retry_at: S(9) });
+        room.hub.done(&change, &Went::Wrong(gone()), room.now);
+        room.now += S(seconds);
+        room.hub.plugin_state(&plugin(), State::Running { since: room.now });
+        room.add();
+        room.online();
+        assert_eq!(room.next(), None);
+        let brightness = if arrived { 20 } else { 50 };
+        room.shows(json!({ "on": true, "brightness": brightness, "color": "#FF0000" }));
+        assert_eq!(room.next(), sent.then(|| json!({ "brightness": 20 })), "{arrived} {seconds}");
+        let wanted = room.device().wanted.brightness.map(|b| b.get());
+        assert_eq!(wanted, (arrived || sent).then_some(20), "{arrived} {seconds}");
+    }
+>>>>>>> origin/claude/believe-a-lamp
 }
 
 #[test]
@@ -396,18 +618,23 @@ fn when_a_plugin_stops_its_lamps_say_why_and_come_back() {
     room.add();
     assert_eq!(room.next(), None, "found, but it hasn't said that it is there");
     room.online();
+<<<<<<< HEAD
     room.shows(json!({ "on": true, "brightness": 50, "color": "#FF0000" }));
+=======
+    assert_eq!(room.next(), None, "there, but it hasn't said what it shows");
+    room.shows(as_before());
+>>>>>>> origin/claude/believe-a-lamp
     assert_eq!(room.next(), Some(json!({ "brightness": 30 })));
 }
 
 #[test]
 fn unknown_devices_and_other_kinds_are_refused() {
     let mut room = Room::new();
-    assert_eq!(room.hub.set(&lamp(2), &dim(5)).unwrap_err().code, code::OFFLINE);
-    assert_eq!(room.hub.give_back(&lamp(2)).unwrap_err().code, code::OFFLINE);
+    assert_eq!(room.hub.set(&lamp(2), &dim(5), room.now).unwrap_err().code, code::OFFLINE);
+    assert_eq!(room.hub.give_back(&lamp(2), room.now).unwrap_err().code, code::OFFLINE);
     let capabilities = vec![CapabilityKind::Network];
     room.heard(Event::Added { device: lamp(2), name: "Router".into(), model: None, capabilities });
-    assert_eq!(room.hub.set(&lamp(2), &dim(5)).unwrap_err().code, code::NOT_ALLOWED);
+    assert_eq!(room.hub.set(&lamp(2), &dim(5), room.now).unwrap_err().code, code::NOT_ALLOWED);
     room.heard(Event::Removed(lamp(2)));
     assert_eq!(room.hub.snapshot().devices.len(), 1);
 }
@@ -443,7 +670,105 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// What a lamp does with a change.
+fn obey(real: &mut LightState, set: &LightState) {
+    real.on = set.on.or(real.on);
+    real.brightness = set.brightness.or(real.brightness);
+    if set.kelvin.is_some() {
+        (real.color, real.kelvin) = (None, set.kelvin);
+    }
+}
+
 proptest! {
+    /// After a return, no field that somebody else changed is ever sent, unless it was wished for in the last minute.
+    #[test]
+    fn after_a_return_what_somebody_else_changed_is_left_alone(
+        before in prop::collection::vec(step(), 0..30),
+        away in prop::collection::vec(step(), 0..8),
+        gap in 0..200u64,
+        other_on in any::<bool>(),
+        other_brightness in 1..=100u8,
+        other_white in prop::option::of(1700..=6500u16),
+    ) {
+        let mut room = Room::new();
+        let mut real = room.device().light;
+        let mut going: Option<Change> = None;
+        // When on, brightness and tone were last asked for. Give back counts for all three.
+        let mut wished = [None::<Moment>; 3];
+        let mut note = |room: &mut Room, step: &Step| match step {
+            Step::Wish(state) => {
+                for (at, named) in wished.iter_mut().zip([state.on.is_some(), state.brightness.is_some(), state.kelvin.is_some()]) {
+                    if named {
+                        *at = Some(room.now);
+                    }
+                }
+                if let Ok(set) = LightSet::new(state.clone()) {
+                    room.wish(set);
+                }
+            }
+            Step::GiveBack => {
+                wished = [Some(room.now); 3];
+                room.give_back();
+            }
+            Step::Wait(seconds) => room.now += S(*seconds),
+            Step::Arrive(_) | Step::Outage => {}
+        };
+        for step in &before {
+            note(&mut room, step);
+            if let Step::Arrive(room_for_it) = step
+                && let Some(change) = going.take()
+            {
+                if *room_for_it {
+                    obey(&mut real, change.set.get());
+                    room.hub.done(&change, &Went::Well, room.now);
+                    room.heard(Event::Light { device: lamp(1), state: real.clone() });
+                } else {
+                    room.hub.done(&change, &Went::NoRoom, room.now);
+                }
+            }
+            if going.is_none() {
+                going = room.hub.next_change(room.now);
+            }
+        }
+        room.health(HealthState::Offline);
+        if let Some(change) = going.take() {
+            room.hub.done(&change, &Went::Wrong(gone()), room.now);
+        }
+        for step in &away {
+            note(&mut room, step);
+        }
+        room.now += S(gap);
+
+        let mut now_real = real.clone();
+        now_real.on = Some(other_on);
+        now_real.brightness = Some(other_brightness.try_into().unwrap());
+        if let Some(white) = other_white {
+            (now_real.color, now_real.kelvin) = (None, Some(white.try_into().unwrap()));
+        }
+        let changed = [
+            now_real.on != real.on,
+            now_real.brightness != real.brightness,
+            (now_real.color, now_real.kelvin) != (real.color, real.kelvin),
+        ];
+        room.online();
+        let back = room.now;
+        prop_assert_eq!(room.hub.next_change(room.now), None);
+        room.heard(Event::Light { device: lamp(1), state: now_real.clone() });
+        for _ in 0..10 {
+            let Some(change) = room.hub.next_change(room.now) else { break };
+            let set = change.set.get().clone();
+            let sent = [set.on.is_some(), set.brightness.is_some(), set.color.is_some() || set.kelvin.is_some()];
+            for ((changed, sent), wished) in changed.into_iter().zip(sent).zip(wished) {
+                let young = wished.is_some_and(|at| back - at <= S(60));
+                prop_assert!(!(changed && sent) || young, "{:?}", set);
+            }
+            obey(&mut now_real, &set);
+            room.hub.done(&change, &Went::Well, room.now);
+            room.heard(Event::Light { device: lamp(1), state: now_real.clone() });
+            room.now += S(1);
+        }
+    }
+
     /// Whatever happens in between, a lamp that does what it is told ends up with the last wish.
     #[test]
     fn a_lamp_always_ends_up_with_the_last_wish(steps in prop::collection::vec(step(), 0..60), last in 1..=100u8) {
@@ -453,15 +778,10 @@ proptest! {
         let mut act = |room: &mut Room, step: Step, going: &mut Option<Change>| {
             match step {
                 Step::Wish(state) => room.wish(LightSet::new(state).unwrap()),
-                Step::GiveBack => room.hub.give_back(&lamp(1)).unwrap(),
+                Step::GiveBack => room.give_back(),
                 Step::Arrive(room_for_it) => if let Some(change) = going.take() {
                     if room_for_it {
-                        let set = change.set.get().clone();
-                        real.on = set.on.or(real.on);
-                        real.brightness = set.brightness.or(real.brightness);
-                        if set.kelvin.is_some() {
-                            (real.color, real.kelvin) = (None, set.kelvin);
-                        }
+                        obey(&mut real, change.set.get());
                         room.hub.done(&change, &Went::Well, room.now);
                         room.heard(Event::Light { device: lamp(1), state: real.clone() });
                     } else {

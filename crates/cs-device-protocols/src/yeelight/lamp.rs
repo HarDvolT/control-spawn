@@ -156,6 +156,10 @@ impl Default for Lamp {
 impl Lamp {
     /// Asks for a change. "Off" drops everything else that was waiting: a bulb that is off can't take it.
     pub fn set(&mut self, set: &LightSet) {
+        // A change asked for before the loss may only get here now, out of a queue.
+        if self.online == Some(false) {
+            return;
+        }
         let set = set.get();
         if set.on == Some(false) {
             self.wanted = Wanted { on: Some(false), ..Wanted::default() };
@@ -245,6 +249,13 @@ impl Lamp {
         let gone = self.online != Some(false) && (self.online.is_none() || self.failures > 1);
         if gone {
             self.online = Some(false);
+            // What it shows when it is back is news again, even if it is the same. Nothing from before goes with it.
+            self.told = LightState::default();
+            self.reading = Reading::default();
+        }
+        if self.online == Some(false) {
+            // Kept, a change would come true hours later, over what somebody did at the switch.
+            self.wanted = Wanted::default();
         }
         if gone { vec![Event::Offline] } else { vec![] }
     }
@@ -306,6 +317,10 @@ impl Lamp {
 
     fn shows(&mut self, reading: &Reading, events: &mut Vec<Event>) {
         self.reading.merge(reading);
+        // Health first: a bulb that isn't counted as back yet says it with its first answer.
+        if self.online != Some(true) {
+            return;
+        }
         let state = self.reading.state();
         if state != self.told {
             self.told = state.clone();

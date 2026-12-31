@@ -77,6 +77,14 @@ impl SavedLights {
         self.from_scene.clone_from(&other.from_scene);
     }
 
+    /// What [`SavedLights::looks_from`] takes over is the same.
+    pub fn has_looks_of(&self, other: &SavedLights) -> bool {
+        self.look == other.look
+            && self.own == other.own
+            && self.other_parts == other.other_parts
+            && self.from_scene == other.from_scene
+    }
+
     pub(crate) fn read(file: Value) -> Self {
         let mut file = match file {
             Value::Object(file) => file,
