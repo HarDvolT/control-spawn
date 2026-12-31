@@ -1,0 +1,14 @@
+{
+  "id": "com.controlspawn.wled",
+  "name": "WLED",
+  "version": "0.1.0",
+  "publisher": "Control Spawn",
+  "sdk": "^0.1",
+  "platforms": ["windows-x64"],
+  "provides": { "capabilities": ["light@1"] },
+  "permissions": { "network.lan": true },
+  "setup": [
+    { "name": "address", "label": "Address", "hint": "The numbers you type in the browser to open the strip's page", "kind": "text" }
+  ],
+  "backend": { "run": "wled.exe" }
+}
