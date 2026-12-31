@@ -13,13 +13,14 @@ use crate::state::*;
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
 /// What can go wrong, by the names `--state` takes.
-pub const STATES: [&str; 14] = [
+pub const STATES: [&str; 15] = [
     "loading",
     "empty",
     "old",
     "no-service",
     "no-core",
     "core-waits",
+    "setup-cut-off",
     "no-guardian",
     "bios-lost",
     "limit",
@@ -61,6 +62,7 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
         "old" => (pc.service, pc.timestamp) = (Service::Old, "2026-12-30T22:14:00+01:00".into()),
         "no-core" => (pc.core, pc.core_link) = (None, CoreLink::Gone),
         "core-waits" => (pc.core, pc.core_link) = (None, CoreLink::Waits),
+        "setup-cut-off" => (pc.core, pc.core_link) = (None, CoreLink::Disabled),
         "versions" => (pc.core, pc.core_link) = (None, CoreLink::Differs),
         "read-only" => pc.read_only = Some("The service lets this window look, and change nothing.".into()),
         "bios-lost" => {

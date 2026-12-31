@@ -60,4 +60,4 @@ pub use pipe::window_pipe;
 #[cfg(windows)]
 pub use running::Running;
 #[cfg(windows)]
-pub use window::{Caller, caller, let_service_see_us, open_core_pipe, open_pipe, service_installed};
+pub use window::{Caller, caller, let_service_see_us, open_core_pipe, open_pipe, service_disabled, service_installed};

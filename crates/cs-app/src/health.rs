@@ -40,6 +40,8 @@ pub enum CoreLink {
     Gone,
     /// Gone too, and it is an installed service: this window may not start one of its own.
     Waits,
+    /// The service is there and disabled: setup is at work, or was cut off.
+    Disabled,
     Differs,
 }
 
@@ -134,6 +136,18 @@ const CORE_DETAILS: &str = "Program: controlspawn-core, beside this one. Pipe: \
 const WAITS: &str = "Waiting for the preview's service, which runs the plugins. It lets in only the window that was \
                      installed with it.";
 const WAITS_DETAILS: &str = "Windows service: ControlSpawnCore. Pipe: \\\\.\\pipe\\controlspawn-core.";
+/// Short: the banner has room for one line of it.
+const CUT_OFF: &str = "The preview's setup was cut off. Run it again, or “Go back” from the Start menu. If it's still \
+                       working, wait.";
+
+/// What a card says about the part that runs plugins, or nothing.
+fn about_core(state: &State) -> &'static str {
+    match (&state.core, state.core_link) {
+        (None, CoreLink::Waits) => WAITS,
+        (None, CoreLink::Disabled) => CUT_OFF,
+        _ => "",
+    }
+}
 
 fn version_details() -> String {
     format!("This window is version {}.", env!("CARGO_PKG_VERSION"))
@@ -229,6 +243,11 @@ pub fn banner(state: &State, page: i32) -> Option<Banner> {
     match state.core_link {
         CoreLink::Gone => say(title, "Your PC and today's app work without it.", CORE_DETAILS.into(), Action::StartCore, false),
         CoreLink::Waits => say(title, WAITS, WAITS_DETAILS.into(), Action::None, false),
+        // No button: the window has no right to switch a service on.
+        CoreLink::Disabled => {
+            let title = "Run setup again: the part that runs plugins is switched off";
+            say(title, CUT_OFF, WAITS_DETAILS.into(), Action::None, false)
+        }
         CoreLink::Fine | CoreLink::Differs => None,
     }
 }
@@ -250,14 +269,14 @@ pub fn card(state: &State) -> Option<Card> {
         Service::Absent => Some(Card {
             title: "Control Spawn's service isn't running",
             words: "We can't check your fans from here. Start the service, or look around with pretend numbers.",
-            more: if state.core.is_none() && state.core_link == CoreLink::Waits { WAITS } else { "" },
+            more: about_core(state),
             details: SERVICE_DETAILS.into(),
             start: true,
         }),
         Service::Differs => Some(Card {
             title: "The window and the service are from different versions",
             words: "We can't check your fans from here. Install the same version of both. Today's app still works.",
-            more: "",
+            more: about_core(state),
             details: version_details(),
             start: false,
         }),
@@ -346,6 +365,17 @@ mod tests {
         let nobody = State { core_link: CoreLink::Waits, ..pretend("no-service") };
         assert_eq!(card(&nobody).unwrap().more, WAITS);
         assert_eq!(card(&pretend("no-service")).unwrap().more, "");
+        // A disabled service: setup is what helps, and there is no button for it.
+        for page in [OVERVIEW, DEVICES, LIGHTING, PLUGINS] {
+            let off = banner(&pretend("setup-cut-off"), page).unwrap();
+            assert!(off.title.starts_with("Run setup again"), "{}", off.title);
+            assert_eq!((off.action, off.words.as_str()), (Action::None, CUT_OFF));
+        }
+        assert_eq!(title("setup-cut-off", COOLING), "", "it doesn't touch the fans");
+        for service in [Service::Absent, Service::Differs] {
+            let nobody = State { service, core_link: CoreLink::Disabled, ..pretend("no-service") };
+            assert_eq!(card(&nobody).unwrap().more, CUT_OFF);
+        }
         assert_eq!(banner(&pretend("no-service"), OVERVIEW), None, "the card says it");
         assert!(card(&pretend("no-service")).unwrap().start);
         assert_eq!(banner(&pretend("loading"), OVERVIEW), None);

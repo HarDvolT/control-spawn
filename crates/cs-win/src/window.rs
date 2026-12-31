@@ -34,7 +34,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
-use windows_service::service::ServiceAccess;
+use windows_service::service::{Service, ServiceAccess, ServiceStartType};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use crate::owned::{Local, Step, own, raw, sid_text};
@@ -125,13 +125,26 @@ fn sha256(file: &Path) -> io::Result<String> {
 
 /// Whether this PC has a service with this name.
 pub fn service_installed(service: &str) -> io::Result<bool> {
+    Ok(find_service(service, ServiceAccess::QUERY_STATUS)?.is_some())
+}
+
+/// Whether this service is disabled: then nothing starts it, not even the next start of Windows. None when there is no
+/// such service. Asks only to read its settings, which a normal user may.
+pub fn service_disabled(service: &str) -> io::Result<Option<bool>> {
+    let Some(found) = find_service(service, ServiceAccess::QUERY_CONFIG)? else { return Ok(None) };
+    let config = found.query_config().map_err(io::Error::other).step("reading the service's settings")?;
+    Ok(Some(config.start_type == ServiceStartType::Disabled))
+}
+
+/// The service, opened with these rights and no more. None when there is no such service.
+fn find_service(service: &str, rights: ServiceAccess) -> io::Result<Option<Service>> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(io::Error::other)
         .step("asking Windows for its services")?;
-    match manager.open_service(service, ServiceAccess::QUERY_STATUS) {
-        Ok(_) => Ok(true),
+    match manager.open_service(service, rights) {
+        Ok(found) => Ok(Some(found)),
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.0 as i32) => {
-            Ok(false)
+            Ok(None)
         }
         Err(error) => Err(io::Error::other(error)).step("looking for the service"),
     }
@@ -367,10 +380,23 @@ mod tests {
     async fn without_the_service_nothing_is_asked_of_the_pipe() {
         let service = "cs-win-no-such-service";
         assert!(!service_installed(service).unwrap());
+        assert_eq!(service_disabled(service).unwrap(), None);
         let_service_see_us(service).unwrap();
         let name = pipe_name("no-service");
         let _pipe = window_pipe(&name, true).unwrap();
         open_core_pipe(&name, service).unwrap();
+    }
+
+    /// Every Windows has both. Routing and Remote Access comes disabled, but somebody may have switched it on, so the
+    /// registry says what to expect. Both are only read.
+    #[test]
+    fn a_disabled_service_is_told_from_one_that_is_not() {
+        assert_eq!(service_disabled("EventLog").unwrap(), Some(false));
+        let key = r"HKLM\SYSTEM\CurrentControlSet\Services\RemoteAccess";
+        let said = std::process::Command::new("reg").args(["query", key, "/v", "Start"]).output().unwrap();
+        assert!(said.status.success());
+        let disabled = String::from_utf8_lossy(&said.stdout).split_whitespace().last() == Some("0x4");
+        assert_eq!(service_disabled("RemoteAccess").unwrap(), Some(disabled));
     }
 
     #[test]
