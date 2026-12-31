@@ -3,8 +3,8 @@
 //! `--reading`, `--range`, `--history` and `--size` choose what that is, and `--check` says in words if today's service
 //! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
 //! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
-//! `no-core`, `core-waits`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`, `service-version` or
-//! `plugin-stopped`.
+//! `no-core`, `core-waits`, `setup-cut-off`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`,
+//! `service-version` or `plugin-stopped`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
@@ -1668,9 +1668,10 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
     std::thread::Builder::new().name("service".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         let (for_core, its) = (window.clone(), shown.clone());
-        let gone = if core::is_a_service() { CoreLink::Waits } else { CoreLink::Gone };
         let core = core::follow(asked, move |news| {
             let shown = its.clone();
+            // Asked here, so the window's own thread never waits for Windows.
+            let gone = if news == core::News::Gone { core::why_gone() } else { CoreLink::Gone };
             for_core
                 .upgrade_in_event_loop(move |window| match news {
                     core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot), CoreLink::Fine),

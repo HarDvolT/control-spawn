@@ -88,7 +88,7 @@ pub fn page(state: &State) -> Page {
         // As on the Plugins page: the banner says what is wrong.
         let empty = match state.core_link {
             CoreLink::Fine => "Looking for the part that runs your rules.",
-            CoreLink::Gone | CoreLink::Waits => "Your rules show here once it runs again.",
+            CoreLink::Gone | CoreLink::Waits | CoreLink::Disabled => "Your rules show here once it runs again.",
             CoreLink::Differs => "Your rules show here once both are the same version.",
         };
         return Page { empty, ..Page::default() };
@@ -245,6 +245,7 @@ mod tests {
         for (core_link, words) in [
             (CoreLink::Fine, "Looking for the part that runs your rules."),
             (CoreLink::Gone, "Your rules show here once it runs again."),
+            (CoreLink::Disabled, "Your rules show here once it runs again."),
             (CoreLink::Differs, "Your rules show here once both are the same version."),
         ] {
             let page = page(&State { core_link, ..State::default() });
