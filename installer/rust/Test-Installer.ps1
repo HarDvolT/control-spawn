@@ -5,7 +5,9 @@
 param(
     [Parameter(Mandatory)][string]$Setups,
     # crates/cs-win/examples/window_probe.rs, built. It talks to the pipe as the window does.
-    [Parameter(Mandatory)][string]$Probe
+    [Parameter(Mandatory)][string]$Probe,
+    # controlspawn-core.exe, built. It plays an unpacked preview that is still open.
+    [Parameter(Mandatory)][string]$Core
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -14,13 +16,18 @@ if (Get-Service ControlSpawn, ControlSpawnCore -ErrorAction SilentlyContinue) { 
 
 $Setups = [IO.Path]::GetFullPath($Setups)
 $Probe = [IO.Path]::GetFullPath($Probe)
+$Core = [IO.Path]::GetFullPath($Core)
 $windowExe = 'ControlSpawn-Preview.exe'
 $app = Join-Path $env:ProgramFiles 'Control Spawn Preview'
 $dataRoot = Join-Path $env:ProgramData 'Control Spawn Preview'
 $data = Join-Path $dataRoot 'core'
 $theirs = (Join-Path $env:ProgramFiles 'Control Spawn'), (Join-Path $env:ProgramData 'Control Spawn')
 $account = 'NT SERVICE\ControlSpawnCore'
-$plugins = 'logitech', 'mihome', 'openrgb', 'yeelight', 'zlt'
+# The same list that the payload is built from, so a plugin that is left out is noticed.
+$listed = & python (Join-Path $PSScriptRoot '..\..\scripts\release-build.py') plugins
+if ($LASTEXITCODE -ne 0) { throw 'The list of plugins could not be read.' }
+$listed = $listed | ConvertFrom-Json
+$plugins = @($listed | ForEach-Object { $_.program })
 
 function Assert([bool]$Holds, [string]$What) {
     if (!$Holds) { throw "FAILED: $What" }
@@ -213,7 +220,7 @@ function Assert-Running([string]$Folder, [string]$Version) {
     $rights = @([Token]::Privileges($service.ProcessId))
     Assert (($rights -join ',') -eq 'SeChangeNotifyPrivilege') "its only privilege is SeChangeNotifyPrivilege (it has $($rights -join ', '))"
 
-    # A plugin that can't start in its box is tried again and again, so wait and then look that all four stay.
+    # A plugin that can't start in its box is tried again and again, so wait and then look that every one stays.
     Start-Sleep -Seconds 10
     foreach ($plugin in $plugins) {
         $process = @(Get-CimInstance Win32_Process -Filter "Name='$plugin.exe'")
@@ -236,22 +243,120 @@ function Assert-Password {
     $snapshot = Read-Core @($hello) '"method":"snapshot"'
     $plugin = ($snapshot | ConvertFrom-Json).params.plugins | Where-Object id -eq 'com.controlspawn.zlt'
     $field = $plugin.setup | Where-Object name -eq 'password'
-    # The core tries to open it for every snapshot.
+    # The core opens the password when it builds the form: at its start and after set-up, not for every snapshot. Each
+    # call of this comes after a new start.
     Assert ($field.filled.secret -eq $true) 'the core can still open the typed password'
 }
 
+# A core as an unpacked preview's window starts it: a normal program, from a folder of its own, with the core's pipe.
+function Start-OtherPreview {
+    $folder = Join-Path $env:TEMP 'other-preview'
+    New-Item -ItemType Directory -Force -Path "$folder\plugins", "$folder\data" | Out-Null
+    Copy-Over $Core "$folder\controlspawn-core.exe"
+    $script:other = Start-Process -FilePath "$folder\controlspawn-core.exe" -ArgumentList "--plugins `"$folder\plugins`" --data `"$folder\data`"" -WindowStyle Hidden -PassThru
+    $open = $false
+    for ($try = 0; $try -lt 6 -and !$open; $try++) { $open = Test-Open '.' 'controlspawn-core' }
+    Assert $open 'the other preview has the pipe'
+}
+
+function Stop-OtherPreview {
+    Stop-Process -Id $script:other.Id -Force
+    Assert ($script:other.WaitForExit(30000)) 'the other preview is closed'
+}
+
+function Assert-SaysClose([string]$Version) {
+    Assert ([bool](Select-String -LiteralPath "$Setups\setup-$Version.log" -SimpleMatch 'Close the other preview first.')) 'setup says to close the other preview'
+}
+
+function Get-Owner([int]$Id) {
+    (Get-CimInstance Win32_Process -Filter "ProcessId=$Id" | Invoke-CimMethod -MethodName GetOwnerSid).Sid
+}
+
+# What a core that somebody broke into could leave behind: a program from another folder under the service's account. For
+# a moment the service runs a program of ours that starts it, then the real core again. Gives back its process id.
+function Start-Stranger {
+    $folder = Join-Path $env:ProgramFiles 'stranger'
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    Add-Type -ReferencedAssemblies System.ServiceProcess -OutputAssembly "$folder\stranger.exe" -OutputType WindowsApplication -TypeDefinition @'
+public class Stranger : System.ServiceProcess.ServiceBase {
+    protected override void OnStart(string[] args) {
+        var start = new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "stay");
+        start.UseShellExecute = false;
+        System.Diagnostics.Process.Start(start);
+    }
+    public static void Main(string[] args) {
+        if (args.Length > 0) System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
+        else Run(new Stranger());
+    }
+}
+'@
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ControlSpawnCore'
+    $image = (Get-ItemProperty $key).ImagePath
+    Stop-Service ControlSpawnCore
+    Set-ItemProperty $key -Name ImagePath -Value "`"$folder\stranger.exe`""
+    Start-Service ControlSpawnCore
+    $service = (Get-CimInstance Win32_Service -Filter "Name='ControlSpawnCore'").ProcessId
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='stranger.exe'" | Where-Object { $_.ProcessId -ne $service })
+    Stop-Service ControlSpawnCore
+    Set-ItemProperty $key -Name ImagePath -Value $image
+    Start-Service ControlSpawnCore
+    Assert ($left.Count -eq 1) 'the service left one program behind'
+    $left[0].ProcessId
+}
+
+# Windows' list for its next start, one line for each pair: what is deleted or renamed, and its new name.
+function Get-Pending {
+    $value = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PSObject.Properties['PendingFileRenameOperations']
+    if (!$value) { return }
+    $lines = @($value.Value)
+    for ($i = 0; $i -lt $lines.Count; $i += 2) {
+        $to = if ($i + 1 -lt $lines.Count) { $lines[$i + 1] } else { '' }
+        "$($lines[$i])|$to"
+    }
+}
+
+# What is still in a folder: a link itself, nothing behind it. Get-ChildItem -Recurse would go through a junction.
+function Get-Left([string]$Folder) {
+    foreach ($item in @(Get-ChildItem -LiteralPath $Folder -Force)) {
+        if ($item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Get-Left $item.FullName }
+        $item.FullName
+    }
+}
+
+$other = $null
 try {
     New-StandIn
     $before = @(Get-StandIn)
 
-    # A folder that somebody made before us.
+    # A folder that somebody made before us, with links that lead out of it.
     New-Item -ItemType Directory -Force -Path $data | Out-Null
     Set-Content "$data\planted.txt" 'not ours'
+    Set-ItemProperty "$data\planted.txt" -Name IsReadOnly -Value $true
+    $outside = Join-Path $env:TEMP 'outside-the-data-folder'
+    New-Item -ItemType Directory -Force -Path $outside | Out-Null
+    Set-Content "$outside\theirs.txt" 'not ours either'
+    $outsideList = (Get-Acl -LiteralPath $outside).Sddl
+    foreach ($link in "$dataRoot\a-link", "$data\a-link") { New-Item -ItemType Junction -Path $link -Target $outside | Out-Null }
+    # A folder that is deleted and made again gets another number.
+    $folderId = "$(& fsutil.exe file queryFileID $dataRoot)"
+
+    Write-Host '== another preview is open'
+    Start-OtherPreview
+    Assert ((Invoke-Setup '0.0.1') -ne 0) 'setup says that it failed'
+    Assert-SaysClose '0.0.1'
+    Assert (!(Get-Service ControlSpawnCore -ErrorAction SilentlyContinue)) 'there is no service'
+    Assert (!(Test-Path "$app\current") -and !(Test-Path "$app\incoming")) 'nothing was copied'
+    Assert (Test-Path "$data\planted.txt") 'the data folder was left alone'
+    Stop-OtherPreview
 
     Write-Host '== install'
     Assert ((Invoke-Setup '0.0.1') -eq 0) 'setup succeeds'
     Assert-Running 'current' '0.0.1'
-    Assert (!(Test-Path "$data\planted.txt")) 'what lay in the data folder before is gone'
+    Assert (!(Test-Path "$data\planted.txt") -and !(Test-Path "$dataRoot\a-link") -and !(Test-Path "$data\a-link")) 'what lay in the data folder before is gone'
+    Assert ("$(& fsutil.exe file queryFileID $dataRoot)" -eq $folderId) 'the data folder was kept, not made again'
+    Assert ((Get-Content "$outside\theirs.txt") -eq 'not ours either') 'what the links led to is still there'
+    Assert ((Get-Acl -LiteralPath $outside).Sddl -eq $outsideList) 'and has the permissions it had'
+    Assert (!(Test-Path "$app\current\unchecked")) 'the version that passed its check is not marked'
 
     Write-Host '== only our window'
     Assert-OnlyTheWindow
@@ -292,9 +397,65 @@ try {
     try { Assert ((Invoke-Setup '0.0.1') -ne 0) 'setup says that it failed' } finally { $held.Dispose() }
     Assert-Running 'current' '0.0.2'
 
+    Write-Host '== another preview that is opened while setup works'
+    # Setup tries for some 15 seconds to move the older version away. A file held in it gives the time to open the other
+    # preview after setup has looked for one and stopped the service.
+    $held = [IO.File]::Open("$app\previous\version.txt", 'Open', 'Read', 'None')
+    try {
+        $setup = Start-Process -FilePath (Join-Path $Setups 'ControlSpawnPreviewSetup-0.0.1.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$Setups\setup-0.0.1.log" -PassThru
+        $null = $setup.Handle
+        (Get-Service ControlSpawnCore).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(3))
+        Get-Process -Name controlspawn-core -ErrorAction SilentlyContinue | Wait-Process -Timeout 30
+        Start-OtherPreview
+    } finally { $held.Dispose() }
+    $setup.WaitForExit()
+    Assert ($setup.ExitCode -ne 0) 'setup says that it failed'
+    Assert-SaysClose '0.0.1'
+    Stop-OtherPreview
+    # Windows may be starting it again by itself already.
+    try { Start-Service ControlSpawnCore } catch { Write-Host "$_" }
+    (Get-Service ControlSpawnCore).WaitForStatus('Running', [TimeSpan]::FromMinutes(2))
+    Assert-Running 'previous' '0.0.2'
+    Assert ((Invoke-Setup '0.0.2') -eq 0) 'a good setup works afterwards'
+    Assert ((Invoke-Setup '0.0.1') -eq 0) 'and another'
+    Assert-Running 'current' '0.0.1'
+
+    Write-Host '== the power goes between the two moves'
+    # "current" is now "previous", and the new one is still "incoming". The service points at what isn't there.
+    Stop-Service ControlSpawnCore
+    Get-Process -Name controlspawn-core -ErrorAction SilentlyContinue | Wait-Process -Timeout 30
+    Remove-Item -LiteralPath "$app\previous" -Recurse -Force
+    Move-Item -LiteralPath "$app\current" -Destination "$app\previous"
+    New-Item -ItemType Directory -Path "$app\incoming" | Out-Null
+    Assert ((Invoke-Setup '0.0.3') -ne 0) 'setup says that it failed'
+    Assert-Running 'previous' '0.0.1'
+    Assert-Password
+    Assert ((Invoke-Setup '0.0.2') -eq 0) 'a good setup works afterwards'
+    Assert-Running 'current' '0.0.2'
+
+    Write-Host '== the power goes before the new version passed its check'
+    # "previous" holds 0.0.1, which worked. The mark says that "current" never did, so it is not the one to keep.
+    Set-Content -LiteralPath "$app\current\unchecked" -Value 'pretend'
+    Assert ((Invoke-Setup '0.0.3') -ne 0) 'setup says that it failed'
+    Assert-Running 'previous' '0.0.1'
+    Assert ((Invoke-Setup '0.0.2') -eq 0) 'a good setup works afterwards'
+    Assert-Running 'current' '0.0.2'
+
     Write-Host '== uninstall'
     $sid = (New-Object Security.Principal.NTAccount($account)).Translate([Security.Principal.SecurityIdentifier]).Value
     $profileFolder = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").LocalPath
+    # Links inside the profile, which Windows deletes, must not take along what they lead to.
+    $kept = Join-Path $env:TEMP 'behind-a-link'
+    New-Item -ItemType Directory -Force -Path $kept | Out-Null
+    Set-Content "$kept\keep.txt" 'not the profile''s'
+    $keptList = (Get-Acl -LiteralPath $kept).Sddl
+    Assert ([bool]$profileFolder -and (Test-Path -LiteralPath $profileFolder)) "the service account has a profile ($profileFolder)"
+    foreach ($place in $profileFolder, "$profileFolder\AppData\Local") {
+        if (Test-Path -LiteralPath $place) { New-Item -ItemType Junction -Path "$place\link-out" -Target $kept | Out-Null }
+    }
+    $stranger = Start-Stranger
+    Assert ((Get-Owner $stranger) -eq $sid) 'a program from outside our folders runs under the service''s account'
+    $pendingBefore = @(Get-Pending)
     Start-Process -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$Setups\uninstall.log" -Wait
     # The uninstaller goes on in a copy of itself, which may take a moment longer.
     for ($try = 0; $try -lt 60 -and (Test-Path $app); $try++) { Start-Sleep -Seconds 1 }
@@ -304,16 +465,40 @@ try {
     Assert (!(Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Control Spawn Preview")) 'the Start menu folder is gone'
     Assert (!(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5B0E8C2A-9D47-4F16-A3C1-7E2B6D94F058}_is1')) 'it is off the list of installed programs'
     Assert (!(Get-Process -Name (@('controlspawn-core', 'ControlSpawn-Preview') + $plugins) -ErrorAction SilentlyContinue)) 'nothing of it runs'
-    # Windows can hold on to the account's registry until the next restart. Only that is let through: anything else that
-    # is left is a fault.
-    $left = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'"
-    if ($left -and $left.Loaded) {
-        $log = Join-Path $env:TEMP 'ControlSpawnPreview-setup.log'
-        Assert ([bool](Select-String -LiteralPath $log -SimpleMatch "It is in $profileFolder, Loaded: True" -Quiet)) 'the uninstaller tried to delete the profile'
-        Write-Host "NOT DONE YET: the account's profile stays until C7b ($profileFolder, Loaded: $($left.Loaded))"
+    Assert (!(Get-Process -Id $stranger -ErrorAction SilentlyContinue)) 'and nothing runs under its account any more'
+    # Windows can hold on to the account's registry until the next restart. So there are two good ends: the profile is
+    # gone, or all that is left of it goes at that restart.
+    $record = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+    $added = @(Get-Pending | Where-Object { $_ -notin $pendingBefore })
+    Assert (!(Test-Path $record)) "Windows' record of the service account's profile is gone"
+    Assert ((Test-Path -LiteralPath "$kept\keep.txt") -and (Get-Content "$kept\keep.txt") -eq 'not the profile''s') 'what a link in the profile led to is still there'
+    Assert ((Get-Acl -LiteralPath $kept).Sddl -eq $keptList) 'and has the permissions it had'
+    if (!(Test-Path -LiteralPath $profileFolder)) {
+        Assert (!(Get-CimInstance Win32_UserProfile -Filter "SID='$sid'")) "the service account's profile is gone"
+        Assert ($added.Count -eq 0) "nothing was put on the list for the next restart ($added)"
+        Write-Host "END: the profile and its files are gone, with the key for the locked passwords ($profileFolder)"
     } else {
-        Assert (!$left) "the service account's profile is gone"
-        Assert (!(Test-Path -LiteralPath $profileFolder)) "and so are its files, with the key for the locked passwords ($profileFolder)"
+        $log = Join-Path $env:TEMP 'ControlSpawnPreview-setup.log'
+        Assert ([bool](Select-String -LiteralPath $log -SimpleMatch 'goes at the next restart' -Quiet)) 'the uninstaller says that the rest goes at the next restart'
+        $ours = '^(\*\d+)?\\\?\?\\' + [regex]::Escape($profileFolder) + '(\\[^|]*)?\|$'
+        $foreign = @($added | Where-Object { $_ -notmatch $ours })
+        Assert ($foreign.Count -eq 0) "only what is in the profile was put on the list, to be deleted ($foreign)"
+        $listed = @($added | ForEach-Object { ($_ -replace '^(\*\d+)?\\\?\?\\', '').TrimEnd('|') })
+        $missing = @(@(Get-Left $profileFolder) + $profileFolder | Where-Object { $_ -notin $listed })
+        Assert ($missing.Count -eq 0) "all that is left is on the list (missing: $missing)"
+        $early = @(for ($i = 0; $i -lt $listed.Count; $i++) {
+            for ($j = $i + 1; $j -lt $listed.Count; $j++) {
+                if ($listed[$j].StartsWith("$($listed[$i])\", 'OrdinalIgnoreCase')) { $listed[$i]; break }
+            }
+        })
+        Assert ($early.Count -eq 0) "each folder comes after what is in it (too early: $early)"
+
+        Assert ((Invoke-Setup '0.0.2') -ne 0) 'a new setup says that it failed'
+        Assert ([bool](Select-String -LiteralPath "$Setups\setup-0.0.2.log" -SimpleMatch 'Restart the PC first.' -Quiet)) 'it says to restart the PC first'
+        Assert (!(Get-Service ControlSpawnCore -ErrorAction SilentlyContinue)) 'it made no service'
+        Assert (!(Test-Path $app) -and !(Test-Path $dataRoot)) 'and no program or data folder'
+        Write-Host "END: what is left of the profile goes at the next restart ($($listed.Count) on the list)."
+        Write-Host 'NOT TESTED: the restart itself. This runner cannot be restarted.'
     }
 
     Write-Host '== today''s app'
@@ -322,6 +507,7 @@ try {
     $changes | Format-List | Out-Host
     Assert ($changes.Count -eq 0) 'the ControlSpawn service and its files are as they were'
 } finally {
+    if ($other -and !$other.HasExited) { Stop-Process -Id $other.Id -Force }
     foreach ($log in "$env:TEMP\ControlSpawnPreview-setup.log", "$data\core.log") {
         if (Test-Path $log) { Write-Host "== $log"; Get-Content $log -Tail 60 }
     }

@@ -16,6 +16,11 @@ const SET_COLOR: u16 = 102;
 const LIGHT_STATE: u16 = 107;
 const SET_LIGHT_POWER: u16 = 117;
 const STATE_UNHANDLED: u16 = 223;
+const GET_COLOR_ZONES: u16 = 502;
+const STATE_ZONE: u16 = 503;
+const STATE_MULTI_ZONE: u16 = 506;
+const GET_DEVICE_CHAIN: u16 = 701;
+const STATE_DEVICE_CHAIN: u16 = 702;
 
 /// The only service the docs describe for talking to a light.
 const UDP: u8 = 1;
@@ -28,7 +33,7 @@ pub struct Request<T> {
     source: Source,
     sequence: u8,
     asked: u16,
-    answer: u16,
+    answers: &'static [u16],
     read: fn(Serial, &[u8]) -> Result<T, ReplyError>,
 }
 
@@ -39,13 +44,13 @@ impl<T> Request<T> {
         source: Source,
         sequence: u8,
         payload: &[u8],
-        answer: u16,
+        answers: &'static [u16],
         read: fn(Serial, &[u8]) -> Result<T, ReplyError>,
     ) -> Self {
         // A change is acknowledged. A question is answered anyway.
-        let acknowledge = answer == ACKNOWLEDGEMENT;
+        let acknowledge = answers.contains(&ACKNOWLEDGEMENT);
         let bytes = message::build(asked, target, source, sequence, acknowledge, payload);
-        Self { bytes, target, source, sequence, asked, answer, read }
+        Self { bytes, target, source, sequence, asked, answers, read }
     }
 
     /// The UDP payload: to port [`PORT`](crate::PORT) of the light, or of the broadcast address for
@@ -62,7 +67,7 @@ impl<T> Request<T> {
             let ours = u16::from_le_bytes(unhandled) == self.asked;
             return Err(if ours { ReplyError::Unhandled } else { ReplyError::NotOurs });
         }
-        if kind != self.answer {
+        if !self.answers.contains(&kind) {
             return Err(ReplyError::Type);
         }
         (self.read)(from, payload)
@@ -83,6 +88,10 @@ pub struct Model {
     pub product: u32,
 }
 
+/// The light has zones: it is a strip, a tile or a candle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Zoned;
+
 /// The light accepted the message. That is not a proof of what it now shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Done;
@@ -90,7 +99,7 @@ pub struct Done;
 /// To be broadcast. Every light answers on its own, so keep reading until the app's time is up, and expect the same
 /// light more than once. A service other than UDP gives [`ReplyError::Value`].
 pub fn find_lights(source: Source, sequence: u8) -> Request<Service> {
-    Request::new(GET_SERVICE, None, source, sequence, &[], STATE_SERVICE, |serial, payload| {
+    Request::new(GET_SERVICE, None, source, sequence, &[], &[STATE_SERVICE], |serial, payload| {
         let &[service, p0, p1, p2, p3] = payload else { return Err(ReplyError::Length) };
         let port = u16::try_from(u32::from_le_bytes([p0, p1, p2, p3])).ok().filter(|port| *port != 0);
         match port {
@@ -101,7 +110,7 @@ pub fn find_lights(source: Source, sequence: u8) -> Request<Service> {
 }
 
 pub fn read_model(light: Serial, source: Source, sequence: u8) -> Request<Model> {
-    Request::new(GET_VERSION, Some(light), source, sequence, &[], STATE_VERSION, |_, payload| {
+    Request::new(GET_VERSION, Some(light), source, sequence, &[], &[STATE_VERSION], |_, payload| {
         // The last four bytes are reserved.
         let &[v0, v1, v2, v3, p0, p1, p2, p3, _, _, _, _] = payload else { return Err(ReplyError::Length) };
         Ok(Model { vendor: u32::from_le_bytes([v0, v1, v2, v3]), product: u32::from_le_bytes([p0, p1, p2, p3]) })
@@ -110,7 +119,21 @@ pub fn read_model(light: Serial, source: Source, sequence: u8) -> Request<Model>
 
 /// Label, power and colour in one question.
 pub fn read_light(light: Serial, source: Source, sequence: u8) -> Request<LightState> {
-    Request::new(GET_COLOR, Some(light), source, sequence, &[], LIGHT_STATE, LightState::read)
+    Request::new(GET_COLOR, Some(light), source, sequence, &[], &[LIGHT_STATE], LightState::read)
+}
+
+/// Asks for all zones of a strip. Only the type of an answer counts, so its length and values aren't looked at: an
+/// answer that looks odd must not pass for no answer.
+pub fn read_zones(light: Serial, source: Source, sequence: u8) -> Request<Zoned> {
+    // The first and the last zone wanted.
+    let all = [0, u8::MAX];
+    let answers = &[STATE_ZONE, STATE_MULTI_ZONE];
+    Request::new(GET_COLOR_ZONES, Some(light), source, sequence, &all, answers, |_, _| Ok(Zoned))
+}
+
+/// Asks for the chain of a tile or a candle. As with [`read_zones`], only the type of the answer counts.
+pub fn read_chain(light: Serial, source: Source, sequence: u8) -> Request<Zoned> {
+    Request::new(GET_DEVICE_CHAIN, Some(light), source, sequence, &[], &[STATE_DEVICE_CHAIN], |_, _| Ok(Zoned))
 }
 
 /// Turns the light on or off, over the time `fade`.
@@ -130,7 +153,7 @@ pub(crate) fn set_colour(light: Serial, source: Source, sequence: u8, hsbk: [u16
 }
 
 fn change(kind: u16, light: Serial, source: Source, sequence: u8, payload: &[u8]) -> Request<Done> {
-    Request::new(kind, Some(light), source, sequence, payload, ACKNOWLEDGEMENT, |_, payload| {
+    Request::new(kind, Some(light), source, sequence, payload, &[ACKNOWLEDGEMENT], |_, payload| {
         if payload.is_empty() { Ok(Done) } else { Err(ReplyError::Length) }
     })
 }

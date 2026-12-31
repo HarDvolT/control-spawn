@@ -1,8 +1,9 @@
 //! Every packet here is made up from LIFX's public documentation. None was recorded from a device.
+#![allow(clippy::unwrap_used)]
 
 use std::time::Duration;
 
-use controlspawn_lifx::*;
+use lifx::*;
 use proptest::prelude::*;
 
 const SERIAL: [u8; 6] = [0x02, 0x00, 0x00, 0x12, 0x34, 0x56];
@@ -137,8 +138,7 @@ fn a_colour_change_matches_the_worked_example_of_the_docs() {
     reply[23] = 1;
     let mut state = read_light(light, source, 1).read(&reply).unwrap();
 
-    let change =
-        Change::new().colour(Colour::new(120, 100).unwrap()).brightness(Brightness::from_percent(100).unwrap());
+    let change = Change::new().colour(Colour::new(120, 100).unwrap()).brightness(Brightness::from_percent(100).unwrap());
     let request = state.set(source, 1, &change, Ability::Colour, Duration::ZERO).unwrap();
     assert_eq!(request.bytes(), example);
 }
@@ -199,10 +199,7 @@ fn a_change_keeps_what_it_does_not_name() {
     let mut state = state();
     let dim = Change::new().brightness(Brightness::from_percent(1).unwrap());
     // Keeping a colour the light reported is fine, whatever is known about it.
-    assert_eq!(
-        sent(&mut state, dim, Ability::Unknown),
-        [0, 0x55, 0x55, 0xff, 0xff, 0x8f, 0x02, 0xac, 0x0d, 0, 0, 0, 0]
-    );
+    assert_eq!(sent(&mut state, dim, Ability::Unknown), [0, 0x55, 0x55, 0xff, 0xff, 0x8f, 0x02, 0xac, 0x0d, 0, 0, 0, 0]);
 
     // The next change does not undo this one. White takes the saturation away.
     let white = Change::new().white(Kelvin::new(2700).unwrap());
@@ -270,10 +267,34 @@ fn a_light_can_say_it_does_not_handle_a_message() {
 }
 
 #[test]
+fn the_two_questions_about_zones() {
+    let zones = read_zones(serial(), source(), SEQUENCE);
+    assert_eq!(zones.bytes()[..4], [38, 0, 0x00, 0x14]);
+    assert_eq!((zones.bytes()[22], kind_of(zones.bytes())), (0, 502));
+    assert_eq!(zones.bytes()[36..], [0, 255]);
+    let chain = read_chain(serial(), source(), SEQUENCE);
+    assert_eq!((chain.bytes().len(), chain.bytes()[22], kind_of(chain.bytes())), (36, 0, 701));
+
+    // One zone, several, and a chain of tiles, which is the longest.
+    assert_eq!(zones.read(&answer(503, &[0; 10])), Ok(Zoned));
+    assert_eq!(zones.read(&answer(506, &[0; 66])), Ok(Zoned));
+    let mut long = answer(702, &[0; 882]);
+    long[..2].copy_from_slice(&(MAX_ANSWER as u16).to_le_bytes());
+    assert_eq!(long.len(), MAX_ANSWER);
+    assert_eq!(chain.read(&long), Ok(Zoned));
+    // A length we don't know counts too.
+    assert_eq!(zones.read(&answer(506, &[])), Ok(Zoned));
+
+    assert_eq!(zones.read(&long), Err(ReplyError::Type));
+    assert_eq!(chain.read(&answer(503, &[0; 10])), Err(ReplyError::Type));
+    assert_eq!(zones.read(&answer(223, &[0xf6, 0x01])), Err(ReplyError::Unhandled));
+}
+
+#[test]
 fn lengths_are_exact() {
     let request = read_light(serial(), source(), SEQUENCE);
     let good = answer(107, &state_payload());
-    assert_eq!(good.len(), MAX_ANSWER);
+    assert_eq!(good.len(), 88);
     for length in 0..good.len() {
         assert_eq!(request.read(&good[..length]), Err(ReplyError::Length), "cut to {length}");
     }
@@ -345,6 +366,8 @@ fn odd_reserved_bytes_in_an_answer_are_ignored() {
 fn read_all(packet: &[u8]) {
     let _ = find_lights(source(), SEQUENCE).read(packet);
     let _ = read_model(serial(), source(), SEQUENCE).read(packet);
+    let _ = read_zones(serial(), source(), SEQUENCE).read(packet);
+    let _ = read_chain(serial(), source(), SEQUENCE).read(packet);
     let _ = set_power(serial(), source(), SEQUENCE, true, Duration::ZERO).read(packet);
     if let Ok(mut state) = read_light(serial(), source(), SEQUENCE).read(packet) {
         let _ = (state.label(), state.is_on(), state.hue_degrees(), state.saturation_percent());
@@ -363,7 +386,7 @@ proptest! {
     /// A good header and size, so that the payload readers are reached.
     #[test]
     fn no_payload_causes_a_panic(
-        kind in prop_oneof![Just(3u16), Just(33), Just(45), Just(107), Just(223), any::<u16>()],
+        kind in prop_oneof![Just(3u16), Just(33), Just(45), Just(107), Just(223), Just(503), Just(702), any::<u16>()],
         payload in proptest::collection::vec(any::<u8>(), 0..80),
     ) {
         read_all(&answer(kind, &payload));

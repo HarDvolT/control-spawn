@@ -7,6 +7,7 @@ export struct FieldRow { label: string, hint: string, secret: bool, kept: bool, 
 export component PluginsPage inherits Rectangle {
     in property <bool> low;
     in property <bool> core; // the program that runs them answers
+    in property <string> gone-words; // and what to say while it doesn't
     in property <[PluginRow]> plugins;
     callback turn(int, bool);
     callback find();
@@ -41,7 +42,7 @@ export component PluginsPage inherits Rectangle {
                         spacing: 4px;
                         Label { text: "Plugins"; font-size: 24px; font-weight: 500; }
                         Label {
-                            text: root.core ? "Each one brings a kind of device. They run in a box of their own, away from your files." : "The part that runs plugins isn't running. Your PC and today's app work without it.";
+                            text: root.core ? "Each one brings a kind of device. They run in a box of their own, away from your files." : root.gone-words;
                             font-size: 16px;
                             color: Look.soft;
                             wrap: word-wrap;

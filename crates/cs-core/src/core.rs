@@ -456,9 +456,11 @@ impl Core {
         let scenes = self.scenes.as_ref().ok_or_else(unread)?;
         let scene = scenes.find(name).cloned();
         let scene = scene.ok_or_else(|| RpcError::new(rpc::code::INVALID_PARAMS, "There is no scene with that name."))?;
-        let mut skipped = self.hub.start_scene(&scene.name, &scene.lamps);
-        self.rules_scene_picked();
+        let mut skipped = Vec::new();
+        // First, because it can fail: then no lamp has changed.
         self.scene_lights(&scene.name, &scene.lights, &mut skipped)?;
+        skipped.extend(self.hub.start_scene(&scene.name, &scene.lamps));
+        self.rules_scene_picked();
         Ok(Started { skipped })
     }
 
@@ -825,7 +827,8 @@ fn not_kept(what: &str, why: &io::Error) -> RpcError {
 
 #[cfg(test)]
 mod tests {
-    use cs_model::PartKind;
+    use cs_model::{CapabilityKind, PartKind};
+    use cs_plugin_protocol::messages::HealthState;
 
     use super::*;
     use crate::lights::FRAME;
@@ -1015,6 +1018,22 @@ mod tests {
         std::fs::create_dir(folder.join("scenes.new")).unwrap();
         assert_eq!(core.delete_scene("Mine").unwrap_err().code, rpc::code::INTERNAL);
         assert_eq!(count(&core), Some(7));
+
+        // Neither does a scene start for the lamps when the look of the PC's lights couldn't be kept.
+        core.colour_memory_too();
+        core.lights.are(&[device("memory", PartKind::Memory, 10)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        let lamp: DeviceId = "com.example.lamp:1".parse().unwrap();
+        let now = core.now();
+        let (name, capabilities) = ("Desk".to_owned(), vec![CapabilityKind::Light]);
+        core.hub.heard(Event::Added { device: lamp.clone(), name, model: None, capabilities }, now);
+        core.hub.heard(Event::Health { device: lamp, state: HealthState::Online, reason: None }, now);
+        std::fs::create_dir(folder.join("lights.new")).unwrap();
+        assert_eq!(core.start_scene("Work").unwrap_err().code, rpc::code::INTERNAL);
+        assert_eq!(core.hub.next_change(now), None);
+        std::fs::remove_dir(folder.join("lights.new")).unwrap();
+        core.start_scene("Work").unwrap();
+        assert!(core.hub.next_change(now).is_some());
 
         std::fs::remove_file(folder.join("scenes.json")).unwrap();
         std::fs::create_dir(folder.join("scenes.json")).unwrap();
