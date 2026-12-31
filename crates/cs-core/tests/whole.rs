@@ -9,7 +9,7 @@ use std::time::Duration;
 use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
 use cs_core::serve::serve;
-use cs_ipc::core::{Ask, By, Health, LONGEST_SNAPSHOT, PluginState, Snapshot};
+use cs_ipc::core::{Ask, By, EveryPart, Health, LONGEST_SNAPSHOT, LightsLook, PluginState, Snapshot, UndoStep};
 use cs_ipc::line::{self, LineDecoder};
 use cs_ipc::rpc::{Message, RpcError};
 use cs_plugin_host::runner::Launcher;
@@ -202,6 +202,14 @@ async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
     let changed = window.until(|s| brightness(s) == Some(10)).await;
     assert_eq!((shows.lock().unwrap().1, changed.devices[0].by.clone()), (10, Some(By::App)));
 
+    // Undo goes back to before the slider, and works once.
+    let undo = Ask::Undo(UndoStep { number: changed.undo.unwrap().number });
+    window.ask(undo.clone()).await.unwrap();
+    assert!(window.until(|s| brightness(s) == Some(50)).await.undo.is_none());
+    window.ask(undo).await.unwrap_err();
+    window.ask(Ask::SetLight { device: lamp.id.clone(), set: dim(10) }).await.unwrap();
+    window.until(|s| brightness(s) == Some(10)).await;
+
     // The plugin crashes, and somebody changes the lamp. The last wish of the user comes back.
     kill.lock().unwrap().take().unwrap().send(()).unwrap();
     let down = window.until(|s| s.plugins[0].state == PluginState::Restarting).await;
@@ -223,6 +231,20 @@ async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
     stop.send(()).unwrap();
     timeout(Duration::from_secs(5), core).await.unwrap().unwrap();
     while window.message().await.is_some() {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_undo_that_nobody_uses_goes_away_by_itself() {
+    let (core, door) = Core::new();
+    tokio::spawn(core.run(std::future::pending()));
+    let mut window = Window::hello(&door).await;
+    let look = LightsLook { brightness: 0.4, ..LightsLook::default() };
+    window.ask(Ask::SetEveryPart(EveryPart { look })).await.unwrap();
+    window.until(|s| s.undo.is_some()).await;
+    let start = tokio::time::Instant::now();
+    window.until(|s| s.undo.is_none()).await;
+    let after = start.elapsed();
+    assert!((Duration::from_secs(9)..Duration::from_secs(11)).contains(&after), "{after:?}");
 }
 
 #[tokio::test]

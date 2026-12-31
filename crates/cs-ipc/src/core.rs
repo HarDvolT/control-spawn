@@ -42,6 +42,57 @@ pub struct Snapshot {
     /// The user's rules, in their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<SeenRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<CanUndo>,
+}
+
+/// The user's last change of a lamp or of the PC's lights, as long as it can be taken back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanUndo {
+    /// For [`Ask::Undo`]. Each change has another one.
+    pub number: u32,
+    pub changed: Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "camelCase")]
+pub enum Changed {
+    Lamp {
+        device: DeviceId,
+        change: LampChange,
+    },
+    Lights {
+        /// None for the whole PC.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<LightPart>,
+        change: LookChange,
+        /// The parts had looks of their own, and the change of the whole PC threw them away.
+        #[serde(rename = "partsLostTheirs", default)]
+        parts_lost_theirs: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LampChange {
+    On,
+    Off,
+    Brightness,
+    /// A colour or a white.
+    Tone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LookChange {
+    /// The part follows the whole PC again.
+    Follows,
+    Effect,
+    Color,
+    Brightness,
+    Speed,
+    /// More than one of them.
+    Look,
 }
 
 /// One rule, and what became of it. Whether it is on is in the rule.
@@ -477,6 +528,9 @@ pub enum Ask {
     SetConnector(ConnectorLights),
     #[serde(rename = "device.giveBack")]
     GiveBack { device: DeviceId },
+    /// Takes back what [`Snapshot::undo`] offers. Refused when anything else changed it since.
+    #[serde(rename = "undo")]
+    Undo(UndoStep),
     /// Answered with [`Started`].
     #[serde(rename = "scene.start")]
     StartScene(SceneName),
@@ -502,6 +556,13 @@ pub enum Ask {
     TurnPlugin { plugin: PluginId, on: bool },
     #[serde(rename = "plugin.setUp")]
     SetUpPlugin { plugin: PluginId, answers: Answers },
+}
+
+/// Which change. Anything more is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UndoStep {
+    pub number: u32,
 }
 
 /// Which plug, and nothing else. Anything more is refused, so no "on" can slip in.
@@ -553,7 +614,7 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 17] = [
+        const METHODS: [&str; 18] = [
             "hello",
             "rule.save",
             "rule.delete",
@@ -567,6 +628,7 @@ impl Ask {
             "lights.part",
             "lights.connector",
             "device.giveBack",
+            "undo",
             "switch.off",
             "devices.find",
             "plugin.turn",
@@ -622,6 +684,7 @@ mod tests {
                 Ask::SwitchOff(Plug { device: lamp.clone() }),
                 r#"{"jsonrpc":"2.0","id":3,"method":"switch.off","params":{"device":"com.example.lamp:aa:bb"}}"#,
             ),
+            (Ask::Undo(UndoStep { number: 7 }), r#"{"jsonrpc":"2.0","id":3,"method":"undo","params":{"number":7}}"#),
             (Ask::FindDevices {}, r#"{"jsonrpc":"2.0","id":3,"method":"devices.find","params":{}}"#),
             (
                 Ask::TurnPlugin { plugin: lamp.plugin().clone(), on: false },

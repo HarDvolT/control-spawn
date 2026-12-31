@@ -6,9 +6,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use cs_ipc::core::{self as wire, By, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
+use cs_ipc::core::{self as wire, By, CanUndo, Health, PluginState, Scene, SceneLamps, SeenRule, Skipped, Snapshot};
 use cs_ipc::rpc::RpcError;
-use cs_model::control::{Control, Moment, Source, Tier, Tone, Until, Want};
+use cs_model::control::{Asked, Control, Moment, Source, Tier, Tone, Until, Want};
 use cs_model::{Appliance, Battery, CapabilityKind, DeviceId, LightSet, LightState, Network, PluginId, Pointer, Switch, Zones};
 use cs_plugin_host::{Event, State};
 use cs_plugin_protocol::code;
@@ -32,6 +32,7 @@ pub struct Hub {
     offered: Vec<wire::Connector>,
     scenes: Vec<Scene>,
     rules: Vec<SeenRule>,
+    undo: Option<CanUndo>,
     changed: bool,
     told: Snapshot,
 }
@@ -161,6 +162,37 @@ impl Hub {
             self.rules = rules;
             self.changed = true;
         }
+    }
+
+    /// What the user can take back. The hub only passes it on.
+    pub fn can_undo(&mut self, undo: Option<CanUndo>) {
+        if self.undo != undo {
+            self.undo = undo;
+            self.changed = true;
+        }
+    }
+
+    /// It is there, and nothing but a lamp.
+    pub fn is_lamp(&self, device: &DeviceId) -> bool {
+        self.devices.get(device).is_some_and(Known::is_lamp)
+    }
+
+    /// What the device should show, and what it says it shows.
+    pub fn values(&self, device: &DeviceId) -> (Want, Want) {
+        let shows = self.devices.get(device).map(|known| want(&known.shows)).unwrap_or_default();
+        (wanted(&self.control, device), shows)
+    }
+
+    pub fn asked_of(&self, device: &DeviceId) -> Asked {
+        self.control.asked_of(device)
+    }
+
+    /// The user takes a change back. `shown` is what the lamp had where nobody had asked anything. It goes under everything
+    /// else, as in [`Hub::rest_on`]: as a change by hand it would beat the next rule.
+    pub fn put_back(&mut self, device: &DeviceId, asked: Asked, shown: Want) {
+        self.control.put_back(device, asked);
+        self.control.ask(device.clone(), shown, Source::Default, Until::SourceEnds);
+        self.changed = true;
     }
 
     /// The lamps a rule may touch: never a plug or an appliance. One that is offline counts too. One that never said
@@ -477,8 +509,8 @@ impl Hub {
             setup: plugin.setup.clone(),
         });
         let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
-        let (scenes, rules) = (self.scenes.clone(), self.rules.clone());
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules }
+        let (scenes, rules, undo) = (self.scenes.clone(), self.rules.clone(), self.undo.clone());
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo }
     }
 }
 
@@ -572,7 +604,7 @@ fn other<T: Copy + PartialEq>(new: Option<T>, old: Option<T>, told: Option<T>) -
 }
 
 /// A lamp that names a colour and a white shows the colour: the white is what it remembers.
-fn want(light: &LightState) -> Want {
+pub fn want(light: &LightState) -> Want {
     let tone = light.color.map(Tone::Color).or(light.kelvin.map(Tone::White));
     Want { on: light.on, brightness: light.brightness, tone }
 }

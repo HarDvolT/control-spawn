@@ -37,7 +37,7 @@ use cs_app::start;
 use cs_app::state::State;
 use cs_app::undo::{self, Undo};
 use cs_app::view::{self, Home, Icon, Mood};
-use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot};
+use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot, UndoStep};
 use cs_model::DeviceId;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -400,7 +400,8 @@ impl Shown {
     }
 
     fn put_undo(&self, window: &MainWindow) {
-        window.set_undo(self.undo().line().into());
+        let line = if self.pretends() { self.undo().line().into() } else { undo::of_core(self.core().as_ref()).into() };
+        window.set_undo(line);
     }
 
     /// The picture for the page that is open, and what the Devices page says.
@@ -477,6 +478,7 @@ impl Shown {
     fn heard_core(&self, window: &MainWindow, core: Option<Snapshot>, link: CoreLink) {
         *self.core() = core;
         *self.core_link() = link;
+        self.put_undo(window);
         if self.pretends() {
             return;
         }
@@ -620,6 +622,15 @@ fn listen_to_undo(window: &MainWindow, shown: &Arc<Shown>) {
     let (weak, for_take) = (window.as_weak(), shown.clone());
     window.on_take_back(move || {
         let Some(window) = weak.upgrade() else { return };
+        if !for_take.pretends() {
+            // Gone at once, so that a second press asks for nothing. The next news says what is left.
+            let offer = for_take.core().as_mut().and_then(|core| core.undo.take());
+            for_take.put_undo(&window);
+            if let Some(offer) = offer {
+                for_take.ask(Ask::Undo(UndoStep { number: offer.number }));
+            }
+            return;
+        }
         let revert = for_take.undo().take(Instant::now());
         for_take.put_undo(&window);
         let Some(revert) = revert else { return };
