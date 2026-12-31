@@ -286,7 +286,7 @@ export component SettingsPage inherits Rectangle {
                 Rectangle { height: 4px; }
 
                 Label { text: "Your files"; font-size: 17px; font-weight: 500; }
-                Label { text: "What this preview keeps for you lies in one folder. Today's app keeps its own elsewhere."; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+                Label { text: "What this window keeps for you lies in one folder. The part that runs plugins has its own files and its log in ProgramData, when setup installed it. Windows opens those only for an administrator."; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
                 Button {
                     text: "Open the data folder";
                     clicked => { root.open-data(); }
