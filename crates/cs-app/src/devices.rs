@@ -320,6 +320,17 @@ fn is_lamp(device: &wire::Device) -> bool {
     device.capabilities.contains(&CapabilityKind::Light)
 }
 
+/// False for one that can also cut the power or heat. It has its lamp's controls on its page, but the search and the undo
+/// have to leave it alone.
+pub fn only_a_lamp(state: &State, which: &Which) -> bool {
+    let Which::Core(id) = which else { return true };
+    let known = state.core.iter().flat_map(|core| &core.devices).find(|device| device.id == *id);
+    known.is_some_and(|device| {
+        let more = [CapabilityKind::Switch, CapabilityKind::Appliance];
+        is_lamp(device) && !more.iter().any(|kind| device.capabilities.contains(kind))
+    })
+}
+
 fn is_here(device: &wire::Device) -> bool {
     matches!(device.health, wire::Health::Online | wire::Health::Slow)
 }

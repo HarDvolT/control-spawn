@@ -137,7 +137,7 @@ export component CoolingPage inherits Rectangle {
                     Image {
                         width: 26px;
                         height: 26px;
-                        source: @image-url("icons/shield.svg");
+                        source: root.safety-mood == 0 ? @image-url("icons/shield.svg") : @image-url("icons/shield-plain.svg"); // no tick for what nobody knows
                         colorize: root.safety-mood == 0 ? Look.ok : root.safety-mood == 1 ? Look.muted : Look.bad;
                     }
                 }

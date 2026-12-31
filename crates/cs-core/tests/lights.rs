@@ -697,11 +697,15 @@ async fn measure(name: &str, launcher: impl Launcher + 'static) {
         let at = |part: usize| {
             gaps.get(gaps.len().saturating_sub(1) * part / 100).copied().unwrap_or_default().as_micros() as f64 / 1000.0
         };
+        // A low rate with short gaps means that frames began late or ended early. This says which.
+        let after = |time: Option<&Instant>| time.map_or(0, |time| time.duration_since(from).as_millis());
         println!(
-            "::notice title=Lights, {name}::{what}: {rate:.1} frames a second, gaps {:.1} ms in the middle, {:.1} ms for 99 of 100, {:.1} ms at most",
+            "::notice title=Lights, {name}::{what}: {rate:.1} frames a second, gaps {:.1} ms in the middle, {:.1} ms for 99 of 100, {:.1} ms at most, first after {} ms, last after {} ms",
             at(50),
             at(99),
-            at(100)
+            at(100),
+            after(times.first()),
+            after(times.last())
         );
         assert!(rate >= least, "{what} got only {rate:.1} frames a second");
     }

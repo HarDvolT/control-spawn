@@ -175,6 +175,7 @@ name = "cs-ipc"
 version = "0.0.0"
 dependencies = [
  "cs-model",
+ "cs-rules",
  "serde",
  "serde_json",
  "thiserror",
@@ -224,6 +225,16 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "cs-rules"
+version = "0.0.0"
+dependencies = [
+ "cs-model",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
