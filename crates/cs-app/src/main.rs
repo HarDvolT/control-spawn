@@ -1310,12 +1310,15 @@ fn internet_row(line: &internet::Block, question: Question) -> InternetRow {
     InternetRow {
         shown: true,
         ping_words: line.ping_words.into(),
-        pings: rows(&line.pings),
+        now: (&line.ping_now).into(),
+        stats: ModelRc::new(line.ping_lines.iter().map(Into::into).collect::<VecModel<slint::SharedString>>()),
         google: line.google,
         keeps: line.keeps,
         words: (&line.words).into(),
         results: rows(&line.results),
         running: line.running,
+        tested: line.tested,
+        metered: line.metered_note.into(),
         fraction: line.fraction as f32,
         controls: line.controls,
         asks: match question {

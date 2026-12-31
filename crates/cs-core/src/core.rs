@@ -317,12 +317,9 @@ impl Core {
             self.look_around();
             self.set_connectors();
             self.offer_undo(self.now());
-<<<<<<< HEAD
             self.watch_line();
-=======
             // Any use of a file can add one.
             self.hub.notes(self.store.as_ref().map(Store::notes).unwrap_or_default());
->>>>>>> origin/main
             if let Some(mut snapshot) = self.hub.news() {
                 self.lights.are(&snapshot.devices);
                 // The hub only passes the lights on, and these follow from its devices.

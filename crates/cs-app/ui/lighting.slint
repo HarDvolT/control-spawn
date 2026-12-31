@@ -13,6 +13,7 @@ component Swatch inherits Rectangle {
     in property <string> name;
     in property <bool> on;
     callback chosen();
+    callback keyed(bool); // the keyboard came or went
     height: 48px;
     accessible-role: radio-button;
     accessible-label: root.name;
@@ -34,6 +35,7 @@ component Swatch inherits Rectangle {
             if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
             reject
         }
+        changed has-focus => { root.keyed(self.has-focus); }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
 }
@@ -46,6 +48,8 @@ export component ColourPicker inherits VerticalLayout {
     in property <float> hue;
     callback picked(color);
     callback turned(float);
+    // The keyboard came to or left something in here, at this height in the window.
+    callback keyed(bool, length, length);
     private property <[{name: string, colour: color}]> swatches: [
         { name: "Ember", colour: #FF5A1F }, { name: "Amber", colour: #FFA02B }, { name: "Warm white", colour: #FFE3BD },
         { name: "White", colour: #F2F6FF }, { name: "Green", colour: #2EDC86 }, { name: "Ice", colour: #36CFFF },
@@ -63,6 +67,7 @@ export component ColourPicker inherits VerticalLayout {
             colour: root.swatches[row * 5 + i].colour;
             on: root.swatches[row * 5 + i].colour == root.colour;
             chosen => { root.picked(root.swatches[row * 5 + i].colour); }
+            keyed(on) => { root.keyed(on, self.absolute-position.y, self.height); }
         }
     }
     VerticalLayout {
@@ -78,6 +83,7 @@ export component ColourPicker inherits VerticalLayout {
             has-track: true;
             track: @linear-gradient(90deg, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%);
             moved(h) => { root.turned(h); }
+            keyed(on) => { root.keyed(on, self.absolute-position.y, self.height); }
         }
     }
 }

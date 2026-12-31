@@ -250,6 +250,10 @@ fn with_line(mut shown: Device, state: &State) -> Device {
         // Today's service has a ping of its own. Two that differ would only puzzle.
         shown.panel.lines.retain(|(name, _)| *name != "Response time");
     }
+    // At the top too: the speed test can be below the edge of a low window.
+    if shown.panel.line.as_ref().is_some_and(|line| !line.metered_note.is_empty()) {
+        shown.panel.says.push_str(" · metered");
+    }
     shown
 }
 
@@ -730,6 +734,7 @@ mod tests {
         assert!(router("speed-running").line.is_some_and(|line| line.running));
         let words = |name| router(name).line.unwrap().words;
         assert_eq!((words("speed-stopped"), words("offline")), ("Stopped.".into(), "No connection.".into()));
+        assert!(router("metered").says.ends_with(" · metered") && !router("speed-done").says.contains("metered"));
     }
 
     #[test]

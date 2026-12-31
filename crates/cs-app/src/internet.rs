@@ -7,6 +7,8 @@ use cs_ipc::core::{Internet, PingTarget, Speed, SpeedPhase};
 pub const WHO_SEES: &str = "The other end sees this PC's internet address: Cloudflare (speed.cloudflare.com) in a speed test, and Cloudflare (1.1.1.1) or Google (8.8.8.8) for the ping.";
 /// The second question, on a metered connection.
 pub const METERED_WARNING: &str = "Windows says this connection is metered, so this data may cost you money. Use it anyway?";
+/// Shown beside the button, before anybody presses it.
+pub const METERED_NOTE: &str = "This connection is metered: a speed test may cost you money.";
 
 type Lines = Vec<(&'static str, String)>;
 
@@ -14,16 +16,22 @@ type Lines = Vec<(&'static str, String)>;
 pub struct Block {
     /// In place of the numbers of the ping, or nothing.
     pub ping_words: &'static str,
-    pub pings: Lines,
+    /// The ping now, shown large. Empty without numbers.
+    pub ping_now: String,
+    /// The rest of the ping, in short lines under it.
+    pub ping_lines: Vec<String>,
     pub google: bool,
     pub keeps: bool,
     /// How the speed test is, or how the last one ended.
     pub words: String,
     pub results: Lines,
     pub running: bool,
+    /// A test ran, so there is an end to show.
+    pub tested: bool,
     /// Of the phase that runs, 0 to 1.
     pub fraction: f64,
-    pub metered: bool,
+    /// [`METERED_NOTE`] on a metered connection, or nothing.
+    pub metered_note: &'static str,
     /// False where the window may only look.
     pub controls: bool,
 }
@@ -74,7 +82,8 @@ pub fn block(internet: &Internet) -> Block {
     let mut block = Block {
         google: ping.target == PingTarget::Google,
         keeps: ping.keeps,
-        metered: internet.metered,
+        metered_note: if internet.metered { METERED_NOTE } else { "" },
+        tested: internet.speed != Speed::Never,
         controls: true,
         ..Block::default()
     };
@@ -82,13 +91,11 @@ pub fn block(internet: &Internet) -> Block {
         _ if !ping.running => block.ping_words = "Not measuring",
         None => block.ping_words = "Measuring…",
         Some(pings) => {
-            let or_none = |value: Option<f64>| value.map_or("No answer".into(), ms);
-            block.pings = vec![
-                ("Now", or_none(pings.last_ms)),
-                ("Average", or_none(pings.average_ms)),
-                ("Jitter", pings.jitter_ms.map_or("–".into(), ms)),
-                ("Lost", format!("{} of {}", pings.lost, pings.sent)),
-                ("Spikes", pings.spikes.to_string()),
+            let or_dash = |value: Option<f64>| value.map_or("–".into(), ms);
+            block.ping_now = pings.last_ms.map_or("No answer".into(), ms);
+            block.ping_lines = vec![
+                format!("Average {} · Jitter {}", or_dash(pings.average_ms), or_dash(pings.jitter_ms)),
+                format!("Lost {} of {} · Spikes {}", pings.lost, pings.sent, pings.spikes),
             ];
         }
     }
@@ -145,8 +152,24 @@ mod tests {
         internet.ping = LivePing { pings, ..internet.ping };
         let shown = block(&internet);
         assert_eq!(shown.ping_words, "");
-        let none = "No answer";
-        assert_eq!(line(&shown.pings), [("Now", none), ("Average", none), ("Jitter", "–"), ("Lost", "4 of 4"), ("Spikes", "0")]);
+        assert_eq!(shown.ping_now, "No answer");
+        assert_eq!(shown.ping_lines, ["Average – · Jitter –", "Lost 4 of 4 · Spikes 0"]);
+    }
+
+    #[test]
+    fn the_ping_now_stands_alone_and_the_rest_in_two_lines() {
+        let pings = Pings { last_ms: Some(21.4), average_ms: Some(24.0), jitter_ms: Some(3.0), sent: 60, lost: 1, spikes: 2 };
+        let ping = LivePing { running: true, pings: Some(pings), ..LivePing::default() };
+        let shown = block(&Internet { ping, ..Internet::default() });
+        assert_eq!(shown.ping_now, "21 ms");
+        assert_eq!(shown.ping_lines, ["Average 24 ms · Jitter 3 ms", "Lost 1 of 60 · Spikes 2"]);
+    }
+
+    #[test]
+    fn a_metered_line_is_told_before_a_test() {
+        assert_eq!(block(&Internet::default()).metered_note, "");
+        let shown = block(&Internet { metered: true, ..Internet::default() });
+        assert_eq!((shown.metered_note, shown.tested), (METERED_NOTE, false));
     }
 
     #[test]
