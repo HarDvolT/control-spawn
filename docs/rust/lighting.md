@@ -2,7 +2,7 @@
 
 Part of the [Rust plan](README.md). Asked for by the owner on 2026-12-30: PC lighting hardware goes through plugins, OpenRGB first, our own Rust plugin later, both side by side.
 
-**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB, looks which program is behind the port, and lets through only listed messages that fit the devices ([how](#4-the-openrgb-plugin)). It sends no colour while today's service runs, because two programs at once make the lights flicker. A part of the PC can have a look of its own ([how](#which-lights-are-which-part)). Tried with a pretend OpenRGB only. Not there yet: effects that follow a temperature, the sound or the screen, and telling OpenRGB how many lights hang on a connector. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
+**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB, looks which program is behind the port, and lets through only listed messages that fit the devices ([how](#4-the-openrgb-plugin)). It sends no colour while today's service runs, because two programs at once make the lights flicker. A part of the PC can have a look of its own ([how](#which-lights-are-which-part)). The user can say [how many lights hang on a connector](#how-many-lights-hang-on-a-connector). Tried with a pretend OpenRGB only. Not there yet: effects that follow a temperature, the sound or the screen. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
 
 ## 1. Who does what
 
@@ -50,7 +50,26 @@ pub enum SharedBus { Gpu, Smbus } // sensors read on it too, so core takes turns
 
 - Board, memory, graphics card, cooler, strip and case go to **Lighting**. The rest goes to **Desk**. The user can move a device, and that choice is kept.
 - `Live` carries what `DeviceFramePacer` knows today: 60 frames a second for the board, 30 for RAM, 6 for the graphics card with 120 ms of rest. A plugin can ask for less than core's limit for that part, never for more.
-- A connector with no fixed number of lights says how many it can have (`most`). Asking the user for the count comes next.
+- A connector with no fixed number of lights says how many it can have (`most`). The window asks the user for the count.
+
+### How many lights hang on a connector
+
+The Lighting page offers "How many lights?" for a connector with none. Core keeps the number in `lights.json` and has OpenRGB told. Each try sets the whole device up again, so:
+
+- **One try** after the user saved a number, as soon as core sets the lights of the PC.
+- **One more** each time the device comes back and says 0 again, as after a new start of OpenRGB that forgot it. Core can't see OpenRGB start, so a device that went away and came back counts, and so does a new start of core.
+- **A number that wasn't taken is never tried again.** The window says so, until the user saves one. The same goes for a try that core or OpenRGB didn't live through.
+
+The way there uses nothing new in the plugin protocol. Core adds `resize` (`device`, `zone`, `lights`, `try`) to the plugin's settings. The plugin sends OpenRGB's message 1000, reads the list again, and says `tried` with that zone ([`zones@1`](../../contracts/zones@1.schema.json)). OpenRGB says nothing when it is done and nothing when it says no, so the plugin looks at the list once a second and gives up after 8 s.
+
+Message 1000 has to pass two checks in core:
+
+- **The guard**, as for colours: the program behind the port is proven, the device was described on this connection, it isn't the PC's memory, and no mode is on that saves. The zone has to be a connector, the number has to lie between its fewest and its most, and the device keeps to 1,024 lights. The message has to come alone.
+- **The try.** Core names the zone, the number, and how the connector looked until then: its lights, its most and the lights of the rest of the device. One message that fits all of that uses the try up. Two devices that are the same in all of it can't be told apart here.
+
+After that the guard forgets the device, so no colour goes out before OpenRGB described it again. While OpenRGB is hidden, or somebody else has the lights, nothing is sent and the number waits, with the reason in the window.
+
+**What the message does depends on the device.** We read OpenRGB 1.1's own code for this. For the ASUS board nothing is written to the board: OpenRGB changes its own list, and saves the number in its settings on the PC. A wrong number does no harm there. About 15 other drivers send something to the device itself, among them ASRock Polychrome USB, Cooler Master, Corsair Commander Core, EVGA and Razer, and some of those devices may keep it. That is one more reason why core tries a number once and doesn't repeat it. None of these was tried.
 
 ## 3. How colours travel
 
@@ -73,7 +92,7 @@ OpenRGB stays a separate, unchanged program with its own background service ([wh
 So core opens the connection and passes the bytes through:
 1. The manifest asks for `"local.service": "openrgb"`. That name is fixed in core's code, with one address: 127.0.0.1, port 6742. Official plugins only.
 2. **Before each new connection core looks who listens** ([below](#who-listens)). A wrong program on the port gets nothing. One that Windows hides from core is only asked about its lights.
-3. **Core lets through lighting messages only, and only ones that fit.** The list: say hello, ask for the devices, switch to direct colours, set the colours of a device or a zone. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused. Choosing a mode and setting the size of a light connector aren't on the list yet, because the plugin doesn't send them.
+3. **Core lets through lighting messages only, and only ones that fit.** The list: say hello, ask for the devices, switch to direct colours, set the colours of a device or a zone. OpenRGB can do much more over the same port, such as change its settings, save into a chip, load profiles, list the PC's buses and talk to its own plugins. All of that is refused. One message more passes only when the user asked for it: [how many lights hang on a connector](#how-many-lights-hang-on-a-connector). Choosing a mode isn't on the list, because the plugin doesn't send that.
 
 #### Who listens
 
@@ -102,7 +121,18 @@ What this doesn't show: that nothing else got into OpenRGB. It loads its own plu
 
 #### What fits
 
-Core reads OpenRGB's answers on each connection for how many devices there are, and how many zones and lights each has. A message for a device or zone that isn't there, or with another number of lights, is refused. Until the answer about a device is there, nothing that changes its lights passes. When OpenRGB says that its list changed, all of it is forgotten until core sees the new answers. Core asks for nothing itself: it reads what the plugin asked for. It reads descriptions up to protocol 3, so a plugin may not ask for a newer one.
+Core reads OpenRGB's answers on each connection for how many devices there are, and how many zones and lights each has. A message for a device or zone that isn't there, or with another number of lights, is refused. Until the answer about a device is there, nothing that changes its lights passes. When OpenRGB says that its list changed, all of it is forgotten until core sees the new answers. Core reads what has arrived before it sends anything, so a colour never goes out behind such a message. Between that look and the moment OpenRGB reads the colour a device can still get another number. That moment is short, and then only the number of lights is left as a check. Core asks for nothing itself: it reads what the plugin asked for. It reads descriptions up to protocol 3, so a plugin may not ask for a newer one.
+
+**Nothing that saves.** Some modes are written to the device's own memory each time they are set or changed, and OpenRGB marks them. That memory wears out, and a stick of RAM keeps in it what the PC needs to start. So core reads the modes too, and works out by itself which one OpenRGB would take for direct colours. It refuses direct mode when that one saves, and colours while a mode is on that saves. The plugin has the same rule, but the plugin isn't trusted.
+
+- After "take our colours", a device that was in a mode that saves gets no colour until OpenRGB describes it again and names another mode. OpenRGB before protocol 6 only changes a number of its own there and tells the device nothing, so for such a device core refuses even that.
+- OpenRGB before protocol 3 has no such mark. Its devices are shown as too old, and get nothing.
+- Somebody can pick another mode in OpenRGB's own window, and OpenRGB doesn't tell a client of protocol 3. So the plugin asks again before a colour, at most every 2 s, for each device that has a mode that saves. Core refuses colours when the last answer is older than 5 s.
+- **The PC's memory gets nothing at all for now.** Core refuses every colour for it and draws none, and the Lighting page says that it keeps its own colours. A stick that is written too often can be lost, so it gets a live test of its own, after the other lights work.
+
+What stays: we rely on OpenRGB's mark, and between somebody's click and our next look, up to 2 s of colours can be saved. That limits the damage and isn't zero. Protocol 6 tells its clients about a new mode and gives devices fixed numbers. Reading it makes that gap much shorter, and a short moment still stays. That is to be weighed before the memory's test.
+
+**The mark has gaps, to be closed before other people get the new app.** In OpenRGB 1.1, 29 drivers say in their own notes that a mode saves by itself, and don't set the mark. Among them are ASRock Polychrome USB, Razer and Logitech. Core would let colours through there. The plan: a list of drivers that are known to save, kept in core. Their devices are shown and get no colours, with the reason in the window, until somebody has shown for that device that its direct mode doesn't save.
 
 Tried with a pretend OpenRGB only, never with the real one.
 

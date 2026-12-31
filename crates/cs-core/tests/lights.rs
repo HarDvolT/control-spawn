@@ -1,6 +1,7 @@
 //! The OpenRGB plugin with the real core, and a pretend OpenRGB on a real connection. All devices are made up.
 #![allow(clippy::unwrap_used)] // Clippy lets #[test] functions unwrap, but not the helpers beside them.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,7 @@ use cs_core::core::{Core, Door};
 use cs_core::plugins::SDK;
 use cs_core::service::{Again, HIDDEN, Program, check_in_tests};
 use cs_core::store::{Store, Vault};
-use cs_ipc::core::{Ask, EveryPart, Health, LightPart, LightsLook, PartLook, Snapshot};
+use cs_ipc::core::{Ask, ConnectorLights, EveryPart, Health, LightPart, LightsLook, PartLook, Snapshot, Tried};
 use cs_model::{PartKind, Rgb};
 use cs_plugin_host::runner::Launcher;
 use cs_plugin_protocol::manifest::{Manifest, Trust};
@@ -26,11 +27,20 @@ mod theirs;
 #[derive(Default)]
 struct State {
     devices: Vec<Vec<u8>>,
+    /// What becomes of a device that is told to take our colours. The others stay as they are.
+    switched: BTreeMap<u32, Vec<u8>>,
     /// The kinds of message it was sent.
     heard: Vec<u32>,
     /// Colours: when, for which device, and the first light.
     colours: Vec<(Instant, u32, [u8; 3])>,
     talks: Option<TcpStream>,
+    /// Each time it was told how many lights hang on a connector: device, zone and number.
+    resizes: Vec<(u32, u32, u32)>,
+    /// What the device looks like after that. None: it says no, without a word, as OpenRGB does.
+    resized: Option<Vec<u8>>,
+    /// How long that takes, and what is on its way.
+    resizes_in: Duration,
+    resizing: Option<(Instant, u32, Vec<u8>)>,
 }
 
 #[derive(Clone, Default)]
@@ -58,6 +68,15 @@ impl Pretend {
             stream.read_exact(&mut data)?;
             let mut state = self.0.lock().unwrap();
             state.heard.push(field(8));
+            if field(8) == 1000 {
+                let number = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                let (device, resize) = (field(4), (number(0), number(4)));
+                state.resizes.push((device, resize.0, resize.1));
+                state.resizing = state.resized.clone().map(|after| (Instant::now() + state.resizes_in, device, after));
+            }
+            if let Some((_, device, after)) = state.resizing.take_if(|(at, ..)| *at <= Instant::now()) {
+                state.devices[device as usize] = after;
+            }
             let light = match field(8) {
                 1050 => data.get(6..9),
                 1051 => data.get(10..13),
@@ -65,6 +84,11 @@ impl Pretend {
             };
             if let Some(light) = light {
                 state.colours.push((Instant::now(), field(4), light.try_into().unwrap()));
+            }
+            if field(8) == 1100
+                && let Some(device) = state.switched.remove(&field(4))
+            {
+                state.devices[field(4) as usize] = device;
             }
             let answer = match field(8) {
                 40 => theirs::speaks(6),
@@ -108,7 +132,10 @@ impl Launcher for InMemory {
 
 async fn until(door: &Door, wanted: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
     let mut snapshots = door.snapshots();
-    timeout(Duration::from_secs(20), snapshots.wait_for(|s| wanted(s))).await.expect("too slow").unwrap().clone()
+    if let Ok(found) = timeout(Duration::from_secs(20), snapshots.wait_for(|s| wanted(s))).await {
+        return found.unwrap().clone();
+    }
+    panic!("too slow: {:#?}", snapshots.borrow().lights);
 }
 
 fn manifest() -> Manifest {
@@ -124,6 +151,7 @@ fn free_place() -> SocketAddr {
 /// The core looks for OpenRGB here, and takes this test for it. The real check would refuse a test.
 fn pretend_at(core: &mut Core, place: SocketAddr) {
     core.find_openrgb_at(place);
+    core.colour_memory_too();
     check_in_tests(place, |_| Ok((Program::Proven, Box::new(|_: SocketAddr| Ok(())))));
 }
 
@@ -265,6 +293,122 @@ async fn colours_reach_every_device_and_stop_for_today_s_app() {
     assert_eq!(heard, [0, 1, 40, 50, 1050, 1051, 1100].into(), "1051 is the card, one zone at a time");
 }
 
+/// The user searches again in OpenRGB: the devices have other numbers, one is gone, and one is in a mode that saves.
+#[tokio::test]
+async fn a_changed_list_is_read_before_the_next_colour() {
+    let openrgb = whole_pc();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    door.ask(look("Static", Rgb { r: 200, g: 40, b: 30 })).await.unwrap();
+    first_lights(&openrgb, [[200, 40, 30]; 4]).await;
+    // Colours that stay are sent again every 2 seconds, so nothing is on its way now.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    {
+        let mut state = openrgb.0.lock().unwrap();
+        let mut card = state.devices.pop().unwrap();
+        card[4] = 2;
+        let [memory, switched] = [0, 1].map(|active| {
+            let mut memory = theirs::board(&[("Static", theirs::SAVES), theirs::DIRECT], active, &[(10, 10, 10)]);
+            memory[4] = 1;
+            memory
+        });
+        state.devices = vec![card, memory];
+        state.switched.insert(1, switched);
+        (state.heard, state.colours) = (Vec::new(), Vec::new());
+        state.talks.as_mut().unwrap().write_all(&theirs::packet(0, 100, &[])).unwrap();
+    }
+    door.ask(look("Static", Rgb { r: 30, g: 40, b: 200 })).await.unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    let shown = || openrgb.0.lock().unwrap().colours.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>();
+    while ![0, 1].iter().all(|device| shown().contains(&(*device, [30, 40, 200]))) {
+        assert!(Instant::now() < until, "{:?}", shown());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    core.abort();
+    let heard = openrgb.0.lock().unwrap().heard.clone();
+    assert_eq!(heard[..3], [0, 1, 1], "the new list comes first: {heard:?}");
+    // The memory twice: with its first colours it is told again.
+    assert_eq!(heard.iter().filter(|kind| **kind == 1100).count(), 3, "each one is told again: {heard:?}");
+    let told = heard.windows(2).position(|pair| pair == [1100, 1]).expect("it says itself that it switched");
+    assert!(heard[told + 2..].contains(&1050));
+}
+
+/// Somebody picks a mode in OpenRGB's own window while an effect runs. OpenRGB doesn't say so.
+#[tokio::test]
+async fn a_device_that_starts_to_save_gets_no_more_colours() {
+    let board = |active| theirs::board(&[theirs::DIRECT, ("Static", theirs::SAVES)], active, &[(48, 48, 48)]);
+    let openrgb = Pretend::default();
+    openrgb.0.lock().unwrap().devices = vec![board(0)];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    door.ask(look("RainbowWave", Rgb { r: 0, g: 0, b: 0 })).await.unwrap();
+    let colours = || openrgb.0.lock().unwrap().colours.len();
+    let more = async |than: usize| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while colours() <= than {
+            assert!(Instant::now() < until, "{:?}", openrgb.0.lock().unwrap().heard);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    // Long enough for a first look in between, which stops nothing.
+    more(150).await;
+
+    openrgb.0.lock().unwrap().devices = vec![board(1)];
+    // The device is looked at every 2 seconds. That gap is known.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let before = colours();
+    openrgb.0.lock().unwrap().heard.clear();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(colours(), before);
+    // It is asked to leave that mode, and says each time that it didn't.
+    let heard = openrgb.0.lock().unwrap().heard.clone();
+    assert!(heard.contains(&1100) && heard.iter().all(|kind| [1, 1100].contains(kind)), "{heard:?}");
+
+    openrgb.0.lock().unwrap().switched.insert(0, board(0));
+    more(before + 10).await;
+    core.abort();
+}
+
+/// The core refuses to switch a device whose description is old, and a refusal ends the connection. All devices would
+/// be set up again, and lights can flash.
+#[tokio::test]
+async fn one_device_that_saves_does_not_cost_the_others_their_connection() {
+    let saving = |active| theirs::board(&[theirs::DIRECT, ("Static", theirs::SAVES)], active, &[(8, 8, 8)]);
+    let openrgb = Pretend::default();
+    {
+        let mut state = openrgb.0.lock().unwrap();
+        // The first one leaves the mode when it is told to, the second never does, and the third has no such mode.
+        state.devices = vec![saving(1), saving(1), theirs::board(&[theirs::DIRECT], 0, &[(48, 48, 48)])];
+        state.switched.insert(0, saving(0));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut core, door) = Core::new();
+    pretend_at(&mut core, listener.local_addr().unwrap());
+    openrgb.listen(listener);
+    core.add_plugin(&manifest(), InMemory, String::new());
+    let core = tokio::spawn(core.run(std::future::pending()));
+    until(&door, |s| s.devices.len() == 3 && s.devices.iter().all(|d| d.health == Health::Online)).await;
+    // Longer than a description counts.
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    door.ask(look("RainbowWave", Rgb { r: 0, g: 0, b: 0 })).await.unwrap();
+    // The waits of the second one get longer than that too.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    core.abort();
+    let state = openrgb.0.lock().unwrap();
+    let coloured: Vec<_> = (0..3).map(|device| state.colours.iter().any(|c| c.1 == device)).collect();
+    assert_eq!(coloured, [true, false, true]);
+    assert_eq!(state.heard.iter().filter(|kind| **kind == 50).count(), 1, "one connection for all of it");
+    assert!(state.heard.iter().filter(|kind| **kind == 1100).count() >= 5, "the second one is asked again and again");
+}
+
 #[tokio::test]
 async fn a_hidden_openrgb_is_only_asked_until_it_is_shown() {
     static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -273,6 +417,7 @@ async fn a_hidden_openrgb_is_only_asked_until_it_is_shown() {
     let place = listener.local_addr().unwrap();
     let (mut core, door) = Core::new();
     core.find_openrgb_at(place);
+    core.colour_memory_too();
     check_in_tests(place, |_| {
         let program = if SHOWN.load(Ordering::Relaxed) { Program::Proven } else { Program::Hidden };
         let again: Again = Box::new(|_: SocketAddr| Ok(()));
@@ -333,6 +478,7 @@ fn kept_core(folder: &std::path::Path) -> (Pretend, Door, tokio::sync::oneshot::
     let (mut core, door) = Core::new();
     let place = listener.local_addr().unwrap();
     core.find_openrgb_at(place);
+    core.colour_memory_too();
     check_in_tests(place, |_| Ok((Program::Proven, Box::new(|_: SocketAddr| Ok(())))));
     openrgb.listen(listener);
     core.use_store(Store::new(folder.to_owned(), NoVault));
@@ -380,6 +526,112 @@ async fn parts_keep_their_own_look_over_a_restart() {
     first_lights(&openrgb, [BLUE; 4]).await;
     let all = until(&door, |s| s.lights.as_ref().is_some_and(|l| l.own.is_empty())).await;
     assert!(all.lights.as_ref().unwrap().on);
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A board with a sign, a connector with fans, and one that nobody said anything about yet or that has this many.
+fn open_board(second: u32) -> Vec<u8> {
+    theirs::board(&[theirs::DIRECT], 0, &[(2, 2, 2), (0, 120, 48), (0, 120, second)])
+}
+
+/// What the window is told about the free connector: the number that was typed in, and how far it got.
+fn connector(snapshot: &Snapshot) -> Option<Option<(u16, Tried)>> {
+    let lights = snapshot.lights.as_ref()?;
+    let found = lights.connectors.iter().find(|connector| connector.zone == 2)?;
+    Some(found.asked.map(|asked| (asked.lights, asked.state)))
+}
+
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < until, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_connector_is_told_once_and_again_only_to_an_openrgb_that_forgot() {
+    let folder = std::env::temp_dir().join(format!("cs connector {}", std::process::id()));
+    let start = |openrgb: &Pretend| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut core, door) = Core::new();
+        pretend_at(&mut core, listener.local_addr().unwrap());
+        openrgb.listen(listener);
+        core.use_store(Store::new(folder.clone(), NoVault));
+        core.add_plugin(&manifest(), InMemory, String::new());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        (door, stop, tokio::spawn(core.run(async { drop(stopped.await) })))
+    };
+    let openrgb = Pretend::default();
+    openrgb.0.lock().unwrap().devices = vec![open_board(0)];
+    openrgb.0.lock().unwrap().resized = Some(open_board(30));
+    let told = || openrgb.0.lock().unwrap().resizes.clone();
+    let greeted = || openrgb.0.lock().unwrap().heard.iter().filter(|kind| **kind == 40).count();
+
+    let (door, stop, core) = start(&openrgb);
+    let found = until(&door, |s| connector(s) == Some(None)).await;
+    let device = found.devices[0].id.clone();
+    let say = |zone, lights| Ask::SetConnector(ConnectorLights { device: device.clone(), zone, lights });
+    assert!(door.ask(say(2, 121)).await.unwrap_err().message.contains("120"));
+    door.ask(say(0, 2)).await.unwrap_err();
+    door.ask(say(3, 2)).await.unwrap_err();
+
+    // While the core leaves the lights alone, the number waits.
+    door.ask(say(2, 30)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((30, Tried::Waiting)))).await;
+    assert!(told().is_empty());
+    door.ask(look("Static", Rgb { r: 200, g: 40, b: 30 })).await.unwrap();
+    let taken = until(&door, |s| connector(s) == Some(Some((30, Tried::Taken)))).await;
+    assert_eq!(taken.devices[0].zones.as_ref().unwrap().zones()[2].lights, 30);
+    assert_eq!(told(), [(0, 2, 30)]);
+
+    // It starts anew and has forgotten: once more.
+    openrgb.0.lock().unwrap().devices = vec![open_board(0)];
+    openrgb.hangs_up();
+    eventually("told again", || told().len() == 2).await;
+    until(&door, |s| connector(s) == Some(Some((30, Tried::Taken)))).await;
+
+    // It needs a while, and says nothing meanwhile.
+    openrgb.0.lock().unwrap().resizes_in = Duration::from_secs(3);
+    openrgb.0.lock().unwrap().resized = Some(open_board(24));
+    door.ask(say(2, 24)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((24, Tried::Taken)))).await;
+    assert_eq!(told(), [(0, 2, 30), (0, 2, 30), (0, 2, 24)]);
+    // The colours come again, for all the lights it has now.
+    let coloured = openrgb.0.lock().unwrap().colours.len();
+    eventually("coloured again", || openrgb.0.lock().unwrap().colours.len() > coloured).await;
+
+    // Its list changes at the same moment, so the message is held back and goes out after the new list.
+    {
+        let mut state = openrgb.0.lock().unwrap();
+        (state.resizes_in, state.resized) = (Duration::ZERO, Some(open_board(30)));
+        state.talks.as_mut().unwrap().write_all(&theirs::packet(0, 100, &[])).unwrap();
+    }
+    door.ask(say(2, 30)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((30, Tried::Taken)))).await;
+    assert_eq!(told()[3..], [(0, 2, 30)]);
+
+    // Now it says no.
+    openrgb.0.lock().unwrap().resized = None;
+    door.ask(say(2, 36)).await.unwrap();
+    until(&door, |s| connector(s) == Some(Some((36, Tried::Refused)))).await;
+    assert_eq!(told()[4..], [(0, 2, 36)]);
+
+    // Not after a new start of OpenRGB, and not after one of the core.
+    let before = greeted();
+    openrgb.0.lock().unwrap().devices = vec![open_board(0)];
+    openrgb.hangs_up();
+    eventually("called again", || greeted() > before).await;
+    until(&door, |s| s.devices[0].health == Health::Online && s.devices[0].zones.as_ref().unwrap().lights() == 50).await;
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
+    let (door, stop, core) = start(&openrgb);
+    until(&door, |s| connector(s) == Some(Some((36, Tried::Refused)))).await;
+    // Long enough for a try to show, if there were one.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(told().len(), 5);
     stop.send(()).unwrap();
     timeout(Duration::from_secs(10), core).await.expect("the core ends").unwrap();
     std::fs::remove_dir_all(folder).unwrap();

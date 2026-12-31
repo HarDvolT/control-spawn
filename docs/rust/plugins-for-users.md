@@ -88,13 +88,20 @@ If you choose the colour it had before an effect, nothing happens. Choose anothe
 
 **In OpenRGB itself**, open the "SDK Server" tab, use the host `127.0.0.1` and press "Start Server". Some other guides say `0.0.0.0`. Don't use that: it opens your lights to the whole network.
 
-**On purpose:** nothing is ever saved in a device, because that can wear out its memory. A device that can only show colours by saving them is left alone. Colours are sent only when you switch that on, and never while today's app runs.
+**Fans and strips on the board's light connectors** stay dark until somebody says how many lights hang there. The board can't find that out. Press "How many lights?" on the Lighting page and type the number for each connector: count the lights of everything on it, often 8 or 12 for one fan. It is sent once the colours are set here, and the board's lights may blink. If a number is wrong, some lights stay dark or show the wrong part of an effect. Type another one then.
+
+**On purpose:** Control Spawn doesn't save colours in a device, because that can wear out its memory. A device that can only show colours by saving them is left alone. The lights of the PC's memory keep their own colours for now, until they had a test of their own. While Control Spawn sets the colours, don't pick another mode in OpenRGB: up to 2 seconds of colours could be saved before Control Spawn notices. Colours are sent only when you switch that on, and never while today's app runs.
 
 | On the screen | What to do |
 |---|---|
 | "OpenRGB isn't running on this PC." | Start OpenRGB. Then open its "SDK Server" tab and press "Start Server" |
 | "OpenRGB doesn't find it any more." | Look for the device in OpenRGB's own window |
 | "This version can't show lights of this size." | Nothing yet |
+| "Update OpenRGB: …" | This OpenRGB is too old to say which modes a device saves, so its lights are left alone. OpenRGB 1.1 is new enough |
+| "Install OpenRGB in C:\Program Files. …" | The OpenRGB that runs lies in a folder that any program may change, such as Downloads, so its place can't be trusted. Close it and install OpenRGB in `C:\Program Files` |
+| "Close the program on port 6742, then start OpenRGB. …" | Another program sits where OpenRGB should be. The sentence names it |
+| "Close all but OpenRGB: …" | Two programs listen there. Leave only OpenRGB open |
+| "Start OpenRGB again: …" | The program there changed or couldn't be read. Close OpenRGB and start it again |
 | "The lights are shown, but can't be changed yet: OpenRGB was started by today's app or by Windows." | Nothing can be done in this window yet. Today's app, if you use it, still sets them |
 
 It was also tried with the real OpenRGB program, but only on Linux and with pretend lights.

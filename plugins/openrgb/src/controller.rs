@@ -146,11 +146,16 @@ impl Controller {
     }
 
     /// In a mode that saves by itself, new colours land in the device's memory as well.
-    pub(crate) fn colors_are_saved(&self) -> bool {
+    pub fn colors_are_saved(&self) -> bool {
         match self.active_mode.and_then(|index| self.modes.get(index)) {
             Some(mode) => mode.saves_itself(),
-            None => self.modes.iter().any(Mode::saves_itself),
+            None => self.could_save(),
         }
+    }
+
+    /// It has a mode that saves by itself, so somebody can switch it to that one.
+    pub fn could_save(&self) -> bool {
+        self.modes.iter().any(Mode::saves_itself)
     }
 
     /// Whether this is the same device with the same lights. What changes while it is in use doesn't count.

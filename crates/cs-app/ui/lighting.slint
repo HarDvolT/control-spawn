@@ -1,9 +1,11 @@
 import { Look, Stage } from "tokens.slint";
-import { Label, Glass, Option, Button, Slider, Switch } from "parts.slint";
+import { Label, Glass, Option, Button, Slider, Switch, Entry } from "parts.slint";
 
 export struct EffectRow { name: string, c0: color, c1: color, c2: color, c3: color, c4: color }
-export struct FoundRow { name: string, words: string, trouble: bool }
-export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool, missing: bool }
+export struct FoundRow { name: string, words: string, trouble: bool, asks: bool }
+// A connector where the user can say how many lights hang on it.
+export struct ConnectorRow { key: string, name: string, words: string, limit: string, trouble: bool }
+export struct LookRow { effect: int, colour: color, code: string, hue: float, picks-colour: bool, brightness: float, speed: float, own: bool, missing: bool, left-alone: bool }
 
 component Swatch inherits Rectangle {
     in property <color> colour;
@@ -173,6 +175,9 @@ export component LightingPage inherits Rectangle {
     in property <string> colours-words;
     in property <bool> colours-trouble;
     callback set-colours(bool);
+    in property <[ConnectorRow]> connectors;
+    callback save-connector(string, string); // which, and what was typed
+    private property <bool> asking; // the form for them is open
     in property <LookRow> look; // of the picked part, or of the whole PC
     in property <int> part: -1; // -1 is the whole PC
     callback pick(int);
@@ -235,6 +240,7 @@ export component LightingPage inherits Rectangle {
                     accessible-label: part.name + ", " + part.words;
                     Label { text: part.name; font-weight: 500; }
                     Label { text: part.words; font-size: 14px; color: part.trouble ? Look.bad : Look.muted; wrap: word-wrap; overflow: clip; }
+                    if part.asks: Button { text: "How many lights?"; clicked => { root.asking = true; } }
                 }
             }
         }
@@ -255,7 +261,7 @@ export component LightingPage inherits Rectangle {
                     horizontal-stretch: 1;
                     Label { text: root.part < 0 ? "Whole PC" : root.names[root.part]; font-size: 24px; font-weight: 500; }
                     Label {
-                        text: root.part < 0 ? "Click a dot to pick one part" : root.look.missing ? "No lights found here" : root.look.own ? "Has its own look" : "Follows the whole PC";
+                        text: root.part < 0 ? "Click a dot to pick one part" : root.look.left-alone ? "Keeps its own colours for now" : root.look.missing ? "No lights found here" : root.look.own ? "Has its own look" : "Follows the whole PC";
                         font-size: 14px;
                         color: Look.muted;
                     }
@@ -269,6 +275,10 @@ export component LightingPage inherits Rectangle {
             if root.can-colour && (root.low || root.width < 1240px): HorizontalLayout {
                 Label { text: "Set the colours here"; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
                 Switch { height: 30px; name: "Set the colours here"; on: root.colours; flipped(on) => { root.set-colours(on); } }
+            }
+            if root.connectors.length > 0 && (root.low || root.width < 1240px): Button {
+                text: "How many lights?";
+                clicked => { root.asking = true; }
             }
             if root.look.picks-colour: ColourPicker {
                 low: root.low;
@@ -358,6 +368,66 @@ export component LightingPage inherits Rectangle {
                 Button {
                     text: root.more ? "Fewer effects" : root.look.effect >= 6 ? root.effects[root.look.effect].name + ", and more" : "More effects";
                     clicked => { root.more = !root.more; }
+                }
+            }
+        }
+    }
+
+    // Over everything else on the page.
+    if root.asking && root.connectors.length > 0: Rectangle {
+        background: #0C0E16B3;
+        TouchArea { clicked => { root.asking = false; } }
+        Glass {
+            x: (root.width - self.width) / 2;
+            y: root.low ? 84px : 144px;
+            width: 520px;
+            height: min(form.preferred-height, root.height - self.y - 28px);
+            TouchArea { }
+            Flickable {
+                content-width: self.width;
+                content-height: form.preferred-height;
+                form := VerticalLayout {
+                    width: 520px;
+                    padding: 32px;
+                    spacing: 22px;
+                    Label { text: "How many lights?"; font-size: 24px; font-weight: 500; }
+                    Label {
+                        text: "Count the lights of everything that is plugged into the connector. Saving sets the part up again, so its lights may blink.";
+                        color: Look.soft;
+                        wrap: word-wrap;
+                        overflow: clip;
+                    }
+                    for connector[i] in root.connectors: VerticalLayout {
+                        spacing: 8px;
+                        Label { text: connector.name; font-size: 16px; font-weight: 500; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            field := Entry {
+                                horizontal-stretch: 1;
+                                name: "How many lights on " + connector.name + ", " + connector.limit;
+                                hint: connector.limit;
+                                digits: true;
+                                first: i == 0;
+                                accepted => { root.save-connector(connector.key, self.text); }
+                                cancelled => { root.asking = false; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button { text: "Save"; main: true; clicked => { root.save-connector(connector.key, field.text); } }
+                            }
+                        }
+                        Label {
+                            text: connector.words;
+                            font-size: 14px;
+                            color: connector.trouble ? Look.bad : Look.muted;
+                            wrap: word-wrap;
+                            overflow: clip;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button { text: "Close"; clicked => { root.asking = false; } }
+                    }
                 }
             }
         }
