@@ -164,9 +164,8 @@ impl Control {
 
     /// The user picks a scene. That ends hand changes, and a running rule too: the newest choice of a person wins.
     pub fn pick_scene(&mut self, name: &str, wants: impl IntoIterator<Item = (DeviceId, Want)>) {
-        self.requests.retain(|r| {
-            !matches!(r.source, Source::Default | Source::Scene(_) | Source::Rule(_)) && !ends_with_scene(r)
-        });
+        self.requests
+            .retain(|r| !matches!(r.source, Source::Default | Source::Scene(_) | Source::Rule(_)) && !ends_with_scene(r));
         self.scene_rule = None;
         for (device, want) in wants {
             self.ask(device, want, Source::Scene(name.to_owned()), Until::SourceEnds);

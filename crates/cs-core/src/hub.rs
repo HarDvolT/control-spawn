@@ -85,6 +85,8 @@ struct Known {
     stale: bool,
     /// It is back, and until then we wait for it to say what it shows.
     back: Option<Moment>,
+    /// We stopped waiting for that. Its next words only say how it is: `shows` is too old to see a change in them.
+    silent: bool,
     /// The last time it came back without having to wait.
     came: Option<Moment>,
 }
@@ -409,6 +411,7 @@ impl Hub {
                         gone: false,
                         stale,
                         back: None,
+                        silent: false,
                         came: None,
                     }
                 });
@@ -507,7 +510,7 @@ impl Hub {
             known.forgets(change.set.get());
         }
         // After an error, the same change isn't sent again by itself: a lamp that says no would hear it forever. When
-        // the lamp was only away, it is told everything as soon as it is back.
+        // the lamp was only away, what it turns out not to show is sent once it is back.
     }
 
     /// When [`Hub::next_change`] may have something new although nothing happened.
@@ -580,7 +583,7 @@ impl Known {
     }
 
     fn leaves(&mut self) {
-        (self.gone, self.stale, self.back) = (true, true, None);
+        (self.gone, self.stale, self.back, self.silent) = (true, true, None, false);
     }
 
     fn returns(&mut self, now: Moment) {
@@ -604,7 +607,7 @@ impl Known {
 
     /// Nothing to go by, so it is told everything.
     fn says_nothing(&mut self) {
-        (self.told, self.stale, self.back) = (LightState::default(), false, None);
+        (self.told, self.stale, self.back, self.silent) = (LightState::default(), false, None, true);
     }
 
     /// The first words after it was away. Returns what somebody changed meanwhile.
@@ -628,6 +631,10 @@ impl Known {
 
     /// Takes what the lamp says, and returns what somebody else changed.
     fn hears(&mut self, state: &LightState, now: Moment) -> Want {
+        if std::mem::take(&mut self.silent) {
+            self.shows = state.clone();
+            return Want::default();
+        }
         let quiet = |sent: Option<Moment>| !self.busy && sent.is_none_or(|at| now.saturating_sub(at) >= SETTLES_WITHIN);
         let (new, old, told) = (want(state), want(&self.shows), want(&self.told));
         let on = other(new.on, old.on, told.on).filter(|_| quiet(self.sent.on));

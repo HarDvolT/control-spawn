@@ -137,7 +137,9 @@ pub trait Module: Send {
 - A change by hand lasts until the user presses **Give back**, picks a scene, or a rule changes the scene.
 - A rule that will "go back when it ends" sets aside what was there, changes by hand included, and brings it back at the end. A change made while the rule runs stays after it ends. Both match today (`src/ControlSpawn.Service/CommandProcessor.Automations.cs:45`, `:81`).
 - **Give back** drops the user's request, and the one below shows. It works for the fan mode too: core sends the guardian the mode of the scene below.
-- A change in Mi Home counts as by hand (`Outside`).
+- A change in Mi Home counts as by hand (`Outside`). Also one made while the lamp or core was away: core reads before it writes, and sends only what the lamp never got.
+- Who is in control, and what each lamp showed, is kept in `core\control.json` over a restart.
+- A lamp that goes and comes again within 30 seconds is not written to before those are over, unless a person asks.
 - As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
 
 **Scenes** store requests, plus one fan mode that core sends to the guardian. Until Rust drives the fans, a scene has no fan mode. All six of today's scenes stay and show everywhere: page, tray, search and widgets.
@@ -178,7 +180,7 @@ C:\ProgramData\Control Spawn\
   settings.json, secrets\     today's files, left untouched for rollback
   guardian\fans.json          SYSTEM and admins only
   fans\fan-baseline.json      SYSTEM and admins only, shared with the C# version (fans.md)
-  core\settings.json, scenes.json, rules.json, rules-state.json, devices.json, home.json, history.db
+  core\settings.json, scenes.json, rules.json, rules-state.json, control.json, devices.json, home.json, history.db
   core\secrets\               core's service SID, SYSTEM and admins
   core\plugins\<id>\          settings and data of one plugin
   core\local-plugins\<id>\    program files of plugins loaded from a folder, after stage 4

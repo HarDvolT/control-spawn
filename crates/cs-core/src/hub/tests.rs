@@ -310,6 +310,24 @@ fn a_lamp_that_says_nothing_after_coming_back_is_told_a_little_later() {
 }
 
 #[test]
+fn late_first_words_don_t_override_what_was_asked_meanwhile() {
+    let mut room = Room::new();
+    room.health(HealthState::Offline);
+    room.online();
+    room.now = room.hub.wake_at(room.now).unwrap();
+    assert_eq!(room.next(), None, "nothing was asked of it");
+    room.wish(dim(20));
+    // Not what it showed before it went, and no newer than the wish as far as anybody can tell.
+    room.shows(json!({ "on": true, "brightness": 70, "color": "#FF0000" }));
+    assert_eq!((room.device().by, room.next()), (Some(By::App), Some(json!({ "brightness": 20 }))));
+    room.arrived();
+    // From then on a change in its own app counts again.
+    room.now += S(60);
+    room.shows(json!({ "on": true, "brightness": 90, "color": "#FF0000" }));
+    assert_eq!(room.device().by, Some(By::Outside));
+}
+
+#[test]
 fn a_restart_keeps_who_is_in_control_and_what_was_changed_meanwhile_stays() {
     let mut room = Room::new();
     room.hub.start_scene("Work", &every_lamp(dim(80)));

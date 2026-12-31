@@ -968,6 +968,8 @@ mod tests {
         let (world, folder) = (Pretend::at(NOON), folder("stray"));
         let mut pc = Pc::new(&world, Some(&folder), 50);
         pc.save(rule("s", json!("pcLocked"), set_lamp(20), json!("stay")));
+        // A rule that stays waits to see the PC become locked.
+        pc.tick(1);
         world.lock(true);
         pc.tick(1);
         assert_eq!(pc.wanted(), Some(20));
