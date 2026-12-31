@@ -733,6 +733,7 @@ impl Core {
             Ask::SaveScene(save) => self.save_scene(save.scene),
             Ask::RenameScene(scene) => self.rename_scene(&scene.name, &scene.to),
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
+            Ask::PutSceneFirst(scene) => self.change_scenes(|scenes| scenes.put_first(&scene.name)),
             Ask::SaveRule(save) => self.save_rule(save),
             Ask::DeleteRule(rule) => self.delete_rule(&rule.id),
             // The connection said hello for itself.

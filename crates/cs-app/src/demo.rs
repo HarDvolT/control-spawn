@@ -132,6 +132,11 @@ pub fn change_scenes(state: &mut State, ask: &Ask) {
             }
         }
         Ask::DeleteScene(gone) => core.scenes.retain(|scene| scene.name != gone.name),
+        Ask::PutSceneFirst(first) => {
+            if let Some(at) = core.scenes.iter().position(|scene| scene.name == first.name) {
+                core.scenes[..=at].rotate_right(1);
+            }
+        }
         _ => {}
     }
 }
@@ -579,7 +584,11 @@ mod tests {
             change_scenes(&mut pc, &ask);
         }
         assert_eq!(names(&pc)[3..], ["Night", "Later"]);
-        let gone = Draft::of(&pc.core.as_ref().unwrap().scenes[4]).delete().unwrap();
+        // Overview has the first four.
+        assert_eq!(crate::view::home(&pc).scenes, ["Gaming", "Work", "Movie", "Night"]);
+        change_scenes(&mut pc, &Ask::PutSceneFirst(core::SceneName { name: "Later".into() }));
+        assert_eq!(crate::view::home(&pc).scenes, ["Later", "Gaming", "Work", "Movie"]);
+        let gone = Draft::of(&pc.core.as_ref().unwrap().scenes[0]).delete().unwrap();
         change_scenes(&mut pc, &gone);
         assert_eq!(names(&pc).len(), 4);
     }

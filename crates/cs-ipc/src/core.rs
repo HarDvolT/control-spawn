@@ -548,6 +548,9 @@ pub enum Ask {
     RenameScene(SceneRename),
     #[serde(rename = "scene.delete")]
     DeleteScene(SceneName),
+    /// Puts it before all others. The window shows the first ones on Overview.
+    #[serde(rename = "scene.first")]
+    PutSceneFirst(SceneName),
     /// Also how a rule is switched on or off.
     #[serde(rename = "rule.save")]
     SaveRule(RuleSave),
@@ -621,7 +624,7 @@ impl Ask {
     }
 
     pub fn from_request(method: &str, params: Value) -> Result<Self, RpcError> {
-        const METHODS: [&str; 18] = [
+        const METHODS: [&str; 19] = [
             "hello",
             "rule.save",
             "rule.delete",
@@ -629,6 +632,7 @@ impl Ask {
             "scene.save",
             "scene.rename",
             "scene.delete",
+            "scene.first",
             "light.set",
             "lights.set",
             "lights.all",
@@ -798,6 +802,7 @@ mod tests {
             ("scene.save", json!({ "scene": { "name": "Nothing" } })),
             ("scene.rename", json!({ "name": "Night", "to": "Sleep" })),
             ("scene.delete", json!({ "name": "Night" })),
+            ("scene.first", json!({ "name": "Night" })),
         ] {
             let ask = Ask::from_request(method, params.clone()).unwrap();
             assert_eq!(ask.into_request(1), Message::Request { id: 1, method: method.into(), params });
@@ -810,7 +815,7 @@ mod tests {
             let code = Ask::from_request(method, params.clone()).map_err(|error| error.code);
             assert_eq!(code, Err(code::INVALID_PARAMS), "{method} {params}");
         };
-        for method in ["scene.start", "scene.delete"] {
+        for method in ["scene.start", "scene.delete", "scene.first"] {
             refused(method, json!({}));
             refused(method, json!({ "name": 1 }));
             refused(method, json!({ "name": "Night", "fans": "Silent" }));

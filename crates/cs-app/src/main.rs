@@ -1314,6 +1314,12 @@ fn listen_to_scenes(window: &MainWindow, shown: &Arc<Shown>) {
             choose_scene(window, shown, &row.name);
         }
     });
+    on_window(window, MainWindow::on_scene_first, shown, |window, shown, row: i32| {
+        let row = usize::try_from(row).ok().and_then(|at| scene_form::rows(&shown.state()).into_iter().nth(at));
+        if let Some(row) = row {
+            ask(window, shown, vec![Ask::PutSceneFirst(SceneName { name: row.name })]);
+        }
+    });
     on_window(window, MainWindow::on_scene_named, shown, |window, shown, name: slint::SharedString| {
         edit(window, shown, |draft| draft.name = name.into());
     });

@@ -164,6 +164,13 @@ impl SavedScenes {
         self.forget(&old);
         Ok(old)
     }
+
+    /// The others keep their order.
+    pub fn put_first(&mut self, name: &str) -> Result<(), Refused> {
+        let at = self.at(name)?;
+        self.list[..=at].rotate_right(1);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -252,5 +259,16 @@ mod tests {
         assert_eq!(saved.write()["scenes"], json!([{ "name": "A" }, { "name": "b" }]));
         assert_eq!(saved.delete("B"), Ok("b".into()));
         assert_eq!(names(&saved), ["A"]);
+    }
+
+    #[test]
+    fn a_scene_can_be_put_first() {
+        let mut saved = SavedScenes::read(json!({ "scenes": [{ "name": "A" }, { "name": "B" }, { "name": "C" }] })).unwrap();
+        for (name, order) in [("b", ["B", "A", "C"]), ("B", ["B", "A", "C"]), ("C", ["C", "B", "A"])] {
+            saved.put_first(name).unwrap();
+            assert_eq!(names(&saved), order);
+        }
+        assert!(saved.put_first("D").is_err());
+        assert_eq!(names(&SavedScenes::read(saved.write()).unwrap()), ["C", "B", "A"], "kept");
     }
 }
