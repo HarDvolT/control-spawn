@@ -178,7 +178,7 @@ C:\ProgramData\Control Spawn\
   settings.json, secrets\     today's files, left untouched for rollback
   guardian\fans.json          SYSTEM and admins only
   fans\fan-baseline.json      SYSTEM and admins only, shared with the C# version (fans.md)
-  core\settings.json, scenes.json, rules.json, devices.json, home.json, history.db
+  core\settings.json, scenes.json, rules.json, rules-state.json, devices.json, home.json, history.db
   core\secrets\               core's service SID, SYSTEM and admins
   core\plugins\<id>\          settings and data of one plugin
   core\local-plugins\<id>\    program files of plugins loaded from a folder, after stage 4
