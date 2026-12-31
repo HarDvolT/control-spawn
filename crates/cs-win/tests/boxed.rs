@@ -232,6 +232,21 @@ fn cannot_open_another_pipe() {
     });
 }
 
+/// The worst case: the list names the account the plugin runs as. Its box still has no entry.
+#[test]
+fn cannot_open_the_guardians_pipe() {
+    within(90, async {
+        let setup = Setup::new("guardian");
+        let name = format!(r"\\.\pipe\controlspawn-guardian-test-box-{}", std::process::id());
+        // We aren't SYSTEM, so we are the owner too. The list is the real one.
+        let us = cs_win::account().unwrap();
+        let _server = cs_win::guardian_pipe_as(&name, &us, &us).unwrap();
+        let (_core, told) = setup.ask(json!({ "do": "pipe", "path": name })).await;
+        assert_eq!(told["found"]["open"], ACCESS_DENIED, "a plugin got at the guardian's pipe");
+        assert!(cs_win::open_pipe(&name).is_ok(), "the pipe was there all the time, and we can open it");
+    });
+}
+
 /// Also with the permission for the local network: a program on this PC isn't "the network".
 #[test]
 fn cannot_connect_to_a_program_on_this_pc() {

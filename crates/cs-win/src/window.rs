@@ -228,8 +228,8 @@ pub fn open_core_pipe(name: &str, service: &str) -> io::Result<NamedPipeClient> 
     Ok(pipe)
 }
 
-/// Opens a pipe to read and write, without asking for the right to add an end to it, which the core's pipe doesn't
-/// give. Tokio's client asks for "all of writing", which stands for that right too. Windows 11 let it in all the same,
+/// Opens a pipe to read and write, without asking for the right to add an end to it, which the core's pipe and the
+/// guardian's don't give. Tokio's client asks for "all of writing", which stands for that right too. Windows 11 let it in all the same,
 /// but we ask only for what the list gives, so that we don't lean on that. It doesn't look at whose pipe it is: the
 /// window uses [`open_core_pipe`].
 ///
@@ -240,7 +240,7 @@ pub fn open_pipe(name: &str) -> io::Result<NamedPipeClient> {
     let name = HSTRING::from(name);
     // SAFETY: the name lives through the call.
     let handle = unsafe { CreateFileW(&name, text::CLIENT_ACCESS, Default::default(), None, OPEN_EXISTING, flags, None) }
-        .step("opening the core's pipe")?;
+        .step("opening a pipe")?;
     // SAFETY: just opened, and nobody else has it.
     let handle = unsafe { own(handle) };
     // SAFETY: a pipe's client end, opened for overlapped use, that we give away.
