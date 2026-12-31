@@ -187,10 +187,11 @@ impl Hub {
         self.control.asked_of(device)
     }
 
-    /// The user takes a change back. `shown` is what the lamp had where nobody had asked anything: the user wants that.
+    /// The user takes a change back. `shown` is what the lamp had where nobody had asked anything. It goes under everything
+    /// else, as in [`Hub::rest_on`]: as a change by hand it would beat the next rule.
     pub fn put_back(&mut self, device: &DeviceId, asked: Asked, shown: Want) {
         self.control.put_back(device, asked);
-        self.control.ask(device.clone(), shown, Source::App, Until::GiveBack);
+        self.control.ask(device.clone(), shown, Source::Default, Until::SourceEnds);
         self.changed = true;
     }
 

@@ -564,6 +564,7 @@ impl Core {
         if let Some(before) = self.rules.looks_before() {
             before.from_scene.rename(old, new);
         }
+        self.undoing.scene_is_now(old, new);
         let before = self.chosen.from_scene.clone();
         self.chosen.from_scene.rename(old, new);
         if before == self.chosen.from_scene { Ok(()) } else { self.keep_lights() }

@@ -41,6 +41,8 @@ struct Before {
     state: State,
     /// What the lamp showed in the fields that nobody had asked anything of.
     shown: Want,
+    /// Whether the change set on or off, the brightness and the tone.
+    fields: [bool; 3],
 }
 
 #[derive(Clone, PartialEq)]
@@ -55,6 +57,21 @@ enum State {
         chosen: Box<SavedLights>,
         held: Option<Box<Lit>>,
     },
+}
+
+impl Undoing {
+    /// A look that comes back must not count as one of a scene that has another name by now, or none.
+    pub(super) fn scene_is_now(&mut self, old: &str, new: Option<&str>) {
+        let Some(step) = &mut self.step else { return };
+        for state in [&mut step.before.state, &mut step.after] {
+            if let State::Lights { chosen, held } = state {
+                chosen.from_scene.rename(old, new);
+                if let Some(held) = held {
+                    held.before.from_scene.rename(old, new);
+                }
+            }
+        }
+    }
 }
 
 impl Core {
@@ -99,7 +116,8 @@ impl Core {
             shown.yield_to(&asked);
             // Of a lamp that never said what it shows, nobody knows what to give back.
             let known = fields.only(&stood) == fields;
-            known.then(|| (Before { state: self.lamp_state(device), shown }, stood == fields))
+            let set = [fields.on.is_some(), fields.brightness.is_some(), fields.tone.is_some()];
+            known.then(|| (Before { state: self.lamp_state(device), shown, fields: set }, stood == fields))
         });
         let change = match fields {
             Want { on: Some(true), .. } => LampChange::On,
@@ -138,7 +156,8 @@ impl Core {
     ) -> Result<(), RpcError> {
         let parts_lost_theirs = part.is_none() && !self.chosen.own.is_empty();
         let changed = Changed::Lights { part, change, parts_lost_theirs };
-        self.undoable(Some((Before { state: self.lights_state(), shown: Want::default() }, same)), changed, now, make)
+        let before = Before { state: self.lights_state(), shown: Want::default(), fields: [false; 3] };
+        self.undoable(Some((before, same)), changed, now, make)
     }
 
     /// Makes the change and offers to take it back. `before` says how it was, and whether the change says the same.
@@ -159,7 +178,7 @@ impl Core {
         };
         match last {
             // A slider sends many changes. Undo goes back to before the first of them.
-            Some(step) if is_same_control(&step.changed, &changed) => {
+            Some(step) if step.before.fields == before.fields && is_same_control(&step.changed, &changed) => {
                 before = step.before;
                 if let (Changed::Lights { parts_lost_theirs: old, .. }, Changed::Lights { parts_lost_theirs: new, .. }) =
                     (&step.changed, &mut changed)
@@ -244,14 +263,15 @@ fn differs(old: &LightsLook, new: &LightsLook) -> LookChange {
 
 #[cfg(test)]
 mod tests {
-    use cs_ipc::core::{Ask, SceneName, UndoStep};
-    use cs_model::{CapabilityKind, LightState};
+    use cs_ipc::core::{Ask, SceneName, SceneRename, UndoStep};
+    use cs_model::{CapabilityKind, LightState, PartKind};
     use cs_plugin_host::Event;
     use cs_plugin_protocol::messages::HealthState;
     use serde_json::{Value, json};
 
     use super::*;
     use crate::core::ruling::tests::{NOON, Pc, Pretend, dimmed, lamp, locked_dims, rule, set_lamp};
+    use crate::lights::tests::device;
 
     impl Pc {
         fn set(&mut self, set: Value) {
@@ -309,6 +329,49 @@ mod tests {
         pc.set(json!({ "on": false }));
         assert!(pc.take_back());
         assert_eq!(pc.should(), (Some(true), Some(20)));
+    }
+
+    #[test]
+    fn a_rule_can_still_set_a_lamp_after_undo() {
+        let (world, mut pc) = pc();
+        pc.set(json!({ "brightness": 20 }));
+        assert!(pc.take_back());
+        assert!(!pc.core.hub.snapshot().devices[0].by_hand);
+        pc.save(rule("r", json!("pcLocked"), set_lamp(5), json!("goBackWhenItEnds")));
+        world.lock(true);
+        pc.tick(1);
+        assert_eq!(pc.should().1, Some(5));
+        world.lock(false);
+        pc.tick(1);
+        assert_eq!(pc.should().1, Some(50));
+    }
+
+    #[test]
+    fn a_change_of_more_than_the_last_one_is_another_change() {
+        let (_, mut pc) = pc();
+        pc.set(json!({ "on": false }));
+        pc.set(json!({ "on": true, "brightness": 20 }));
+        assert!(pc.take_back());
+        assert_eq!(pc.should(), (Some(false), Some(50)));
+    }
+
+    #[test]
+    fn a_look_does_not_come_back_as_one_of_a_scene_that_is_gone() {
+        for new in [Some("Darker"), None] {
+            let (_, mut pc) = pc();
+            pc.core.lights.are(&[device("memory", PartKind::Memory, 10)]);
+            pc.ask(Ask::StartScene(SceneName { name: "Dim".into() })).unwrap();
+            assert_eq!(pc.core.chosen.from_scene.all.as_deref(), Some("Dim"));
+            pc.every(0.7);
+            let name = "Dim".to_owned();
+            pc.ask(match new {
+                Some(to) => Ask::RenameScene(SceneRename { name, to: to.into() }),
+                None => Ask::DeleteScene(SceneName { name }),
+            })
+            .unwrap();
+            assert!(pc.take_back());
+            assert_eq!((pc.pc_lights(), pc.core.chosen.from_scene.all.as_deref()), (0.2, new));
+        }
     }
 
     #[test]
