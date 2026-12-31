@@ -1068,6 +1068,7 @@ pub(crate) mod tests {
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.pc_lights()), (OVER, 0.9));
         assert!(pc.sent().iter().all(|(_, set)| set.brightness.is_none()), "the lamp stays as bright as it is");
+        drop(pc);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
