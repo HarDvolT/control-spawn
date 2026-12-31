@@ -325,7 +325,7 @@ impl Hub {
     pub fn heard(&mut self, event: Event, now: Moment) {
         match event {
             Event::Added { device, name, model, capabilities } => {
-                let known = self.devices.entry(device).or_insert_with(|| Known {
+                let known = self.devices.entry(device.clone()).or_insert_with(|| Known {
                     name: String::new(),
                     model: None,
                     capabilities: Vec::new(),
@@ -345,6 +345,11 @@ impl Hub {
                     not_before: Moment::ZERO,
                 });
                 (known.name, known.model, known.capabilities) = (name, model, capabilities);
+                // An update of its plugin can tell us that a lamp is a plug or an appliance. What a scene or a rule left
+                // for it would go out once it answers again.
+                if !known.is_lamp() {
+                    self.control.only_by_hand(&device);
+                }
             }
             Event::Removed(device) => {
                 self.devices.remove(&device);

@@ -513,16 +513,35 @@ impl Core {
 
     fn save_scene(&mut self, scene: Scene) -> Result<(), RpcError> {
         let name = scene.name.clone();
-        match self.change_scenes(|scenes| scenes.put(scene))? {
+        let old = self.scenes.as_ref().and_then(|scenes| scenes.find(&name)).map(|old| old.name.clone());
+        match old {
             // Only the capitals can differ.
-            Some(old) if old != name => self.scene_is_now(&old, Some(&name)),
-            _ => Ok(()),
+            Some(old) if old != name => self.scene_with_new_name(&old, &name, |scenes| scenes.put(scene).map(drop)),
+            _ => self.change_scenes(|scenes| scenes.put(scene)).map(drop),
         }
     }
 
     fn rename_scene(&mut self, name: &str, to: &str) -> Result<(), RpcError> {
-        let old = self.change_scenes(|scenes| scenes.rename(name, to))?;
-        self.scene_is_now(&old, Some(to))
+        // Tried on a copy first, so that a name that can't be used writes nothing.
+        let old = self.scenes.clone().ok_or_else(unread)?.rename(name, to);
+        let old = old.map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why))?;
+        self.scene_with_new_name(&old, to, |scenes| scenes.rename(name, to).map(drop))
+    }
+
+    /// The rules that show the scene get its new name too, or neither has it: nobody would know that a rule died of it.
+    fn scene_with_new_name(
+        &mut self,
+        old: &str,
+        new: &str,
+        change: impl FnOnce(&mut SavedScenes) -> Result<(), Refused>,
+    ) -> Result<(), RpcError> {
+        let rules = self.rename_in_rules(old, new)?;
+        if let Err(why) = self.change_scenes(change) {
+            self.keep_old_rules(rules);
+            return Err(why);
+        }
+        self.renamed_in_rules(rules, old, new);
+        self.scene_is_now(old, Some(new))
     }
 
     fn delete_scene(&mut self, name: &str) -> Result<(), RpcError> {

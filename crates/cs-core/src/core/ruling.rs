@@ -352,10 +352,40 @@ impl Core {
             }
         }
         // What has to start, end or be given back happens now.
-        self.rules.next = Moment::ZERO;
+        self.rules_look_soon();
         self.rules.save(self.store.as_ref());
         self.tell_rules();
         Ok(())
+    }
+
+    /// Saves the rules with the scene's new name, and gives them back for [`Core::renamed_in_rules`]. None when no rule
+    /// shows that scene, or when the rules couldn't be read: then none runs, and their file is left alone.
+    pub(super) fn rename_in_rules(&mut self, from: &str, to: &str) -> Result<Option<SavedRules>, RpcError> {
+        let Some(mut saved) = self.rules.saved.clone() else { return Ok(None) };
+        if !saved.rename_scene(from, to) {
+            return Ok(None);
+        }
+        if let Some(store) = &self.store {
+            store.save_rules(&saved).map_err(|why| not_kept("renamed, because its rules can't be saved", &why))?;
+        }
+        Ok(Some(saved))
+    }
+
+    /// The scene kept its old name after all, so the file gets the old rules again.
+    pub(super) fn keep_old_rules(&self, renamed: Option<SavedRules>) {
+        if let (Some(_), Some(store), Some(old)) = (renamed, &self.store, &self.rules.saved) {
+            // If this fails too, the next change of a rule writes them.
+            let _ = store.save_rules(old);
+        }
+    }
+
+    /// A rule that shows the scene runs on.
+    pub(super) fn renamed_in_rules(&mut self, renamed: Option<SavedRules>, from: &str, to: &str) {
+        self.rules.engine.rename_scene(from, to);
+        if let Some(saved) = renamed {
+            self.rules.saved = Some(saved);
+        }
+        self.tell_rules();
     }
 
     fn tell_rules(&mut self) {
@@ -401,6 +431,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::hub::Went;
     use crate::lights::tests::device;
     use crate::store::Vault;
 
@@ -561,6 +592,8 @@ mod tests {
             let now = Duration::from_secs(self.seconds);
             let mut sent = Vec::new();
             while let Some(change) = self.core.hub.next_change(now) {
+                // It arrived. A lamp that is still busy gets nothing, which would prove nothing.
+                self.core.hub.done(&change, &Went::Well, now);
                 sent.push((change.device.clone(), change.set.get().clone()));
             }
             sent
@@ -891,6 +924,110 @@ mod tests {
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.pc_lights(), pc.sent()), (picked, 0.9, Vec::new()));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_lamp_that_turns_out_to_be_a_plug_or_an_appliance_gets_nothing_that_was_left_for_it() {
+        for other in [CapabilityKind::Switch, CapabilityKind::Appliance] {
+            for picked in [false, true] {
+                let world = Pretend::at(NOON);
+                let mut pc = Pc::new(&world, None, 50);
+                if picked {
+                    pc.core.start_scene("Bright").unwrap();
+                } else {
+                    pc.save(locked_dims());
+                    world.lock(true);
+                    pc.tick(1);
+                    assert_eq!(pc.sent().len(), 1);
+                    world.lock(false);
+                    pc.tick(1);
+                }
+                assert_eq!(pc.sent().len(), 1, "{other:?} {picked}");
+                let health = |pc: &mut Pc, state| {
+                    pc.core.hub.heard(Event::Health { device: lamp(), state, reason: None }, Duration::ZERO);
+                };
+                health(&mut pc, HealthState::Offline);
+                let capabilities = vec![CapabilityKind::Light, other];
+                let added = Event::Added { device: lamp(), name: "1".into(), model: None, capabilities };
+                pc.core.hub.heard(added, Duration::ZERO);
+                health(&mut pc, HealthState::Online);
+                for _ in 0..3 {
+                    assert_eq!(pc.sent(), [], "{other:?} {picked}");
+                    pc.tick(60);
+                }
+                assert_eq!(pc.wanted(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_saved_right_after_a_start_waits_for_the_lamps() {
+        let world = Pretend::at(NOON);
+        let mut pc = Pc::new(&world, None, 50);
+        pc.seconds = 2;
+        world.lock(true);
+        pc.save(locked_dims());
+        pc.tick(1);
+        assert_eq!((pc.state("r"), pc.wanted()), (RuleNow::Idle, None));
+        pc.tick(SETTLE.as_secs() - 3);
+        assert_eq!((pc.state("r"), pc.wanted()), (RuleNow::Running, Some(10)));
+    }
+
+    #[test]
+    fn a_renamed_scene_keeps_its_rules_also_while_they_run() {
+        let (world, folder) = (Pretend::at(NOON), folder("renamed"));
+        let mut pc = Pc::new(&world, Some(&folder), 50);
+        pc.save(locked_dims());
+        world.lock(true);
+        pc.tick(1);
+        let ran = pc.seen("r").ran;
+        pc.core.rename_scene("dim", "Dark").unwrap();
+        let shows = |pc: &Pc| match pc.seen("r").rule.action {
+            Do::Scene(name) => name,
+            Do::Set(_) => unreachable!(),
+        };
+        pc.tick(1);
+        assert_eq!((pc.state("r"), pc.seen("r").ran, shows(&pc)), (RuleNow::Running, ran, "Dark".into()));
+        // Also when only the capitals change, and after another rule was saved.
+        pc.core.save_scene(scene("DARK", 10, 0.2)).unwrap();
+        pc.save(Rule { id: "other".parse().unwrap(), enabled: false, ..locked_dims() });
+        pc.tick(1);
+        assert_eq!((pc.state("r"), pc.seen("r").ran, shows(&pc)), (RuleNow::Running, ran, "DARK".into()));
+        world.lock(false);
+        pc.tick(1);
+        assert_eq!((pc.state("r"), pc.wanted(), pc.pc_lights()), (OVER, Some(50), 1.0));
+        drop(pc);
+
+        world.lock(true);
+        let mut pc = Pc::new(&world, Some(&folder), 50);
+        pc.tick(1);
+        assert_eq!((pc.state("r"), shows(&pc)), (RuleNow::Running, "DARK".into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_scene_keeps_its_name_when_its_rules_can_t_be_saved_and_the_other_way_round() {
+        for blocked in ["rules.json", "scenes.json"] {
+            let (world, folder) = (Pretend::at(NOON), folder(blocked));
+            let mut pc = Pc::new(&world, Some(&folder), 50);
+            pc.save(locked_dims());
+            // A folder in its place can't be written over.
+            let file = folder.join(blocked);
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            std::fs::write(file.join("full"), "").unwrap();
+            assert_eq!(pc.core.rename_scene("Dim", "Dark").unwrap_err().code, rpc::code::INTERNAL);
+            let scenes = pc.core.scenes.as_ref().unwrap();
+            assert!(scenes.find("Dim").is_some() && scenes.find("Dark").is_none(), "{blocked}");
+            world.lock(true);
+            pc.tick(1);
+            assert_eq!((pc.state("r"), pc.wanted()), (RuleNow::Running, Some(10)), "{blocked}");
+            if blocked == "scenes.json" {
+                let kept = std::fs::read_to_string(folder.join("rules.json")).unwrap();
+                assert!(kept.contains("Dim") && !kept.contains("Dark"), "{kept}");
+            }
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]

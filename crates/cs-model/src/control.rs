@@ -202,6 +202,12 @@ impl Control {
         self.requests.len() != before
     }
 
+    /// This device isn't a lamp any more, so a scene or a rule may ask nothing of it, not even later. What the user set
+    /// by hand stays.
+    pub fn only_by_hand(&mut self, device: &DeviceId) {
+        self.requests.retain(|r| r.device != *device || r.source.tier() == Tier::Hand);
+    }
+
     /// Drops requests whose time has passed. True when one was dropped.
     pub fn expire(&mut self, now: Moment) -> bool {
         let before = self.requests.len();
