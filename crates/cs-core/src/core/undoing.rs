@@ -94,7 +94,7 @@ impl Core {
         };
         match before.state {
             State::Lamp { device, asked, held } => {
-                self.hub.put_back(&device, asked, before.shown);
+                self.hub.put_back(&device, asked, before.shown, now);
                 self.rules.hold_again(&device, held);
                 self.rules.save(self.store.as_ref());
                 Ok(())
@@ -127,7 +127,7 @@ impl Core {
         };
         let changed = Changed::Lamp { device: device.clone(), change };
         self.undoable(before, changed, now, |core| {
-            core.hub.set(device, set)?;
+            core.hub.set(device, set, now)?;
             core.lamp_by_hand(device, set);
             Ok(())
         })
@@ -563,6 +563,9 @@ mod tests {
         assert!(pc.take_back());
         assert_eq!(pc.sent(), []);
         pc.core.hub.heard(health(HealthState::Online), Duration::ZERO);
+        assert_eq!(pc.sent(), [], "it hasn't said yet what it shows");
+        let state = serde_json::from_value(json!({ "on": true, "brightness": 20 })).unwrap();
+        pc.core.hub.heard(Event::Light { device: lamp(), state }, Duration::ZERO);
         let back = LightState { brightness: Some(50.try_into().unwrap()), ..LightState::default() };
         assert_eq!(pc.sent(), [(lamp(), back)]);
     }

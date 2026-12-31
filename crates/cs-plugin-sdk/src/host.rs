@@ -105,21 +105,32 @@ impl Host {
         self.notify_host(ToHost::DeviceRemove, &msg::DeviceRemove { device: device.into() }).await;
     }
 
+    /// The device is there. For a lamp that was away, say this first, and then what it shows with [`Host::shows`].
     pub async fn online(&self, device: &str) {
         self.health(device, HealthState::Online, None).await;
     }
 
     /// `why` is for the user: "Is it plugged in?"
+    ///
+    /// When you lose a lamp, forget every change that still waits for it. Kept, it would come true hours later, over
+    /// what somebody did at the switch. The app remembers what was asked, and decides what to send when the lamp is
+    /// back.
     pub async fn offline(&self, device: &str, why: &str) {
         self.health(device, HealthState::Offline, Some(why)).await;
     }
 
+    /// Any state but online and slow means the lamp is away: what [`Host::offline`] and [`Host::shows`] say about that
+    /// holds for it too.
     pub async fn health(&self, device: &str, state: HealthState, reason: Option<&str>) {
         let health = msg::DeviceHealth { device: device.into(), state, reason: reason.map(Into::into) };
         self.notify_host(ToHost::DeviceHealth, &health).await;
     }
 
     /// What a lamp shows now. Send what you know; the app keeps the rest. Never guess.
+    ///
+    /// After a lamp was away, say what it shows once it is back, even if nothing changed: until you do, the app sends
+    /// it nothing that was waiting. Say it after its health, and only what you have just read from the lamp, never what
+    /// you remember from before. If you only call this on a change, forget what you said last when you lose the lamp.
     pub async fn shows(&self, device: &str, state: &LightState) {
         self.update(device, CapabilityKind::Light, state).await;
     }

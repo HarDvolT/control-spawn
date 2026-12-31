@@ -282,8 +282,15 @@ impl Lamp {
                 }
             }
             (Some(Asked::Info), Outcome::Missed) => self.next_info = now + INFO_AGAIN_AFTER,
+            // Only silence gets here, and then the lamp counts as gone.
+            (_, Outcome::Unanswered) => {
+                self.read_first = true;
+                // Kept, a change would come true hours later. And what it shows when it is back is news again.
+                self.wanted = Change::default();
+                self.shown = None;
+            }
             // A late answer to an old question doesn't mean this one was heard.
-            (asked, Outcome::Missed | Outcome::Unanswered) => {
+            (asked, Outcome::Missed) => {
                 self.read_first = true;
                 // Setting a value twice does no harm. Losing it does.
                 if let Some(Asked::Set(command)) = asked

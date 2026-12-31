@@ -3,6 +3,7 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,8 +26,13 @@ use yeelight::Yeelight;
 /// What the pretend lamp shows: on, brightness.
 type Shows = Arc<Mutex<(bool, u64)>>;
 
-async fn pretend_lamp() -> (SocketAddr, Shows) {
+/// While it is true the lamp has no power: it hangs up on whoever talks to it.
+type Dark = Arc<AtomicBool>;
+
+async fn pretend_lamp() -> (SocketAddr, Shows, Dark) {
     let shows = Shows::new(Mutex::new((true, 50)));
+    let dark = Dark::default();
+    let switch = dark.clone();
     let search = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = search.local_addr().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -42,18 +48,21 @@ async fn pretend_lamp() -> (SocketAddr, Shows) {
                     search.send_to(reply.as_bytes(), from).await.unwrap();
                 }
                 got = listener.accept() => {
-                    tokio::spawn(talk(got.unwrap().0, lamp.clone()));
+                    tokio::spawn(talk(got.unwrap().0, lamp.clone(), switch.clone()));
                 }
             }
         }
     });
-    (address, shows)
+    (address, shows, dark)
 }
 
-async fn talk(stream: tokio::net::TcpStream, shows: Shows) {
+async fn talk(stream: tokio::net::TcpStream, shows: Shows, dark: Dark) {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(line)) = lines.next_line().await {
+        if dark.load(Ordering::Relaxed) {
+            return;
+        }
         let ask: Value = serde_json::from_str(&line).unwrap();
         let result = {
             let mut shows = shows.lock().unwrap();
@@ -180,7 +189,7 @@ fn online(snapshot: &Snapshot) -> bool {
 
 #[tokio::test]
 async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
-    let (search, shows) = pretend_lamp().await;
+    let (search, shows, _) = pretend_lamp().await;
     let kill = Arc::default();
     let (mut core, door) = Core::new();
     core.add_plugin(&manifest(), InMemory { search, kill: Arc::clone(&kill) }, String::new());
@@ -210,13 +219,13 @@ async fn a_window_drives_a_lamp_through_a_plugin_also_after_a_crash() {
     window.ask(Ask::SetLight { device: lamp.id.clone(), set: dim(10) }).await.unwrap();
     window.until(|s| brightness(s) == Some(10)).await;
 
-    // The plugin crashes, and somebody changes the lamp. The last wish of the user comes back.
+    // The plugin crashes, and somebody changes the lamp. The lamp had confirmed our wish, so their change stays.
     kill.lock().unwrap().take().unwrap().send(()).unwrap();
     let down = window.until(|s| s.plugins[0].state == PluginState::Restarting).await;
     assert_eq!(down.devices[0].reason.as_deref(), Some("Yeelight is starting again."));
     shows.lock().unwrap().1 = 99;
-    window.until(|s| online(s) && brightness(s) == Some(10)).await;
-    assert_eq!(shows.lock().unwrap().1, 10);
+    window.until(|s| online(s) && brightness(s) == Some(99) && s.devices[0].by == Some(By::Outside)).await;
+    assert_eq!(shows.lock().unwrap().1, 99);
 
     // A second window sees the same at once.
     let mut second = Window::hello(&door).await;
@@ -249,7 +258,7 @@ async fn an_undo_that_nobody_uses_goes_away_by_itself() {
 
 #[tokio::test]
 async fn a_window_makes_a_scene_and_starts_it() {
-    let (search, shows) = pretend_lamp().await;
+    let (search, shows, _) = pretend_lamp().await;
     let (mut core, door) = Core::new();
     core.add_plugin(&manifest(), InMemory { search, kill: Arc::default() }, String::new());
     tokio::spawn(core.run(std::future::pending()));
@@ -273,6 +282,42 @@ async fn a_window_makes_a_scene_and_starts_it() {
     window.ask(asks("scene.delete", json!({ "name": "Book" }))).await.unwrap();
     let gone = window.until(|s| s.scenes.len() == 6 && s.devices[0].by.is_none()).await;
     assert_eq!(gone.devices[0].light.brightness.map(|b| b.get()), Some(33), "the lamp stays as it is");
+}
+
+/// The real plugin takes some seconds to count a lamp as gone, and to find it again.
+#[tokio::test]
+async fn a_lamp_that_was_away_gets_a_fresh_wish_and_keeps_what_the_wall_switch_did() {
+    let (search, shows, dark) = pretend_lamp().await;
+    let (mut core, door) = Core::new();
+    core.add_plugin(&manifest(), InMemory { search, kill: Arc::default() }, String::new());
+    tokio::spawn(core.run(std::future::pending()));
+    let mut window = Window::hello(&door).await;
+    let lamp = window.until(online).await.devices[0].id.clone();
+    let offline = |s: &Snapshot| s.devices[0].health == Health::Offline;
+
+    // It comes back as it was, and what was asked for meanwhile gets there.
+    dark.store(true, Ordering::Relaxed);
+    window.until(offline).await;
+    let set = serde_json::from_value(json!({ "brightness": 20 })).unwrap();
+    window.ask(Ask::SetLight { device: lamp, set }).await.unwrap();
+    dark.store(false, Ordering::Relaxed);
+    window.until(|s| online(s) && s.devices[0].light.brightness.is_some_and(|b| b.get() == 20)).await;
+    assert_eq!(*shows.lock().unwrap(), (true, 20));
+
+    let night = Ask::from_request("scene.start", json!({ "name": "Night" })).unwrap();
+    window.ask(night).await.unwrap();
+    window.until(|s| s.devices[0].light.on == Some(false)).await;
+
+    // Off and on again at the wall: it comes back lit.
+    dark.store(true, Ordering::Relaxed);
+    window.until(offline).await;
+    shows.lock().unwrap().0 = true;
+    dark.store(false, Ordering::Relaxed);
+    // The wall switch now has the say over "on".
+    window.until(|s| online(s) && s.devices[0].light.on == Some(true) && s.devices[0].wanted.on == Some(true)).await;
+    // Anything "Night" still sent would go out at once.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(shows.lock().unwrap().0);
 }
 
 #[tokio::test]

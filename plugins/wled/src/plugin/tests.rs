@@ -285,6 +285,8 @@ async fn a_change_that_got_no_answer_is_not_sent_again() {
     app.strip(|d| d.health == Health::Online && d.light.on.is_some()).await;
     house.strip().deaf = true;
     app.set(json!({ "brightness": 40 })).await;
+    // It waits behind the first one, or goes in the same message.
+    app.set(json!({ "on": false })).await;
     app.why(Health::Offline, "No answer").await;
     // The app itself would tell a lamp its wish again when it is back. Without the wish, only the plugin could.
     let device = "com.controlspawn.wled:strip".parse().unwrap();
@@ -293,6 +295,22 @@ async fn a_change_that_got_no_answer_is_not_sent_again() {
     app.strip(|d| d.health == Health::Online).await;
     sleep(Duration::from_millis(700)).await;
     assert_eq!(house.strip().changes.len(), 1);
+    app.close().await;
+}
+
+/// The core sends it only once the strip has said what it shows, though that is the same as before.
+#[tokio::test]
+async fn a_wish_made_while_the_strip_was_away_gets_there() {
+    let house = House::new();
+    let app = App::start("back", QUICK).await;
+    app.save(&house.address).await;
+    app.strip(|d| d.health == Health::Online && d.light.on.is_some()).await;
+    house.strip().deaf = true;
+    app.why(Health::Offline, "No answer").await;
+    app.set(json!({ "brightness": 40 })).await;
+    house.strip().deaf = false;
+    app.strip(|d| d.health == Health::Online && brightness(d) == Some(40)).await;
+    assert_eq!(house.strip().changes.first(), Some(&json!({ "bri": 102 })));
     app.close().await;
 }
 
