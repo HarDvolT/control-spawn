@@ -29,6 +29,7 @@ The goal: an app open to everyone, that each person makes fit their own PC and g
 | [core-and-plugins.md](core-and-plugins.md) | Services, pipes, who's in control, rules, plugin sandbox, SDK, handover from C# |
 | [lighting.md](lighting.md) | The PC's lights as plugins: OpenRGB first, then our own, one driver for each device |
 | [first-plugin.md](first-plugin.md) | Write your first plugin, and test it |
+| [plugins-for-users.md](plugins-for-users.md) | For people who use the plugins: what each one does, and what to type in |
 | [make-a-case.md](make-a-case.md) | Make a picture of your own case for the app, and share it |
 | [peripherals.md](peripherals.md) | Mice, keyboards, headsets: what the app draws, USB access, safety, brands in order |
 | [other-pcs.md](other-pcs.md) | What works on any PC, readings, verified boards, the picture of the user's PC, plugins from others |
