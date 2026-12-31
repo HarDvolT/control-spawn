@@ -103,6 +103,7 @@ pub fn of_core(core: Option<&Snapshot>) -> String {
             };
             what_changed(what, name, *parts_lost_theirs)
         }
+        Changed::Scene { name } => format!("{name} scene is on."),
     }
 }
 
@@ -127,6 +128,10 @@ pub fn apply(revert: Revert, state: &mut State) {
         }
         // Only what a scene changes. A plug that was turned off since stays off.
         Revert::Scene(before) => {
+            let lights = before.core.and_then(|core| core.lights);
+            if let Some(core) = &mut state.core {
+                core.lights = lights;
+            }
             (state.lighting, state.lamps, state.automations) = (before.lighting, before.lamps, before.automations);
             // Fans that something forced to full speed since are left as they are.
             if state.health == before.health {
@@ -285,6 +290,11 @@ mod tests {
         assert_eq!((&state.fan_mode, &state.automations), (&before.fan_mode, &before.automations));
         assert_eq!(state.core, off);
         assert_eq!(scene(&before, &demo::choose(&before, "Gaming"), "Gaming"), None);
+        // The core's own scenes, without today's service.
+        let before = demo::in_state("no-guardian", "Gaming").unwrap();
+        let mut state = demo::choose(&before, "Night");
+        apply(scene(&before, &state, "Night").unwrap().revert, &mut state);
+        assert_eq!(state, before);
     }
 
     #[test]
@@ -303,6 +313,7 @@ mod tests {
                 json!({ "what": "lights", "change": "brightness", "partsLostTheirs": true }),
                 "Brightness of the whole PC changed. The parts' own looks are gone.".into(),
             ),
+            (json!({ "what": "scene", "name": "Night" }), "Night scene is on.".into()),
         ] {
             core.undo = Some(serde_json::from_value(json!({ "number": 1, "changed": changed })).unwrap());
             assert_eq!(of_core(Some(&core)), line);

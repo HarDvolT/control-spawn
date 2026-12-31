@@ -93,7 +93,7 @@ pub fn intro(state: &State) -> &'static str {
         (Some(_), _) => "Each one brings a kind of device. They run in a box of their own, away from your files.",
         (None, CoreLink::Fine) => "Looking for the part that runs plugins.",
         // The banner says what is wrong. This says only what isn't known.
-        (None, CoreLink::Gone | CoreLink::Waits) => "Your plugins show here once it runs again.",
+        (None, CoreLink::Gone | CoreLink::Waits | CoreLink::Disabled) => "Your plugins show here once it runs again.",
         (None, CoreLink::Differs) => "Your plugins show here once both are the same version.",
     }
 }
@@ -142,6 +142,7 @@ mod tests {
         for (name, words) in [
             ("no-core", "Your plugins show here once it runs again."),
             ("core-waits", "Your plugins show here once it runs again."),
+            ("setup-cut-off", "Your plugins show here once it runs again."),
             ("versions", "Your plugins show here once both are the same version."),
         ] {
             let state = demo::in_state(name, "Gaming").unwrap();

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cs_ipc::core::{
-    self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightPart, LightsLook, PartLook, Plug, Scene, SceneLights,
+    self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightPart, LightsLook, PartLook, Plug, SceneLights, SceneSave,
     Skipped, Snapshot, Started, Tried,
 };
 use cs_ipc::rpc::{self, RpcError};
@@ -37,6 +37,7 @@ use crate::service::{self, Resizes, Rules};
 use crate::store::{LONGEST_SECRET, SavedLights, Store};
 use crate::ticker::Ticker;
 use crate::usb::{self, Usb};
+use crate::words::Words;
 
 mod ruling;
 mod undoing;
@@ -126,6 +127,10 @@ pub struct Core {
     tries: Tries,
     /// For each plugin that talks to OpenRGB: the one such message its thread lets through.
     resizes: BTreeMap<PluginId, Arc<Resizes>>,
+    /// What happened with OpenRGB, for afterwards.
+    words: Words,
+    /// How many devices its plugin has told of, once it runs.
+    told: Option<usize>,
     ticker: Ticker,
     coloured: JoinSet<(DeviceId, bool)>,
     store: Option<Store>,
@@ -164,6 +169,8 @@ impl Core {
             saw_hidden: false,
             tries: Tries::default(),
             resizes: BTreeMap::new(),
+            words: Words::default(),
+            told: None,
             ticker: Ticker::start(),
             coloured: JoinSet::new(),
             store: None,
@@ -194,6 +201,11 @@ impl Core {
         self.lights.memory_too = true;
     }
 
+    /// Before the plugins. Without it, nothing is written down about OpenRGB.
+    pub fn keep_words(&mut self, words: Words) {
+        self.words = words;
+    }
+
     /// Before the plugins. Without it, nothing can be typed in for them.
     pub fn use_store(&mut self, store: Store) {
         self.chosen = store.lights();
@@ -202,6 +214,11 @@ impl Core {
         self.load_rules(&store);
         self.load_control(&store);
         self.store = Some(store);
+        self.tell_notes();
+    }
+
+    fn tell_notes(&mut self) {
+        self.hub.notes(self.store.as_ref().map(Store::notes).unwrap_or_default());
     }
 
     /// Before the plugins find anything.
@@ -236,7 +253,8 @@ impl Core {
         let id = manifest.id.clone();
         let (orders, for_runner) = mpsc::channel(ORDERS);
         let (tell, mut told) = mpsc::channel(8);
-        let settings = self.store.as_ref().map(|store| store.settings(&id)).unwrap_or_default();
+        let settings = self.store.as_ref().and_then(|store| store.settings(&id, &manifest.name).ok()).unwrap_or_default();
+        self.tell_notes();
         let runner = Runner::new(launcher, Allowed::from(manifest), data_dir, settings, for_runner, tell);
         self.runners.spawn(runner.run());
         let (everyone, name) = (self.for_plugins.clone(), id.clone());
@@ -256,9 +274,10 @@ impl Core {
             let (hidden, memory_too) = (self.hidden.clone(), self.lights.memory_too);
             let resizes = Arc::<Resizes>::default();
             self.resizes.insert(id.clone(), resizes.clone());
+            let words = self.words.clone();
             self.open_desk(&id, Desk::Service, move |questions| {
                 let rules = Rules { colours: &may, resizes: &resizes, memory_too };
-                service::answer(address, &rules, &hidden, &questions, &answers);
+                service::answer(address, &rules, &hidden, &questions, &answers, &words);
             });
         }
         self.hub.add_plugin(id.clone(), manifest.name.clone());
@@ -299,6 +318,7 @@ impl Core {
                     lights.parts = self.lights.found();
                     lights.left_alone = self.lights.left_alone();
                 }
+                self.note_devices(&snapshot.devices);
                 self.snapshots.send_replace(Arc::new(snapshot));
             }
             self.send_colours();
@@ -329,6 +349,33 @@ impl Core {
         self.since.elapsed()
     }
 
+    fn note_devices(&mut self, devices: &[wire::Device]) {
+        let found = devices.iter().filter(|device| self.resizes.contains_key(device.id.plugin())).count();
+        if self.told.is_some_and(|told| told != found) {
+            self.told = Some(found);
+            self.words.say(format!("Devices the plugin has told of: {found}."));
+        }
+    }
+
+    /// Only of the plugin that talks to OpenRGB: what other plugins say can name a lamp or an address.
+    fn note_plugin(&mut self, id: &PluginId, report: &Report) {
+        if !self.resizes.contains_key(id) {
+            return;
+        }
+        match report {
+            Report::State(State::Running { .. }) => {
+                self.told = Some(0);
+                self.words.say("The OpenRGB plugin started. Devices it has told of so far: 0.");
+            }
+            Report::NotStarted(why) => self.words.say(format!("The OpenRGB plugin couldn't be started: {why}")),
+            Report::Plugin { event: Event::Over(ending), .. } => self.words.say(format!("The OpenRGB plugin ended: {ending}.")),
+            Report::Plugin { event: Event::Log { level: LogLevel::Warning | LogLevel::Error, text }, .. } => {
+                self.words.say(format!("The plugin says: {text}"));
+            }
+            _ => {}
+        }
+    }
+
     fn look_around(&mut self) {
         // It is set before the plugin hears about such a program, so this is noticed before its devices get a colour.
         let hidden = self.hidden.load(Ordering::Relaxed);
@@ -341,6 +388,10 @@ impl Core {
         let shows = waits.is_none();
         self.looks_around_at = self.now() + if shows { LOOKS_CLOSELY_EVERY } else { LOOKS_AROUND_EVERY };
         if waits != self.waits || self.may_colour.load(Ordering::Relaxed) != shows {
+            match &waits {
+                Some(why) => self.words.say(format!("No colours go out: {why}")),
+                None => self.words.say("Colours may go out."),
+            }
             self.waits = waits;
             self.tell_lights();
         }
@@ -438,7 +489,7 @@ impl Core {
     }
 
     fn settings_of(&self, plugin: &PluginId) -> Map<String, Value> {
-        self.store.as_ref().map(|store| store.settings(plugin)).unwrap_or_default()
+        self.store.as_ref().and_then(|store| store.settings(plugin, self.hub.name_of(plugin)).ok()).unwrap_or_default()
     }
 
     fn save_lights(&self) -> Result<(), RpcError> {
@@ -546,21 +597,15 @@ impl Core {
         Ok(done)
     }
 
-    fn save_scene(&mut self, scene: Scene) -> Result<(), RpcError> {
+    fn save_scene(&mut self, SceneSave { scene, was }: SceneSave) -> Result<(), RpcError> {
+        // Tried on a copy first, so that what can't be saved writes nothing.
+        let old = self.scenes.clone().ok_or_else(unread)?.save(scene.clone(), was.as_ref());
         let name = scene.name.clone();
-        let old = self.scenes.as_ref().and_then(|scenes| scenes.find(&name)).map(|old| old.name.clone());
-        match old {
-            // Only the capitals can differ.
-            Some(old) if old != name => self.scene_with_new_name(&old, &name, |scenes| scenes.put(scene).map(drop)),
-            _ => self.change_scenes(|scenes| scenes.put(scene)).map(drop),
+        let save = |scenes: &mut SavedScenes| scenes.save(scene, was.as_ref()).map(drop);
+        match old.map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why))? {
+            Some(old) if old != name => self.scene_with_new_name(&old, &name, save),
+            _ => self.change_scenes(save),
         }
-    }
-
-    fn rename_scene(&mut self, name: &str, to: &str) -> Result<(), RpcError> {
-        // Tried on a copy first, so that a name that can't be used writes nothing.
-        let old = self.scenes.clone().ok_or_else(unread)?.rename(name, to);
-        let old = old.map_err(|why| RpcError::new(rpc::code::INVALID_PARAMS, why))?;
-        self.scene_with_new_name(&old, to, |scenes| scenes.rename(name, to).map(drop))
     }
 
     /// The rules that show the scene get its new name too, or neither has it: nobody would know that a rule died of it.
@@ -673,6 +718,7 @@ impl Core {
     }
 
     fn heard(&mut self, id: &PluginId, report: Report) {
+        self.note_plugin(id, &report);
         match report {
             Report::State(state) => {
                 self.hub.plugin_state(id, state);
@@ -719,11 +765,13 @@ impl Core {
     fn asked(&mut self, ask: Ask, answer: Answer) {
         let result = match ask {
             Ask::SwitchOff(Plug { device }) => return self.switch_off(device, answer),
-            Ask::StartScene(scene) => return drop(answer.send(self.start_scene(&scene.name).map(|started| json!(started)))),
-            Ask::SaveScene(save) => self.save_scene(save.scene),
-            Ask::RenameScene(scene) => self.rename_scene(&scene.name, &scene.to),
+            Ask::StartScene(scene) => {
+                return drop(answer.send(self.pick_scene(&scene.name, self.now()).map(|started| json!(started))));
+            }
+            Ask::SaveScene(save) => self.save_scene(save),
             Ask::DeleteScene(scene) => self.delete_scene(&scene.name),
-            Ask::SaveRule(save) => self.save_rule(save.rule),
+            Ask::PutSceneFirst(scene) => self.change_scenes(|scenes| scenes.put_first(&scene.name)),
+            Ask::SaveRule(save) => self.save_rule(save),
             Ask::DeleteRule(rule) => self.delete_rule(&rule.id),
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
@@ -731,6 +779,13 @@ impl Core {
             Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::SetEveryPart(every) => self.set_every_look(every, self.now()),
             Ask::SetPart(part) => self.set_part_look(part, self.now()),
+            Ask::CloseNote(note) => {
+                if let Some(store) = &self.store {
+                    store.close_note(&note.text);
+                }
+                self.tell_notes();
+                Ok(())
+            }
             Ask::Undo(step) => self.undo(step.number, self.now()),
             Ask::SetConnector(connector) => self.set_connector(connector),
             Ask::GiveBack { device } => self.hub.give_back(&device, self.now()).map(|()| self.lamp_given_back(&device)),
@@ -802,7 +857,8 @@ impl Core {
                 return Err(wrong(format!("{} can't be used like that.", field.label)));
             }
         }
-        let mut settings = store.settings(plugin);
+        // With one that can't be read, what else was typed in would be lost.
+        let mut settings = store.settings(plugin, self.hub.name_of(plugin)).map_err(|why| not_kept("saved", &why))?;
         // One that can't be opened counts as kept: better one question too many.
         let kept = |name: &str| !matches!(store.secret(plugin, name), Ok(None));
         if let Some(field) = would_follow(form, &settings, answers, kept) {
@@ -831,7 +887,7 @@ impl Core {
 
     fn show_form(&mut self, plugin: &PluginId) {
         let (Some(store), Some(form)) = (&self.store, self.forms.get(plugin)) else { return };
-        let settings = store.settings(plugin);
+        let settings = self.settings_of(plugin);
         let fields = form.iter().map(|field| Field {
             name: field.name.clone(),
             label: field.label.clone(),
@@ -893,6 +949,7 @@ fn not_kept(what: &str, why: &io::Error) -> RpcError {
 
 #[cfg(test)]
 mod tests {
+    use cs_ipc::core::Scene;
     use cs_model::{CapabilityKind, PartKind};
     use cs_plugin_protocol::messages::HealthState;
 
@@ -971,6 +1028,17 @@ mod tests {
         core.set_lights(true, LightsLook::default()).unwrap();
         core
     }
+    /// As a window that knows what is there.
+    impl Core {
+        pub(crate) fn put_scene(&mut self, scene: Scene) -> Result<(), RpcError> {
+            let was = self.scenes.as_ref().and_then(|scenes| scenes.find(&scene.name)).cloned();
+            self.save_scene(SceneSave { scene, was })
+        }
+        pub(crate) fn rename_scene(&mut self, name: &str, to: &str) -> Result<(), RpcError> {
+            let was = self.scenes.as_ref().and_then(|scenes| scenes.find(name)).cloned().unwrap();
+            self.save_scene(SceneSave { scene: Scene { name: to.into(), ..was.clone() }, was: Some(was) })
+        }
+    }
     fn dimmed(brightness: f64) -> LightsLook {
         LightsLook { brightness, ..LightsLook::default() }
     }
@@ -986,7 +1054,7 @@ mod tests {
         }
         let parts = [(LightPart::Memory, dimmed(0.6)), (LightPart::CaseFans, dimmed(0.7))].into();
         let lights = SceneLights { all: Some(dimmed(0.5)), parts };
-        core.save_scene(Scene { lights, ..named("Dim") }).unwrap();
+        core.put_scene(Scene { lights, ..named("Dim") }).unwrap();
 
         let started = core.start_scene("dim").unwrap();
         let skipped = started.skipped.iter().map(|skipped| match skipped {
@@ -1018,7 +1086,7 @@ mod tests {
         core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
         core.set_lights(true, LightsLook::default()).unwrap();
         let lights = SceneLights { all: None, parts: [(LightPart::Memory, dimmed(0.6))].into() };
-        core.save_scene(Scene { lights, ..named("Memory") }).unwrap();
+        core.put_scene(Scene { lights, ..named("Memory") }).unwrap();
         let started = core.start_scene("Memory").unwrap();
         let why = "It is left alone for now.".to_owned();
         assert_eq!(started.skipped, [Skipped::Part { part: LightPart::Memory, why }]);
@@ -1048,7 +1116,7 @@ mod tests {
         let look = core.chosen.look.clone();
         core.rename_scene("work", "Day").unwrap();
         assert_eq!(core.chosen.from_scene.all.as_deref(), Some("Day"));
-        core.save_scene(named("DAY")).unwrap();
+        core.put_scene(named("DAY")).unwrap();
         assert_eq!(core.chosen.from_scene.all.as_deref(), Some("DAY"));
         core.delete_scene("day").unwrap();
         assert!(core.chosen.from_scene.is_empty());
@@ -1076,9 +1144,9 @@ mod tests {
         };
         let count = |core: &Core| core.scenes.as_ref().map(|scenes| scenes.list().len());
         let mut core = open();
-        core.save_scene(named("Mine")).unwrap();
+        core.put_scene(named("Mine")).unwrap();
         assert_eq!(count(&open()), Some(7));
-        assert_eq!(core.save_scene(named(" ")).unwrap_err().code, rpc::code::INVALID_PARAMS);
+        assert_eq!(core.put_scene(named(" ")).unwrap_err().code, rpc::code::INVALID_PARAMS);
 
         // What couldn't be saved didn't happen.
         std::fs::create_dir(folder.join("scenes.new")).unwrap();
@@ -1107,7 +1175,7 @@ mod tests {
         std::fs::create_dir(folder.join("scenes.json")).unwrap();
         let mut core = open();
         assert_eq!(count(&core), None);
-        for refused in [core.start_scene("Work").map(drop), core.save_scene(named("Mine")), core.delete_scene("Work")] {
+        for refused in [core.start_scene("Work").map(drop), core.put_scene(named("Mine")), core.delete_scene("Work")] {
             assert!(refused.unwrap_err().message.contains("couldn't be read"));
         }
         std::fs::remove_dir_all(folder).unwrap();

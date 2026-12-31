@@ -8,18 +8,20 @@ use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
 use crate::health::{CoreLink, Service};
 use crate::history::{self, History, Reading, WEEK};
+use crate::scenes;
 use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
 /// What can go wrong, by the names `--state` takes.
-pub const STATES: [&str; 14] = [
+pub const STATES: [&str; 16] = [
     "loading",
     "empty",
     "old",
     "no-service",
     "no-core",
     "core-waits",
+    "setup-cut-off",
     "no-guardian",
     "bios-lost",
     "limit",
@@ -28,6 +30,13 @@ pub const STATES: [&str; 14] = [
     "versions",
     "service-version",
     "plugin-stopped",
+    "damaged-files",
+];
+
+/// As the core says it.
+const DAMAGED: [&str; 2] = [
+    "Your scenes couldn't be read. Control Spawn starts with its own six again. The old file is kept as scenes.damaged.",
+    "What you typed in for ZLT 5G router couldn't be read. Type it in again on the page Plugins. The old file is kept as com.controlspawn.zlt.damaged.",
 ];
 
 /// The last minute of the made-up readings.
@@ -42,14 +51,10 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
         "loading" => return Some(nothing(Service::Loading)),
         "no-service" => return Some(State { core_link: CoreLink::Gone, ..nothing(Service::Absent) }),
         "no-guardian" => {
-            let mut alone = State { core: pc.core, ..nothing(Service::Absent) };
-            crate::lighting::use_core(&mut alone);
-            return Some(alone);
+            return Some(alone(State { core: pc.core, ..nothing(Service::Absent) }, scene));
         }
         "service-version" => {
-            let mut alone = State { core: pc.core, ..nothing(Service::Differs) };
-            crate::lighting::use_core(&mut alone);
-            return Some(alone);
+            return Some(alone(State { core: pc.core, ..nothing(Service::Differs) }, scene));
         }
         "empty" => {
             pc.fans = Vec::new();
@@ -61,6 +66,7 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
         "old" => (pc.service, pc.timestamp) = (Service::Old, "2026-12-30T22:14:00+01:00".into()),
         "no-core" => (pc.core, pc.core_link) = (None, CoreLink::Gone),
         "core-waits" => (pc.core, pc.core_link) = (None, CoreLink::Waits),
+        "setup-cut-off" => (pc.core, pc.core_link) = (None, CoreLink::Disabled),
         "versions" => (pc.core, pc.core_link) = (None, CoreLink::Differs),
         "read-only" => pc.read_only = Some("The service lets this window look, and change nothing.".into()),
         "bios-lost" => {
@@ -83,9 +89,60 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             Arc::make_mut(&mut pc.history).add(END + 60, now);
         }
         "plugin-stopped" => stop_the_plug(&mut pc),
+        "damaged-files" => {
+            if let Some(core) = &mut pc.core {
+                core.notes = DAMAGED.map(String::from).to_vec();
+            }
+        }
         _ => return None,
     }
     Some(pc)
+}
+
+/// The new core without today's service. The scenes are the core's own then.
+fn alone(mut pc: State, scene: &str) -> State {
+    if let Some(core) = &mut pc.core {
+        let look = core.lights.as_ref().map(|lights| lights.look.clone()).unwrap_or_default();
+        let scene = |name: &str| {
+            let (color, brightness, ..) = shows(name);
+            let all = core::LightsLook { color: color.parse().unwrap_or(look.color), brightness, ..look.clone() };
+            let lights = core::SceneLights { all: Some(all), parts: Default::default() };
+            core::Scene { name: name.into(), lights, ..core::Scene::default() }
+        };
+        core.scenes = SCENES.map(scene).to_vec();
+    }
+    start(&mut pc, scene);
+    pc
+}
+
+/// A scene of the pretend core. Only the PC's lights change, not its lamps.
+fn start(pc: &mut State, scene: &str) {
+    let found = pc.core.iter().flat_map(|core| &core.scenes).find(|known| known.name == scene).cloned();
+    if let Some(core::SceneLights { all: Some(look), parts }) = found.map(|scene| scene.lights)
+        && let Some(lights) = pc.core.as_mut().and_then(|core| core.lights.as_mut())
+    {
+        (lights.look, lights.own) = (look, parts);
+        lights.from_scene = core::FromScene { all: Some(scene.into()), parts: Default::default() };
+    }
+    crate::lighting::use_core(pc);
+}
+
+/// What the core does with a scene that was saved, moved or deleted.
+pub fn change_scenes(state: &mut State, ask: &Ask) {
+    let Some(core) = &mut state.core else { return };
+    match ask {
+        Ask::SaveScene(save) => match core.scenes.iter_mut().find(|scene| Some(&**scene) == save.was.as_ref()) {
+            Some(old) => *old = save.scene.clone(),
+            None => core.scenes.push(save.scene.clone()),
+        },
+        Ask::DeleteScene(gone) => core.scenes.retain(|scene| scene.name != gone.name),
+        Ask::PutSceneFirst(first) => {
+            if let Some(at) = core.scenes.iter().position(|scene| scene.name == first.name) {
+                core.scenes[..=at].rotate_right(1);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn full_speed(pc: &mut State) {
@@ -107,13 +164,18 @@ fn stop_the_plug(pc: &mut State) {
     }
 }
 
-pub fn state(scene: &str) -> State {
-    let (color, brightness, mode, rpm) = match scene {
+/// The colour of a scene, how bright, its fan mode and how fast its fans turn.
+fn shows(scene: &str) -> (&'static str, f64, &'static str, f64) {
+    match scene {
         "Work" => ("#FFE9CF", 1.0, "Silent", 940.0),
         "Movie" => ("#7A4DFF", 1.0, "Silent", 910.0),
         "Night" => ("#2A55E0", 0.6, "Silent", 890.0),
         _ => ("#FF5A1F", 1.0, "Standard", 1268.0),
-    };
+    }
+}
+
+pub fn state(scene: &str) -> State {
+    let (color, brightness, mode, rpm) = shows(scene);
     // The built-in curves, and what they ask for at the pretend processor temperature below.
     let (percents, percent) = match mode {
         "Silent" => ([20.0, 22.0, 25.0, 27.5, 30.0, 42.0, 55.0, 100.0], 24.4),
@@ -222,6 +284,11 @@ pub fn readings(pc: &State, keeps: i64) -> History {
 /// Another scene of the same pretend PC. What plugins have stays as it is, so a plug that was turned off stays off,
 /// and what is wrong with the PC stays wrong.
 pub fn choose(before: &State, scene: &str) -> State {
+    if scenes::list(before).of_core {
+        let mut after = before.clone();
+        start(&mut after, scene);
+        return after;
+    }
     let mut after = state(scene);
     (after.core, after.core_link) = (before.core.clone(), before.core_link);
     if before.health != after.health {
@@ -410,7 +477,7 @@ fn plugins() -> Snapshot {
     Snapshot {
         devices: mouse.into_iter().chain(router).chain(plug).chain(lights).collect(),
         plugins: plugins.into_iter().flatten().collect(),
-        // The window has no scene buttons yet.
+        // The pretend PC has scenes of its own, except when it has nothing but the core.
         scenes: Vec::new(),
         // The pretend PC has rules of its own.
         rules: Vec::new(),
@@ -430,6 +497,7 @@ fn plugins() -> Snapshot {
                 .collect(),
         }),
         undo: None,
+        notes: Vec::new(),
     }
 }
 
@@ -481,11 +549,12 @@ fn lighting(scene: &str, color: &str, brightness: f64) -> Lighting {
 mod tests {
     use super::*;
     use crate::devices;
+    use crate::scene_form::Draft;
 
     #[test]
     fn pretend_rules_can_be_made_switched_and_deleted() {
         let mut pc = state("Gaming");
-        let save = |pc: &mut State, rule: Rule| change_rules(pc, &Ask::SaveRule(core::RuleSave { rule }));
+        let save = |pc: &mut State, rule: Rule| change_rules(pc, &Ask::SaveRule(core::RuleSave { rule, was: None }));
         let list = |pc: &State| pc.rules.clone().unwrap().rules;
         let first = list(&pc)[0].clone();
         assert_ne!(first.last, Last::NotYet);
@@ -497,6 +566,34 @@ mod tests {
         assert_eq!((list(&pc).len(), list(&pc)[9].rule.id.as_str()), (10, "new"));
         change_rules(&mut pc, &Ask::DeleteRule(core::RuleName { id: first.rule.id.clone() }));
         assert!(list(&pc).len() == 9 && list(&pc).iter().all(|seen| seen.rule.id != first.rule.id));
+    }
+
+    #[test]
+    fn pretend_scenes_can_be_made_renamed_and_deleted() {
+        let mut pc = in_state("no-guardian", "Gaming").unwrap();
+        let mut late = Draft::new(&choose(&pc, "Night"));
+        late.name = "Late".into();
+        let save = late.save(&choose(&pc, "Night")).unwrap();
+        change_scenes(&mut pc, &Ask::SaveScene(save));
+        let names = |pc: &State| pc.core.iter().flat_map(|core| &core.scenes).map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&pc), ["Gaming", "Work", "Movie", "Night", "Late"]);
+        // It shows what showed when it was saved.
+        let look = |pc: &State| pc.core.as_ref().unwrap().lights.as_ref().unwrap().look.clone();
+        assert_eq!(look(&choose(&pc, "Late")), look(&choose(&pc, "Night")));
+        assert_eq!(scenes::list(&choose(&pc, "Late")).on, Some("Late"));
+
+        let mut other = Draft::of(&pc.core.as_ref().unwrap().scenes[4]);
+        other.name = "Later".into();
+        let save = other.save(&pc).unwrap();
+        change_scenes(&mut pc, &Ask::SaveScene(save));
+        assert_eq!(names(&pc)[3..], ["Night", "Later"]);
+        // Overview has the first four.
+        assert_eq!(crate::view::home(&pc).scenes, ["Gaming", "Work", "Movie", "Night"]);
+        change_scenes(&mut pc, &Ask::PutSceneFirst(core::SceneName { name: "Later".into() }));
+        assert_eq!(crate::view::home(&pc).scenes, ["Later", "Gaming", "Work", "Movie"]);
+        let gone = Draft::of(&pc.core.as_ref().unwrap().scenes[0]).delete().unwrap();
+        change_scenes(&mut pc, &gone);
+        assert_eq!(names(&pc).len(), 4);
     }
 
     #[test]
@@ -531,6 +628,18 @@ mod tests {
         assert!(day.path.is_empty() && day.empty.contains("one hour"), "{}", day.empty);
         let hotspot = history::page(&short, Reading::Hotspot, history::Range::HalfHour).chart;
         assert!(hotspot.empty.contains("no history of this reading"), "{}", hotspot.empty);
+    }
+
+    #[test]
+    fn the_core_alone_has_scenes_that_only_change_its_lights() {
+        for what in ["no-guardian", "service-version"] {
+            let before = in_state(what, "Gaming").unwrap();
+            let night = choose(&before, "Night");
+            assert_eq!((scenes::list(&before).on, scenes::list(&night).on), (Some("Gaming"), Some("Night")));
+            assert_eq!(night, in_state(what, "Night").unwrap());
+            assert_ne!(night.lighting, before.lighting);
+            assert_eq!((&night.service, night.core.unwrap().devices), (&before.service, before.core.unwrap().devices));
+        }
     }
 
     #[test]

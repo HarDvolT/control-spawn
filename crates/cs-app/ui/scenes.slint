@@ -1,0 +1,225 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look } from "tokens.slint";
+import { Label, Glass, Button, IconButton, Entry } from "parts.slint";
+import { Choices, Question } from "rules.slint";
+
+export struct SceneRow { name: string, words: string, lit: bool, colour: color, on: bool }
+export struct SceneFormRow {
+    known: bool, // it is in the list already
+    name: string,
+    light: int, // which choice is picked
+    lights-words: string,
+    lamp: int,
+    lamps-words: string,
+    said: string, // why it wasn't saved
+    waiting: bool, // sent, and the core hasn't answered
+    asks: bool, // "Delete this scene?"
+    delete-words: string,
+}
+
+component SceneTile inherits Rectangle {
+    in property <SceneRow> scene;
+    in property <bool> first;
+    callback begin();
+    callback put-first();
+    callback change();
+    border-radius: 18px;
+    background: #FFFFFF0D;
+    accessible-role: groupbox;
+    accessible-label: root.scene.name + ". " + (root.scene.on ? "On. " : "") + root.scene.words;
+    min-height: body.preferred-height;
+    body := HorizontalLayout {
+        padding: 18px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                border-width: root.scene.lit ? 0px : 1px;
+                border-color: Look.line;
+                background: root.scene.lit ? root.scene.colour : transparent;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+            Label { text: root.scene.name; font-size: 17px; font-weight: 500; }
+            Label { text: root.scene.words; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 10px;
+                if root.scene.on: Label { text: "On"; color: Look.soft; vertical-alignment: center; }
+                if !root.scene.on: Button { text: "Start"; clicked => { root.begin(); } }
+                if !root.first: IconButton { name: "Put " + root.scene.name + " first"; icon: @image-url("icons/up.svg"); clicked => { root.put-first(); } }
+                Button { text: "Change"; clicked => { root.change(); } }
+            }
+        }
+    }
+}
+
+component SceneForm inherits VerticalLayout {
+    in property <SceneFormRow> form;
+    in property <bool> low;
+    in property <[string]> lights;
+    in property <[string]> lamps;
+    callback named(string);
+    callback picked(int, int); // 0 lights, 1 lamps
+    callback save();
+    callback cancel();
+    callback delete(bool); // with false the question goes away
+    callback ask-delete();
+    callback open-page(int);
+    padding: root.low ? 20px : 28px;
+    spacing: root.low ? 12px : 18px;
+
+    Label { text: root.form.known ? "Change this scene" : "New scene"; font-size: 24px; font-weight: 500; }
+    scroll := ScrollView {
+        vertical-stretch: 1;
+        min-height: 0px;
+        preferred-height: list.preferred-height;
+        content-width: self.visible-width;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: scroll.visible-width;
+            height: self.preferred-height;
+            padding-right: 18px;
+            spacing: 10px;
+            alignment: start;
+            Label {
+                text: "A scene keeps what shows now. Set your lights and lamps the way you like them first, then come back here. This page waits for you.";
+                color: Look.soft;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                Button { text: "Open Lighting"; clicked => { root.open-page(3); } escaped => { root.cancel(); } }
+                Button { text: "Open Devices"; clicked => { root.open-page(1); } escaped => { root.cancel(); } }
+            }
+            Rectangle { height: 4px; }
+            Question { text: "Name"; }
+            HorizontalLayout {
+                alignment: start;
+                Entry { width: 320px; name: "The scene's name"; hint: "Evening"; first: !root.form.known; text: root.form.name; edited(t) => { root.named(t); } accepted => { root.save(); } cancelled => { root.cancel(); } }
+            }
+            Rectangle { height: 4px; }
+            Question { text: "Your PC's lights"; }
+            Choices { names: root.lights; picked: root.form.light; chosen(i) => { root.picked(0, i); } }
+            Label { text: root.form.lights-words; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            Rectangle { height: 4px; }
+            Question { text: "Your lamps"; }
+            Choices { names: root.lamps; picked: root.form.lamp; chosen(i) => { root.picked(1, i); } }
+            Label { text: root.form.lamps-words; color: Look.muted; wrap: word-wrap; overflow: clip; }
+        }
+    }
+    if root.form.said != "": Label {
+        text: root.form.said;
+        color: Look.bad;
+        wrap: word-wrap;
+        overflow: clip;
+        accessible-role: text;
+        accessible-label: self.text;
+        accessible-live-region: AccessibleLiveness.polite;
+    }
+    if !root.form.asks: HorizontalLayout {
+        spacing: 10px;
+        if root.form.known: Button { text: "Delete"; clicked => { root.ask-delete(); } escaped => { root.cancel(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Cancel"; clicked => { root.cancel(); } escaped => { root.cancel(); } }
+        Button { text: root.form.waiting ? "Saving…" : "Save"; main: true; clicked => { root.save(); } escaped => { root.cancel(); } }
+    }
+    if root.form.asks: HorizontalLayout {
+        spacing: 10px;
+        Label { text: root.form.delete-words; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+        Button { text: "Keep it"; clicked => { root.delete(false); } escaped => { root.delete(false); } }
+        Button { text: "Delete it"; main: true; clicked => { root.delete(true); } escaped => { root.delete(false); } }
+    }
+}
+
+export component ScenesPage inherits Rectangle {
+    in property <bool> low;
+    in property <length> top;
+    in property <bool> can-edit;
+    in property <[SceneRow]> scenes;
+    callback begin(int);
+    callback put-first(int);
+    in property <bool> editing;
+    in property <SceneFormRow> form;
+    in property <[string]> lights;
+    in property <[string]> lamps;
+    callback open-page(int);
+    callback change(int); // -1 makes a new one
+    callback named(string);
+    callback picked(int, int);
+    callback save();
+    callback cancel();
+    callback delete(bool);
+    callback ask-delete();
+
+    // Nothing behind the words should shine through them.
+    Rectangle { background: #0C0E1680; }
+    if !root.editing: Glass {
+        x: (root.width - self.width) / 2;
+        y: root.top;
+        width: min(900px, root.width - 64px);
+        height: min(content.preferred-height, root.height - self.y - 28px);
+        content := VerticalLayout {
+            padding: root.low ? 20px : 28px;
+            spacing: root.low ? 12px : 20px;
+            HorizontalLayout {
+                spacing: 16px;
+                Label { text: "Your scenes"; font-size: 24px; font-weight: 500; horizontal-stretch: 1; vertical-alignment: center; }
+                if root.can-edit: Button { text: "New scene"; main: true; clicked => { root.change(-1); } }
+            }
+            if root.can-edit: Label { text: "One press sets your PC's lights and your lamps together. The first four are on Overview. A scene never touches a fan, a plug or an appliance."; color: Look.soft; wrap: word-wrap; overflow: clip; }
+            if !root.can-edit: Label { text: "Scenes can be changed here once there is a lamp, or lights of your PC that this app sets."; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.can-edit && root.scenes.length == 0: Label { text: "No scenes yet."; color: Look.muted; }
+            if root.can-edit && root.scenes.length > 0: scroll := ScrollView {
+                vertical-stretch: 1;
+                min-height: 0px;
+                preferred-height: list.preferred-height;
+                content-width: self.visible-width;
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: scroll.visible-width;
+                    height: self.preferred-height;
+                    padding-right: 18px;
+                    alignment: start;
+                    spacing: 8px;
+                    for seen[i] in root.scenes: SceneTile { scene: seen; first: i == 0; put-first => { root.put-first(i); } begin => { root.begin(i); } change => { root.change(i); } }
+                }
+            }
+        }
+    }
+    if root.editing: Glass {
+        x: (root.width - self.width) / 2;
+        y: root.top;
+        width: min(820px, root.width - 64px);
+        height: min(body.preferred-height, root.height - self.y - 28px);
+        body := SceneForm {
+            width: 100%;
+            height: 100%;
+            low: root.low;
+            form: root.form;
+            lights: root.lights;
+            lamps: root.lamps;
+            named(t) => { root.named(t); }
+            picked(half, i) => { root.picked(half, i); }
+            save => { root.save(); }
+            cancel => { root.cancel(); }
+            delete(yes) => { root.delete(yes); }
+            ask-delete => { root.ask-delete(); }
+            open-page(i) => { root.open-page(i); }
+        }
+    }
+}

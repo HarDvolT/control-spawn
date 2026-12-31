@@ -22,7 +22,10 @@ public sealed class BackgroundSensorReaderTests
         Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) >= 2, 2000));
         // The second read is stuck. The last finished read is still served, at once.
         var started = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Equal([Disk], reader.Latest);
+        var latest = reader.Latest;
+        // Stopped before the first Assert.Equal, which can take longer than this to get going on a busy machine.
+        started.Stop();
+        Assert.Equal([Disk], latest);
         Assert.True(started.ElapsedMilliseconds < 100);
         Assert.False(reader.Stop(TimeSpan.FromMilliseconds(50)));
         release.Set();

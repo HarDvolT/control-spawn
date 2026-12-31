@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use cs_ipc::core::{RuleNow, SeenRule};
+use cs_ipc::core::{RuleNow, RuleSave, SeenRule};
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::control::{Moment, Source};
 use cs_model::{DeviceId, LightSet, LightState};
@@ -73,6 +73,12 @@ impl Ruling {
     /// Only the looks that were there before a rule's scene, so that a change by the user can go there too.
     pub(super) fn looks_before(&mut self) -> Option<&mut SavedLights> {
         self.journal.lights.as_mut().map(|lit| &mut lit.before)
+    }
+
+    /// A scene that the user picks now ends no rule, so taking it back leaves no rule out.
+    pub(super) fn are_quiet(&self) -> bool {
+        let Journal { rules, lamps, lights } = &self.journal;
+        self.engine.is_quiet() && lamps.is_empty() && lights.is_none() && rules.values().all(|noted| noted.run.is_none())
     }
 
     pub(super) fn held(&self, lamp: &DeviceId) -> Option<&Held> {
@@ -362,8 +368,15 @@ impl Core {
         }
     }
 
-    pub(super) fn save_rule(&mut self, rule: Rule) -> Result<(), RpcError> {
-        self.change_rules(|rules| rules.put(rule))
+    /// Only over the rule that the window knew: another window, or an answer that got lost, may have changed it.
+    pub(super) fn save_rule(&mut self, RuleSave { rule, was }: RuleSave) -> Result<(), RpcError> {
+        self.change_rules(|rules| match rules.list().iter().find(|now| now.id == rule.id) {
+            Some(now) if Some(now) != was.as_ref() && *now != rule => {
+                Err("This rule was changed meanwhile, so your change wasn't kept. Look at it again.".into())
+            }
+            None if was.is_some() => Err("This rule was deleted meanwhile, so your change wasn't kept.".into()),
+            _ => rules.put(rule),
+        })
     }
 
     pub(super) fn delete_rule(&mut self, id: &RuleId) -> Result<(), RpcError> {
@@ -465,7 +478,7 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use cs_ipc::core::{Ask, LightPart, LightsLook, PartLook, RuleName, RuleSave, SceneLamps, SceneLights};
+    use cs_ipc::core::{Ask, LightPart, LightsLook, PartLook, RuleName, SceneLamps, SceneLights};
     use cs_model::{CapabilityKind, PartKind, PluginId};
     use cs_plugin_host::{Event, State};
     use cs_plugin_protocol::messages::HealthState;
@@ -591,8 +604,8 @@ pub(crate) mod tests {
                 pc.core.set_lights(true, LightsLook::default()).unwrap();
             }
             if pc.core.scenes.as_ref().unwrap().find("Dim").is_none() {
-                pc.core.save_scene(scene("Dim", 10, 0.2)).unwrap();
-                pc.core.save_scene(scene("Bright", 90, 0.9)).unwrap();
+                pc.core.put_scene(scene("Dim", 10, 0.2)).unwrap();
+                pc.core.put_scene(scene("Bright", 90, 0.9)).unwrap();
             }
             pc.core.use_surroundings(Box::new(world.clone()));
             pc
@@ -620,7 +633,8 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn save(&mut self, rule: Rule) {
-            self.ask(Ask::SaveRule(RuleSave { rule })).unwrap();
+            let was = self.core.rules.list().iter().find(|now| now.id == rule.id).cloned();
+            self.ask(Ask::SaveRule(RuleSave { rule, was })).unwrap();
         }
         pub(crate) fn ask(&mut self, ask: Ask) -> Result<Value, RpcError> {
             let (answer, mut answered) = oneshot::channel();
@@ -712,6 +726,26 @@ pub(crate) mod tests {
             let sent: Vec<_> = pc.sent().iter().filter_map(|(_, set)| set.brightness.map(|b| b.get())).collect();
             assert_eq!(sent, gets.into_iter().collect::<Vec<_>>(), "starts: {starts}, {seconds} s");
         }
+    }
+
+    #[test]
+    fn a_rule_that_came_and_went_while_the_lamp_was_away_overrules_nobody() {
+        let world = Pretend::at(NOON);
+        let mut pc = Pc::new(&world, None, 50);
+        pc.save(rule("r", json!("pcLocked"), set_lamp(5), json!("goBackWhenItEnds")));
+        pc.tick(1);
+        pc.core.start_scene("Bright").unwrap();
+        assert_eq!(pc.sent().len(), 1);
+        pc.shows(90);
+        pc.health(HealthState::Offline);
+        for locked in [true, false] {
+            world.lock(locked);
+            pc.tick(1);
+        }
+        pc.health(HealthState::Online);
+        // Somebody dimmed it at the lamp itself.
+        pc.shows(40);
+        assert_eq!((pc.sent(), pc.wanted()), (vec![], Some(40)));
     }
 
     #[test]
@@ -857,7 +891,7 @@ pub(crate) mod tests {
             let set = json!({ "set": { "device": format!("com.example.lamp:{local}"), "on": false } });
             pc.save(rule(local, json!("pcLocked"), set, json!("stay")));
         }
-        pc.core.save_scene(scene).unwrap();
+        pc.core.put_scene(scene).unwrap();
         pc.save(locked_dims());
         pc.tick(1);
         world.lock(true);
@@ -970,8 +1004,32 @@ pub(crate) mod tests {
         assert_eq!((pc.state("s"), pc.seen("s").ran, pc.wanted()), (RuleNow::NoScene, None, None));
         let mut endless = locked_dims();
         endless.when = When::Time("7:00".parse().unwrap());
-        let refused = pc.ask(Ask::SaveRule(RuleSave { rule: endless })).unwrap_err();
+        let refused = pc.ask(Ask::SaveRule(RuleSave { rule: endless, was: None })).unwrap_err();
         assert_eq!(refused.code, rpc::code::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn a_rule_that_was_changed_meanwhile_is_kept() {
+        let mut pc = Pc::new(&Pretend::at(NOON), None, 50);
+        let shown = locked_dims();
+        let off = Rule { enabled: false, ..shown.clone() };
+        let changed = Rule { when: When::GameRuns, ..shown.clone() };
+        let send = |pc: &mut Pc, rule: &Rule, was: Option<&Rule>| {
+            pc.ask(Ask::SaveRule(RuleSave { rule: rule.clone(), was: was.cloned() })).map_err(|no| no.message)
+        };
+        let list = |pc: &Pc| pc.core.rules.list().to_vec();
+        send(&mut pc, &shown, None).unwrap();
+        // Somebody else changes it, and then this window switches off what it still shows.
+        send(&mut pc, &changed, Some(&shown)).unwrap();
+        for was in [Some(&shown), None] {
+            assert!(send(&mut pc, &off, was).unwrap_err().contains("changed meanwhile"));
+            assert_eq!(list(&pc), std::slice::from_ref(&changed));
+        }
+        // Sent again because the answer got lost: it is so already.
+        send(&mut pc, &changed, Some(&shown)).unwrap();
+        pc.ask(Ask::DeleteRule(RuleName { id: shown.id.clone() })).unwrap();
+        assert!(send(&mut pc, &off, Some(&changed)).unwrap_err().contains("deleted meanwhile"));
+        assert_eq!(list(&pc), []);
     }
 
     #[test]
@@ -1198,7 +1256,7 @@ pub(crate) mod tests {
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.seen("r").ran, shows(&pc)), (RuleNow::Running, ran, "Dark".into()));
         // Also when only the capitals change, and after another rule was saved.
-        pc.core.save_scene(scene("DARK", 10, 0.2)).unwrap();
+        pc.core.put_scene(scene("DARK", 10, 0.2)).unwrap();
         pc.save(Rule { id: "other".parse().unwrap(), enabled: false, ..locked_dims() });
         pc.tick(1);
         assert_eq!((pc.state("r"), pc.seen("r").ran, shows(&pc)), (RuleNow::Running, ran, "DARK".into()));
@@ -1248,7 +1306,7 @@ pub(crate) mod tests {
         let newer = r#"{"version":2,"rules":[]}"#;
         std::fs::write(folder.join("rules.json"), newer).unwrap();
         let mut pc = Pc::new(&world, Some(&folder), 50);
-        let refused = pc.ask(Ask::SaveRule(RuleSave { rule: locked_dims() })).unwrap_err();
+        let refused = pc.ask(Ask::SaveRule(RuleSave { rule: locked_dims(), was: None })).unwrap_err();
         assert!(refused.message.contains("couldn't be read"));
         assert_eq!(std::fs::read_to_string(folder.join("rules.json")).unwrap(), newer);
         drop(pc);

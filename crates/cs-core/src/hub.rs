@@ -42,6 +42,7 @@ pub struct Hub {
     /// Part of `lights`, but it follows the devices, so it comes on its own.
     offered: Vec<wire::Connector>,
     scenes: Vec<Scene>,
+    notes: Vec<String>,
     rules: Vec<SeenRule>,
     undo: Option<CanUndo>,
     changed: bool,
@@ -236,6 +237,7 @@ impl Hub {
         Ok(())
     }
 
+<<<<<<< HEAD
     /// Before any device: who was in control, and what the lamps showed.
     pub fn restore(&mut self, saved: Saved) {
         self.remembered = saved.lamps.into_iter().map(|(id, lamp)| (id, lamp.into())).collect();
@@ -255,6 +257,17 @@ impl Hub {
         let others = self.remembered.iter().map(|(id, memory)| (id, memory.kept()));
         let lamps = known.chain(others).filter(|(_, lamp)| *lamp != Remembered::default());
         standing::write(self.control.standing(), self.control.scene_rule(), lamps, &self.unused)
+=======
+    /// What the user should know. The hub only passes them on.
+    pub fn notes(&mut self, notes: Vec<String>) {
+        self.changed |= self.notes != notes;
+        self.notes = notes;
+    }
+
+    /// As the user knows the plugin.
+    pub fn name_of(&self, plugin: &PluginId) -> &str {
+        self.plugins.get(plugin).map_or("a plugin", |known| known.name.as_str())
+>>>>>>> origin/main
     }
 
     /// The scenes the window can show. The hub only passes them on.
@@ -282,6 +295,11 @@ impl Hub {
     /// It is there, and nothing but a lamp.
     pub fn is_lamp(&self, device: &DeviceId) -> bool {
         self.devices.get(device).is_some_and(Known::is_lamp)
+    }
+
+    /// Everything that is nothing but a lamp, also one that is away.
+    pub fn lamps(&self) -> impl Iterator<Item = &DeviceId> {
+        self.devices.iter().filter(|(_, known)| known.is_lamp()).map(|(id, _)| id)
     }
 
     /// What the device should show, and what it says it shows.
@@ -363,7 +381,12 @@ impl Hub {
             let Some(known) = self.devices.get_mut(device) else { continue };
             let mut new = changes(before, &wanted(&self.control, device));
             if known.left.is_some() {
-                new = new.only(&by_rules(&self.control, device));
+                let started = new.only(&by_rules(&self.control, device));
+                // A rule that ended takes its wish with it. Else what is below would count as just asked for.
+                known.asked.on = known.asked.on.filter(|_| new.on == started.on);
+                known.asked.brightness = known.asked.brightness.filter(|_| new.brightness == started.brightness);
+                known.asked.tone = known.asked.tone.filter(|_| new.tone == started.tone);
+                new = started;
             }
             known.notes(&new, now);
         }
@@ -701,7 +724,8 @@ impl Hub {
         });
         let lights = self.lights.clone().map(|lights| wire::Lights { connectors: self.offered.clone(), ..lights });
         let (scenes, rules, undo) = (self.scenes.clone(), self.rules.clone(), self.undo.clone());
-        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo }
+        let notes = self.notes.clone();
+        Snapshot { devices: devices.collect(), plugins: plugins.collect(), lights, scenes, rules, undo, notes }
     }
 }
 
