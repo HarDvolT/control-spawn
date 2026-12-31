@@ -7,6 +7,7 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 | Plugin | What it does | What you type in |
 |---|---|---|
 | [Govee](#govee) | Changes Govee lights | Nothing |
+| [LIFX](#lifx) | Shows LIFX lights, changes the plain bulbs you name | The names of your plain bulbs |
 | [Logitech](#logitech) | Shows one mouse. Changes nothing | Nothing |
 | [Mi Home](#mi-home) | Changes Yeelight bulbs, shows Careli air fryers | A key for each device |
 | [Nanoleaf](#nanoleaf) | Changes one set of light panels | An address |
@@ -37,6 +38,25 @@ A plugin brings one kind of device into Control Spawn. These come with the **pre
 | "Can't listen on UDP port 4002, where Govee lights answer. Is another program for them running?" | Close other programs for Govee lights. It tries again by itself |
 | "Another light answers at its address now." | Press Find devices |
 | "Only read, never changed: it is a ceiling fan, or it can't be told apart from one." | Nothing. That is on purpose |
+
+## LIFX
+
+**What it does.** Shows LIFX lights. On or off, brightness, colour and white tone for the plain bulbs you name.
+
+**What you type in.** Every light starts as "only read". To change a plain bulb, type its name under Set up, at "Plain bulbs that may be changed", with commas between several. **Never a strip, tile or candle:** a change would paint all of it in one colour.
+
+**On purpose:** strips, tiles and candles are only shown. Before a bulb you named can be changed, the plugin also asks it whether it is one of those. That is a second check, and it can miss one, so keep them out of the list.
+
+**Also on purpose:** colour and brightness for a light that is off wait until you turn it on here.
+
+| It says | What to do |
+|---|---|
+| "No answer. Is it switched on at the wall, and on this network?" | Check both |
+| "Only read. If it is a plain bulb, type its name under Set up: never a strip, tile or candle." | Do that, only if it is a plain bulb |
+| "Only read, never changed: it answers like a strip, tile or candle." | Nothing. That is on purpose |
+| "Still checking what kind of light it is. Try again in a moment." | Try again |
+
+It was only tried with pretend lights.
 
 ## Logitech
 
