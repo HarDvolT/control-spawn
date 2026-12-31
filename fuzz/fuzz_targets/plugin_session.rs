@@ -87,6 +87,10 @@ impl Seen {
                 assert!(self.devices.contains(&device));
                 assert!(state.zones().len() <= MOST_ZONES && state.lights() <= MOST_LIGHTS);
             }
+            Event::Switch { device, state } => {
+                assert!(self.devices.contains(&device));
+                assert!(state.watts().is_none_or(|w| w <= 100_000));
+            }
             Event::Happened { event, device } => {
                 assert_shown(&event, 80);
                 assert!(device.is_none_or(|d| self.devices.contains(&d)));
