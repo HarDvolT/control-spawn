@@ -11,6 +11,7 @@ use cs_core::core::{Core, Door};
 use cs_core::rules::{Now, Surroundings};
 use cs_core::store::{Store, Vault};
 use cs_core::usb::{Line, Plugged, Usb};
+use cs_core::words::Words;
 use cs_core::{plugins, serve};
 use cs_plugin_protocol::manifest::Hid;
 use cs_rules::LocalClock;
@@ -83,6 +84,7 @@ fn host(options: Options, service: Option<Service>) -> io::Result<()> {
         // First, because a second core must not start a second set of plugins.
         let pipe = only_core(as_service).await?;
         let (mut core, door) = Core::new();
+        core.keep_words(Words::into_file(data.join("last-words.txt")));
         core.use_usb(Arc::new(WindowsUsb));
         core.ask_who_lights(Box::new(|| todays_app_runs().then(|| TODAYS_APP.to_owned())));
         core.use_store(Store::new(data.clone(), WindowsVault));
