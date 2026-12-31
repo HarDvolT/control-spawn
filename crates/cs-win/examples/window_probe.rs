@@ -3,7 +3,10 @@
 //! never installed.
 //!
 //! Its input: a text to wait for on the first line, then the lines to send. It prints the first answer holding that
-//! text. It ends with 0 then, with 2 when the core closed the pipe instead, and with 1 for anything else.
+//! text. It ends with 0 then, with 2 when the core closed the pipe instead, and with 1 for anything else. When the time
+//! runs out, it says what did arrive.
+//!
+//! The text isn't an argument, because Windows PowerShell loses the quotes inside one.
 
 #[cfg(not(windows))]
 fn main() {}
@@ -39,13 +42,31 @@ mod probe {
 
     fn answer() -> io::Result<Option<String>> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        runtime.block_on(async { timeout(Duration::from_secs(15), talk()).await })?
+        let mut wanted = String::new();
+        let mut seen = Vec::new();
+        let done = runtime.block_on(async { timeout(Duration::from_secs(15), talk(&mut wanted, &mut seen)).await });
+        done.unwrap_or_else(|_| {
+            eprintln!("waited for {wanted:?}, and {} lines came:", seen.len());
+            seen.iter().for_each(|line| eprintln!("{}", shown(line)));
+            Err(io::Error::other("timed out"))
+        })
+    }
+
+    /// The start of a line for the log, which everybody can read. Nothing of a line that may hold a secret.
+    fn shown(line: &str) -> String {
+        let lower = line.to_lowercase();
+        if ["password", "secret", "token", "key"].iter().any(|word| lower.contains(word)) {
+            return format!("(left out, it may hold a secret: {} bytes)", line.len());
+        }
+        line.chars().take(200).collect()
     }
 
     /// None when the core closed the pipe.
-    async fn talk() -> io::Result<Option<String>> {
+    async fn talk(wanted: &mut String, seen: &mut Vec<String>) -> io::Result<Option<String>> {
         let mut input = io::stdin().lines();
-        let wanted = input.next().ok_or_else(|| io::Error::other("nothing to wait for"))??;
+        let first = input.next().ok_or_else(|| io::Error::other("nothing to wait for"))??;
+        // Windows PowerShell can put a byte order mark before what it pipes. Only ever here, at the very start.
+        *wanted = first.trim_start_matches('\u{feff}').to_owned();
         let send = input.collect::<io::Result<Vec<String>>>()?;
         cs_win::let_service_see_us("ControlSpawnCore")?;
         let mut pipe = BufReader::new(open().await?);
@@ -57,9 +78,10 @@ mod probe {
         let mut answers = pipe.lines();
         // An error here is the closed pipe too.
         while let Ok(Some(answer)) = answers.next_line().await {
-            if answer.contains(&wanted) {
+            if answer.contains(wanted.as_str()) {
                 return Ok(Some(answer));
             }
+            seen.push(answer);
         }
         Ok(None)
     }
