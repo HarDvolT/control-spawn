@@ -1,8 +1,9 @@
-//! The real thing: boxed plugins and a named pipe.
+//! The real thing: boxed plugins and a named pipe, as a normal program or as a service.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use cs_core::core::{Core, Door};
@@ -10,31 +11,74 @@ use cs_core::store::{Store, Vault};
 use cs_core::usb::{Line, Plugged, Usb};
 use cs_core::{plugins, serve};
 use cs_plugin_protocol::manifest::Hid;
-use cs_win::{Boxed, hid, secret};
+use cs_win::service::{self, Service};
+use cs_win::{Boxed, Caller, hid, secret};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
 
+/// The service's name, the same as in installer/rust.
+const SERVICE: &str = "ControlSpawnCore";
 /// The window, its widgets, and one that is just closing.
 const WINDOWS: usize = 8;
 const OLD_ONE_ENDS_WITHIN: Duration = Duration::from_secs(6);
+/// More refusals than this aren't written down: a program that keeps trying would fill the disk.
+const REFUSALS_LOGGED: u32 = 20;
+
+struct Options {
+    watched: bool,
+    installed: PathBuf,
+    data: PathBuf,
+    /// Only the service asks who is there.
+    window: Option<OurWindow>,
+}
+
+/// The one program that a service lets in. Setup puts both beside the core, where only admins can write.
+struct OurWindow {
+    program: PathBuf,
+    hashes: PathBuf,
+}
+
+impl OurWindow {
+    fn beside(folder: &Path) -> Self {
+        Self { program: folder.join("ControlSpawn-Preview.exe"), hashes: folder.join("window-hashes.txt") }
+    }
+}
 
 pub fn run() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let watched = arguments.iter().any(|a| a == "--while-watched");
+    let has = |name: &str| arguments.iter().any(|a| a == name);
     let after = |name: &str| arguments.iter().position(|a| a == name).and_then(|i| arguments.get(i + 1)).map(PathBuf::from);
+    let as_service = has("--service");
     let beside = std::env::current_exe()?.parent().map(PathBuf::from).unwrap_or_default();
-    let installed = after("--plugins").unwrap_or_else(|| beside.join("plugins"));
     let data = match after("--data") {
         Some(folder) => folder,
+        // The service's account has a profile of its own, which nobody would think to look in.
+        None if as_service => return Err(io::Error::other("the service needs --data <folder>")),
         None => PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("LOCALAPPDATA isn't set"))?)
             .join("Control Spawn")
             .join("core"),
     };
+    let installed = after("--plugins").unwrap_or_else(|| beside.join("plugins"));
+    let window = as_service.then(|| OurWindow::beside(&beside));
+    let options = Options { watched: has("--while-watched"), installed, data, window };
+    if !as_service {
+        return host(options, None);
+    }
+    service::run(SERVICE, move |service| {
+        std::fs::create_dir_all(&options.data)?;
+        service::print_to(&options.data.join("core.log"))?;
+        host(options, Some(service))
+    })
+}
+
+fn host(options: Options, service: Option<Service>) -> io::Result<()> {
+    let Options { watched, installed, data, window } = options;
+    let as_service = service.is_some();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     runtime.block_on(async {
         // First, because a second core must not start a second set of plugins.
-        let pipe = only_core().await?;
+        let pipe = only_core(as_service).await?;
         let (mut core, door) = Core::new();
         core.use_usb(Arc::new(WindowsUsb));
         core.ask_who_lights(Box::new(|| todays_app_runs().then(|| TODAYS_APP.to_owned())));
@@ -53,16 +97,21 @@ pub fn run() -> io::Result<()> {
             println!("{} {} starts", manifest.name, manifest.version);
             core.add_plugin(&manifest, boxed, own.display().to_string());
         }
-        tokio::spawn(listen(pipe, door));
-        core.run(async {
-            tokio::select! {
-                // Fails only when Windows has no console for us.
-                Ok(()) = tokio::signal::ctrl_c() => {}
-                () = nobody_watches(), if watched => {}
-                else => std::future::pending().await,
-            }
-        })
-        .await;
+        tokio::spawn(listen(pipe, door, window.map(Arc::new)));
+        if let Some(mut service) = service {
+            service.running()?;
+            core.run(service.stopped()).await;
+        } else {
+            core.run(async {
+                tokio::select! {
+                    // Fails only when Windows has no console for us.
+                    Ok(()) = tokio::signal::ctrl_c() => {}
+                    () = nobody_watches(), if watched => {}
+                    else => std::future::pending().await,
+                }
+            })
+            .await;
+        }
         Ok(())
     })
 }
@@ -121,10 +170,10 @@ impl Line for WindowsLine {
 }
 
 /// The first end of the pipe. Somebody who closes the window and opens it again meets the old core on its way out.
-async fn only_core() -> io::Result<NamedPipeServer> {
+async fn only_core(as_service: bool) -> io::Result<NamedPipeServer> {
     let until = Instant::now() + OLD_ONE_ENDS_WITHIN;
     loop {
-        match pipe_end(true) {
+        match pipe_end(true, as_service) {
             Ok(pipe) => return Ok(pipe),
             Err(error) if Instant::now() >= until => {
                 return Err(io::Error::other(format!("a core runs already, or its pipe is taken: {error}")));
@@ -148,24 +197,27 @@ async fn nobody_watches() {
     }
 }
 
-/// Without a list of our own, Windows lets the user who started us write to it, and nobody else but admins. A plugin
-/// in its box is somebody else. The service will need its own list and a check who the program is.
-fn pipe_end(first: bool) -> io::Result<NamedPipeServer> {
-    ServerOptions::new()
-        .first_pipe_instance(first)
-        .reject_remote_clients(true)
-        .create(format!(r"\\.\pipe\{}", cs_ipc::core::PIPE_NAME))
+/// As a normal program, Windows' own list lets the user who started us write to it, and nobody else but admins. A
+/// plugin in its box is somebody else. The service's account isn't the user's, so it needs a list of its own.
+fn pipe_end(first: bool, as_service: bool) -> io::Result<NamedPipeServer> {
+    let name = format!(r"\\.\pipe\{}", cs_ipc::core::PIPE_NAME);
+    if as_service {
+        return cs_win::window_pipe(&name, first);
+    }
+    ServerOptions::new().first_pipe_instance(first).reject_remote_clients(true).create(name)
 }
 
-async fn listen(mut pipe: NamedPipeServer, door: Door) {
+/// `window` is what a service lets in. A core that is a normal program has none, and Windows' list is its only guard.
+async fn listen(mut pipe: NamedPipeServer, door: Door, window: Option<Arc<OurWindow>>) {
     let places = Arc::new(Semaphore::new(WINDOWS));
+    let refusals = Arc::new(AtomicU32::new(0));
     loop {
-        // Never closed.
-        let Ok(place) = places.clone().acquire_owned().await else { return };
         let connected = pipe.connect().await;
+        // Looked at before anything else: the longer we wait, the likelier its number is another program's by then.
+        let asks = window.as_ref().map(|window| (window.clone(), cs_win::caller(&pipe)));
         // The next one has to be there before this one is used, or a window finds no pipe at all.
         let next = loop {
-            match pipe_end(false) {
+            match pipe_end(false, window.is_some()) {
                 Ok(next) => break next,
                 Err(error) => {
                     eprintln!("no pipe for the next window: {error}");
@@ -174,16 +226,39 @@ async fn listen(mut pipe: NamedPipeServer, door: Door) {
             }
         };
         let this = std::mem::replace(&mut pipe, next);
-        if connected.is_ok() {
-            let door = door.clone();
-            tokio::spawn(async move {
-                if let Err(error) = serve::serve(this, door).await {
-                    eprintln!("a window was cut off: {error}");
-                }
-                drop(place);
-            });
+        if connected.is_err() {
+            continue;
         }
+        // Dropping the pipe cuts off the one too many. A window tries again a second later.
+        let Ok(place) = places.clone().try_acquire_owned() else { continue };
+        let (door, refusals) = (door.clone(), refusals.clone());
+        tokio::spawn(async move {
+            // Kept until the connection ends, so that the program's number stays its own.
+            let _caller = match asks {
+                None => None,
+                Some((window, caller)) => match let_in(window, caller).await {
+                    Ok(caller) => Some(caller),
+                    Err(why) => {
+                        if refusals.fetch_add(1, Ordering::Relaxed) < REFUSALS_LOGGED {
+                            eprintln!("somebody was refused: {why}");
+                        }
+                        return;
+                    }
+                },
+            };
+            if let Err(error) = serve::serve(this, door).await {
+                eprintln!("a window was cut off: {error}");
+            }
+            drop(place);
+        });
     }
+}
+
+/// Reading a whole program takes a moment, so not on one of the two threads that everything runs on.
+async fn let_in(window: Arc<OurWindow>, caller: io::Result<Caller>) -> io::Result<Caller> {
+    let caller = caller?;
+    let check = move || caller.check(&window.program, &window.hashes).map(|()| caller);
+    tokio::task::spawn_blocking(check).await.map_err(io::Error::other)?
 }
 
 #[cfg(test)]

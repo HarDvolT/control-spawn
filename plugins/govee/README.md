@@ -21,7 +21,7 @@ Govee's list of models includes ceiling fans with lights: H1310, R1310, H1311, R
 
 The same goes for a light whose model is missing or unreadable, because it could be a fan. A model that only starts like one on the list counts as a fan too.
 
-The app has no word for "read only" yet. Such a light is reported as **unsupported**, with the reason: what it shows is passed on, and the app never sends it a change. The new window (`cs-app`) calls every unsupported lamp "Not responding", this one too.
+The app has no word for "read only" yet. Such a light is reported as **unsupported**, with the reason: what it shows is passed on, and the app never sends it a change. The new window (`cs-app`) shows that reason and what the light says it shows, and offers no switch or slider for it.
 
 A fan that is not on this list would be treated as a light. Check the list when Govee adds models.
 

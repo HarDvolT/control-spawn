@@ -435,6 +435,14 @@ mod tests {
         assert!(parse(&PHOTO.replacen('{', r#"{"new":{"field":1},"#, 1)).is_ok());
     }
 
+    /// People copy it, so it has to be right.
+    #[test]
+    fn the_example_of_the_guide_is_read() {
+        let guide = include_str!("../../../docs/rust/make-a-case.md");
+        let example = guide.split("```json").nth(1).and_then(|rest| rest.split("```").next()).unwrap();
+        assert_eq!(parse(example).unwrap().pictures().len(), 3);
+    }
+
     #[test]
     fn a_newer_schema_is_refused_with_a_sentence() {
         let newer = refused(PHOTO, r#""schema": 1"#, r#""schema": 2"#);

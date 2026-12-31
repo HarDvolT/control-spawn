@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["**.rs", "**/Cargo.toml", Cargo.lock, clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**"]
+    paths: ["**.rs", "**/Cargo.toml", "**/Cargo.lock", clippy.toml, deny.toml, rust-toolchain.toml, rustfmt.toml, "contracts/**", "docs/DESIGN-plugins.md", docs/rust/make-a-case.md, "src/ControlSpawn.Core/Ipc/PipeContract.cs", scripts/check-rust-policy.py, .github/workflows/rust.yml, "plugins/*/plugin.json", "crates/cs/template/**", "installer/rust/**", "scripts/light-test/**"]
 permissions:
   contents: read
 # A newer commit makes the older run pointless, and the machines are few.
@@ -24,9 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - name: what the window needs to build on Linux
+      - name: what the window and the fuzz targets need to build on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libssl-dev pkg-config
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -34,6 +34,11 @@ jobs:
       - name: how steady the lights are
         run: cargo test --locked -p cs-core --test lights -- --nocapture --test-threads=1 steadily
       - run: python scripts/check-rust-policy.py
+      # A project of its own, which nothing else here builds. Only that it builds: a real run takes hours.
+      - name: fuzz targets still build
+        if: runner.os == 'Linux'
+        working-directory: fuzz
+        run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
       # Our own plugins are held to the same test as anybody's. Not mihome and yeelight: they search the network as soon
       # as they start, and the test has no sandbox to stop them.
       - name: cs plugin test for our own plugins
@@ -75,10 +80,54 @@ jobs:
       - run: rustup toolchain install
       - run: cargo install cargo-deny --version 0.22.3 --locked
       - run: cargo deny --locked check advisories bans licenses sources
+  installer:
+    # The only place where the preview's installer is run.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      # The window is built as the unpacked preview is. The service and its plugins carry the C runtime in them, so that
+      # they start on a PC that has none.
+      - run: cargo build --release --locked -p cs-app
+      - run: cargo build --release --locked -p cs-core -p logitech -p mihome -p openrgb -p yeelight -p zlt
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      # For the installer's test only, and never in a setup.
+      - run: cargo build --release --locked -p cs-win --example window_probe
+      - name: build the installer, as two versions and a broken third
+        shell: pwsh
+        run: |
+          $payload = "build/out/preview"
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          Copy-Item target/release/controlspawn.exe "$payload/ControlSpawn-Preview.exe"
+          Copy-Item target/release/controlspawn-core.exe $payload
+          foreach ($plugin in "logitech", "mihome", "openrgb", "yeelight", "zlt") {
+            $folder = "$payload/plugins/com.controlspawn.$plugin"
+            New-Item -ItemType Directory -Force $folder | Out-Null
+            Copy-Item "target/release/$plugin.exe", "plugins/$plugin/plugin.json" $folder
+          }
+          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup --version=6.4.3 --no-progress -y }
+          foreach ($version in "0.0.1", "0.0.2", "0.0.3") {
+            # The third is a core that Windows can't start, to see the upgrade fall back.
+            if ($version -eq "0.0.3") { Set-Content "$payload/controlspawn-core.exe" "not a program" }
+            Set-Content "$payload/version.txt" $version
+            & $iscc /Q /DCI_BUILD "/DAppVersion=$version" installer/rust/ControlSpawnPreview.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC ended with $LASTEXITCODE" }
+          }
+      - name: install, upgrade, go back, uninstall
+        shell: powershell
+        run: ./installer/rust/Test-Installer.ps1 -Setups build/out -Probe target/release/examples/window_probe.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-logs
+          path: build/out/*.log
   window:
     # The only place where the new window meets today's service, which only runs on Windows.
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -98,15 +147,31 @@ jobs:
           }
           Copy-Item target/release/controlspawn.exe out/ControlSpawn-Preview.exe
           Copy-Item target/release/controlspawn-core.exe out/
+          Copy-Item "scripts/light-test/Light test.cmd", scripts/light-test/light-test.ps1 out/
           $service = Start-Process -PassThru -RedirectStandardOutput service.log src/ControlSpawn.Service/bin/Debug/net10.0-windows/ControlSpawn.Service.exe "--mock", "--console"
           try {
+            # It mostly takes 4 seconds, and once took more than the 20 that --check waits.
+            for ($second = 0; !([IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\controlspawn'); $second++) {
+              if ($service.HasExited) { throw "the service ended with $($service.ExitCode)" }
+              if ($second -ge 90) { throw "the service has no pipe after $second seconds" }
+              Start-Sleep 1
+            }
+            "The service took $second seconds."
             # A program without a console: only a pipe makes PowerShell wait for it and see what it says.
             foreach ($arguments in @("--check"), @("--picture", "out/live.png"), @("--picture", "out/plugins.png", "--page", "5"), @("--pretend", "--picture", "out/pretend.png")) {
               & out/ControlSpawn-Preview.exe @arguments 2>&1 | Out-Host
               if ($LASTEXITCODE -ne 0) { throw "$arguments ended with $LASTEXITCODE" }
             }
             foreach ($picture in "live", "plugins", "pretend") { if (!(Test-Path "out/$picture.png")) { throw "no $picture picture" } }
-          } finally { Stop-Process $service; Get-Content service.log -Tail 20 }
+          } finally {
+            if (!$service.HasExited) { Stop-Process $service }
+            Get-Content service.log -Tail 20
+            Get-ChildItem src/ControlSpawn.Service/bin/Debug/net10.0-windows/mock-logs -File -ErrorAction SilentlyContinue | Get-Content -Tail 20
+          }
+      # In Windows PowerShell, as on the owner's PC.
+      - name: the light test puts everything back
+        shell: powershell
+        run: scripts/light-test/test-on-github.ps1 out
       - uses: actions/upload-artifact@v4
         if: always()
         with:

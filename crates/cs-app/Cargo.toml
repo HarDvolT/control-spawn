@@ -32,6 +32,9 @@ serde_json.workspace = true
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "accessibility"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+cs-win = { path = "../cs-win" }
+
 [dev-dependencies]
 cs-core = { path = "../cs-core" }
 tokio = { workspace = true, features = ["test-util"] }

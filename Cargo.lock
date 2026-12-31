@@ -1089,6 +1089,7 @@ dependencies = [
  "cs-ipc",
  "cs-model",
  "cs-rules",
+ "cs-win",
  "image",
  "serde",
  "serde_json",
@@ -1137,10 +1138,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-fanguard"
+version = "0.0.0"
+dependencies = [
+ "cs-hw-nct67xx",
+ "cs-hw-sensors",
+ "proptest",
+]
+
+[[package]]
 name = "cs-guardian"
 version = "0.0.0"
 dependencies = [
  "cs-fan-logic",
+ "cs-fanguard",
  "cs-hw-nct67xx",
  "cs-hw-sensors",
  "proptest",
@@ -1333,8 +1344,10 @@ dependencies = [
  "cs-plugin-sdk",
  "semver",
  "serde_json",
+ "sha2",
  "tokio",
  "windows 0.101.0",
+ "windows-service",
 ]
 
 [[package]]
@@ -3948,6 +3961,8 @@ name = "openrgb"
 version = "0.1.0"
 dependencies = [
  "cs-plugin-sdk",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -6426,6 +6441,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "windows"
 version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6600,6 +6621,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a02baed928b12dbc90e3a37d1504af179d275e13427510f6bcded0607c9251a7"
 dependencies = [
  "windows-link 0.101.0",
+]
+
+[[package]]
+name = "windows-service"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
+dependencies = [
+ "bitflags 2.13.3",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

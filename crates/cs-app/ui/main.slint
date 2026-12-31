@@ -2,13 +2,14 @@ import "../assets/Geist.ttf";
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, Callout } from "parts.slint";
-import { LightingPage, EffectRow, FoundRow, LookRow } from "lighting.slint";
+import { LightingPage, EffectRow, FoundRow, LookRow, ConnectorRow } from "lighting.slint";
 import { DevicesPage, DeviceRow, PanelRow, LineRow } from "devices.slint";
 import { PluginsPage, PluginRow, FieldRow } from "plugins.slint";
 import { CoolingPage, TempRow, FanRow } from "cooling.slint";
 import { RulesPage, RuleRow } from "rules.slint";
+import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow }
+export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, ReadingRow, ChartRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool }
 export enum Link { connecting, live, pretend, core, gone } // core: only the new one answers
@@ -62,6 +63,8 @@ export component MainWindow inherits Window {
     in property <string> colours-words;
     in property <bool> colours-trouble;
     callback set-colours(bool);
+    in property <[ConnectorRow]> connectors;
+    callback save-connector(string, string);
     in-out property <int> part: -1;
     callback pick-part(int);
     callback change-effect(int);
@@ -101,10 +104,18 @@ export component MainWindow inherits Window {
     in property <string> rules-words;
     in property <string> rules-count;
     in property <string> rules-empty;
+    // Page 6, "Your PC", has no tab: it is opened from Overview and from the PC on the Devices page.
+    in property <[ReadingRow]> readings;
+    in property <int> reading;
+    in property <ChartRow> chart;
+    in property <int> range;
+    callback choose-reading(int);
+    callback choose-range(int);
     changed page => { root.turned(); }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
     private property <string> about-words: "A first look at the new Control Spawn, written in Rust. It only shows what today's app does. It changes only the devices of its own plugins, and the lights of the PC when you let it. The letters are Geist, under the SIL Open Font License.";
-    private property <bool> beside: root.page == 3 && root.known;
+    private property <bool> lighting: root.page == 3 && root.known;
+    private property <bool> beside: root.lighting || (root.page == 6 && root.known);
     changed width => { Stage.window-width = root.width; }
     changed height => { Stage.window-height = root.height; }
     private property <float> closer: root.beside ? 1 : 0;
@@ -113,7 +124,7 @@ export component MainWindow inherits Window {
     private property <bool> low: root.height < 860px;
     private property <bool> narrow: root.width < 1240px;
     // Fans and temperatures come from today's service only.
-    private property <bool> known: root.link == Link.live || root.link == Link.pretend || (root.link == Link.core && root.page != 0 && root.page != 2);
+    private property <bool> known: root.link == Link.live || root.link == Link.pretend || (root.link == Link.core && root.page != 0 && root.page != 2 && root.page != 6);
 
     Image {
         x: Stage.x;
@@ -132,7 +143,7 @@ export component MainWindow inherits Window {
         background: @linear-gradient(90deg, #0C0E16B3, #0C0E1600);
     }
 
-    if root.beside: LightingPage {
+    if root.lighting: LightingPage {
         width: 100%;
         height: 100%;
         low: root.low;
@@ -144,6 +155,8 @@ export component MainWindow inherits Window {
         colours-words: root.colours-words;
         colours-trouble: root.colours-trouble;
         set-colours(on) => { root.set-colours(on); }
+        connectors: root.connectors;
+        save-connector(which, typed) => { root.save-connector(which, typed); }
         part: root.part;
         pick(i) => { root.pick-part(i); }
         effect(i) => { root.change-effect(i); }
@@ -214,6 +227,19 @@ export component MainWindow inherits Window {
         cancel => { root.form = -1; root.form-fields = []; }
     }
 
+    if root.page == 6 && root.known: YourPcPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        narrow: root.narrow;
+        readings: root.readings;
+        picked: root.reading;
+        chart: root.chart;
+        range: root.range;
+        pick(i) => { root.choose-reading(i); }
+        choose-range(i) => { root.choose-range(i); }
+    }
+
     if root.page == 0 && root.known: Rectangle {
         if !root.low && !root.narrow: Rectangle {
             Callout {
@@ -260,7 +286,7 @@ export component MainWindow inherits Window {
             Rectangle { height: root.low ? 8px : 18px; }
             HorizontalLayout {
                 alignment: start;
-                spacing: 36px;
+                spacing: 28px;
                 VerticalLayout {
                     Label { text: root.gpu; font-size: 32px; letter-spacing: -1px; }
                     Label { text: "Graphics"; font-size: 14px; color: Look.muted; }
@@ -268,6 +294,11 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     Label { text: root.load; font-size: 32px; letter-spacing: -1px; }
                     Label { text: "Processor load"; font-size: 14px; color: Look.muted; }
+                }
+                // Beside the numbers, so the block gets no taller and stays clear of the pump's label.
+                VerticalLayout {
+                    alignment: center;
+                    Button { text: "History"; clicked => { root.page = 6; root.hint = ""; } }
                 }
             }
         }
@@ -285,7 +316,7 @@ export component MainWindow inherits Window {
                 for row in root.room: HorizontalLayout {
                     spacing: 14px;
                     accessible-role: text;
-                    accessible-label: row.name + ", " + row.value;
+                    accessible-label: row.name + ", " + row.value + (row.note != "" ? ", " + row.note : "");
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
@@ -312,7 +343,7 @@ export component MainWindow inherits Window {
                         alignment: center;
                         horizontal-stretch: 1;
                         Label { text: row.name; font-size: 16px; font-weight: 500; }
-                        if row.note != "": Label { text: row.note; font-size: 14px; color: Look.muted; }
+                        if row.note != "": Label { text: row.note; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
                     }
                     Label {
                         text: row.value;
@@ -320,6 +351,8 @@ export component MainWindow inherits Window {
                         color: row.trouble ? Look.bad : Look.muted;
                         vertical-alignment: center;
                         horizontal-stretch: 0;
+                        // A long reason beside it wraps. It may not squeeze this.
+                        min-width: self.preferred-width;
                     }
                 }
             }
