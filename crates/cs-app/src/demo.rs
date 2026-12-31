@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use cs_ipc::core::{self, Ask, Device, Field, Filled, Plugin, PluginState, Snapshot};
+use cs_ipc::core::{self, Ask, Device, Field, Filled, LightPart, Plugin, PluginState, Snapshot};
+use cs_model::control::Follows;
 use cs_model::{Battery, CapabilityKind, DeviceId, LightState, Network, PartKind, Pointer, Switch, Zone as LightZone, Zones};
 use cs_rules::{DeviceEvent, Do, Rule, SetDevice, When, WhenOver, Why};
 
@@ -13,8 +14,8 @@ use crate::state::*;
 
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
-/// What can go wrong, by the names `--state` takes.
-pub const STATES: [&str; 16] = [
+/// What can go wrong or be otherwise, by the names `--state` takes.
+pub const STATES: [&str; 17] = [
     "loading",
     "empty",
     "old",
@@ -31,6 +32,7 @@ pub const STATES: [&str; 16] = [
     "service-version",
     "plugin-stopped",
     "damaged-files",
+    "lamp-matches",
 ];
 
 /// As the core says it.
@@ -92,6 +94,18 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
         "damaged-files" => {
             if let Some(core) = &mut pc.core {
                 core.notes = DAMAGED.map(String::from).to_vec();
+            }
+        }
+        "lamp-matches" => {
+            pc.lamps = None;
+            let lamp = plugged("com.controlspawn.yeelight:pretend", "Room lamp", "Yeelight", vec![CapabilityKind::Light]);
+            let color = shows(scene).0.parse().ok();
+            let light = LightState { on: Some(true), brightness: 70.try_into().ok(), color, kelvin: None };
+            let follows = Some(Follows::Part(LightPart::Radiator));
+            let by = Some(core::By::App);
+            let lamp = lamp.map(|lamp| Device { light, follows, by, by_hand: true, ..lamp });
+            if let Some(core) = &mut pc.core {
+                core.devices.extend(lamp);
             }
         }
         _ => return None,
@@ -393,30 +407,33 @@ fn nine_rules() -> Option<Vec<SeenRule>> {
     .collect()
 }
 
+fn plugged(id: &str, name: &str, model: &str, capabilities: Vec<CapabilityKind>) -> Option<Device> {
+    id.parse().ok().map(|id| Device {
+        id,
+        name: name.into(),
+        model: Some(model.into()),
+        capabilities,
+        health: core::Health::Online,
+        reason: None,
+        light: LightState::default(),
+        wanted: LightState::default(),
+        follows: None,
+        by: None,
+        by_hand: false,
+        battery: None,
+        pointer: None,
+        network: None,
+        appliance: None,
+        switch: None,
+        zones: None,
+    })
+}
+
 fn plugins() -> Snapshot {
     let running = |id: &str, name: &str, setup| {
         id.parse().ok().map(|id| Plugin { id, name: name.into(), state: PluginState::Running, why: None, setup })
     };
-    let device = |id: &str, name: &str, model: &str, capabilities| {
-        id.parse().ok().map(|id| Device {
-            id,
-            name: name.into(),
-            model: Some(model.into()),
-            capabilities,
-            health: core::Health::Online,
-            reason: None,
-            light: LightState::default(),
-            wanted: LightState::default(),
-            by: None,
-            by_hand: false,
-            battery: None,
-            pointer: None,
-            network: None,
-            appliance: None,
-            switch: None,
-            zones: None,
-        })
-    };
+    let device = plugged;
     let desk = vec![CapabilityKind::Pointer, CapabilityKind::Battery];
     let mouse = device("com.controlspawn.logitech:pretend", "PRO X Superlight 2", "Logitech", desk).map(|mouse| Device {
         battery: Battery::new(Some(87), Some(false)).ok(),

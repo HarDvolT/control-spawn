@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use cs_ipc::core::{Device, Health, LightPart, LightsLook};
 use cs_lighting::{BadSetting, Effect, Inputs, Look, Part, PhaseClock, Point, Tuning, pace, render_at};
-use cs_model::control::Moment;
+use cs_model::control::{Follows, Moment};
 use cs_model::{DeviceId, PartKind, Rgb, Zones};
 
 use crate::places::{pieces, places};
@@ -25,6 +25,8 @@ const SLACK: Duration = Duration::from_millis(4);
 /// that goes wrong can make some lights flash.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
 const LONGEST_REST: Duration = Duration::from_secs(60);
+/// Under this, on average, the PC's lights are as good as off, and their colour is mostly rounding.
+const TOO_DARK: f64 = 16.0;
 
 #[derive(Debug, Default)]
 pub struct Lights {
@@ -187,6 +189,36 @@ impl Lights {
         let mut here = here.peekable();
         here.peek()?;
         Some(here.flat_map(|lit| &lit.pieces).map(|(_, part)| *part).collect())
+    }
+
+    /// The average colour of these lights, for a lamp that matches them. As bright as it can be, because the lamp's
+    /// brightness is its own. None when they get no colours from us now, or are dark.
+    pub fn color_of(&self, follows: Follows) -> Option<Rgb> {
+        let (mut sum, mut count) = ([0.0; 3], 0.0);
+        for lit in self.parts.values().filter(|lit| lit.here) {
+            let Some((_, colors)) = &lit.sent else { continue };
+            let mut add = |lights: &[Rgb]| {
+                for light in lights {
+                    for (sum, value) in sum.iter_mut().zip([light.r, light.g, light.b]) {
+                        *sum += f64::from(value);
+                    }
+                    count += 1.0;
+                }
+            };
+            match follows {
+                Follows::Pc => add(colors),
+                Follows::Part(which) => {
+                    let of_part = lit.pieces.iter().filter(|(_, part)| *part == which);
+                    of_part.filter_map(|(range, _)| colors.get(range.clone())).for_each(&mut add);
+                }
+            }
+        }
+        let brightest = sum.into_iter().fold(0.0, f64::max);
+        if count == 0.0 || brightest / count < TOO_DARK {
+            return None;
+        }
+        let [r, g, b] = sum.map(|sum| (sum / brightest * 255.0).round() as u8);
+        Some(Rgb { r, g, b })
     }
 
     fn forget(&mut self) {
@@ -374,6 +406,7 @@ pub(crate) mod tests {
             reason: None,
             light: LightState::default(),
             wanted: LightState::default(),
+            follows: None,
             by: None,
             by_hand: false,
             battery: None,
@@ -668,6 +701,33 @@ pub(crate) mod tests {
         lights.next(now).unwrap();
         lights.done(&id, false, now);
         assert_eq!(lights.wake_at(now), Some(now + TRY_AGAIN_AFTER));
+    }
+
+    #[test]
+    fn a_lamp_can_follow_all_of_it_or_one_part() {
+        let mut lights = Lights { memory_too: true, ..Lights::default() };
+        let (card, memory) = (Follows::Part(LightPart::GraphicsCard), Follows::Part(LightPart::Memory));
+        assert_eq!(lights.color_of(Follows::Pc), None);
+        lights.are(&[device("card", PartKind::GraphicsCard, 1), device("ram", PartKind::Memory, 3)]);
+        let paint = |color: &str, brightness| LightsLook { color: color.parse().unwrap(), brightness, ..look("Static") };
+        lights.show(Some(&paint("#0000FF", 1.0))).unwrap();
+        lights.own(&[(LightPart::GraphicsCard, paint("#FF0000", 1.0))].into()).unwrap();
+        run(&mut lights, START, Duration::from_secs(1));
+        let shows = |lights: &Lights, follows| lights.color_of(follows).map(|color| color.to_string());
+        assert_eq!(shows(&lights, card).as_deref(), Some("#FF0000"));
+        assert_eq!(shows(&lights, memory).as_deref(), Some("#0000FF"));
+        assert_eq!(shows(&lights, Follows::Pc).as_deref(), Some("#5500FF"), "three blue lights and a red one");
+        assert_eq!(shows(&lights, Follows::Part(LightPart::Pump)), None);
+
+        // The lamp's own brightness counts, so a dim PC is no dim colour. One that is dark has none.
+        lights.show(Some(&paint("#0000FF", 0.2))).unwrap();
+        run(&mut lights, START * 2, Duration::from_secs(1));
+        assert_eq!(shows(&lights, memory).as_deref(), Some("#0000FF"));
+        lights.show(Some(&look("Off"))).unwrap();
+        run(&mut lights, START * 3, Duration::from_secs(1));
+        assert_eq!(shows(&lights, memory), None);
+        lights.show(None).unwrap();
+        assert_eq!(shows(&lights, card), None, "somebody else may set them now");
     }
 
     #[test]

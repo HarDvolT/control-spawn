@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cs_ipc::core::{
-    self as wire, Answers, Ask, ConnectorLights, Field, Filled, LightPart, LightsLook, PartLook, Plug, SceneLights, SceneSave,
-    Skipped, Snapshot, Started, Tried,
+    self as wire, Answers, Ask, ConnectorLights, Field, Filled, LampMatch, LightPart, LightsLook, PartLook, Plug, SceneLights,
+    SceneSave, Skipped, Snapshot, Started, Tried,
 };
 use cs_ipc::rpc::{self, RpcError};
 use cs_model::control::{Moment, Source};
@@ -301,6 +301,7 @@ impl Core {
         loop {
             // Before the changes go out, so that what a rule asks or gives back goes with them.
             self.run_rules(self.now());
+            self.match_lamps();
             self.send_changes();
             self.look_around();
             self.set_connectors();
@@ -686,6 +687,13 @@ impl Core {
         }
     }
 
+    /// The lamps that match the PC follow what its lights were sent last.
+    fn match_lamps(&mut self) {
+        let followed = self.hub.followed().into_iter();
+        let colors = followed.filter_map(|follows| Some((follows, self.lights.color_of(follows)?))).collect();
+        self.hub.pc_shows(colors);
+    }
+
     fn send_changes(&mut self) {
         let mut sent_any = false;
         while let Some(change) = self.hub.next_change(self.now()) {
@@ -772,6 +780,7 @@ impl Core {
             // The connection said hello for itself.
             Ask::Hello { .. } => Ok(()),
             Ask::SetLight { device, set } => self.set_lamp(&device, &set, self.now()),
+            Ask::MatchLamp(LampMatch { device, follows }) => self.match_lamp(&device, follows, self.now()),
             Ask::SetLights { on, look } => self.set_lights(on, look),
             Ask::SetEveryPart(every) => self.set_every_look(every, self.now()),
             Ask::SetPart(part) => self.set_part_look(part, self.now()),

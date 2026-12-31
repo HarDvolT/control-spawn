@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use cs_model::control::{Source, Standing, Tier, Until};
+use cs_model::control::{Follows, Source, Standing, Tier, Tone, Until};
 use cs_model::{DeviceId, LightSet, LightState};
 use cs_rules::RuleId;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,16 @@ pub struct Remembered {
     pub told: LightState,
     #[serde(default, skip_serializing_if = "Waiting::is_nothing")]
     pub waiting: Waiting,
+}
+
+impl Remembered {
+    pub fn without_tone(mut self) -> Self {
+        for state in [&mut self.shows, &mut self.told] {
+            (state.color, state.kelvin) = (None, None);
+        }
+        self.waiting.tone = false;
+        self
+    }
 }
 
 /// The fields somebody asked for that the lamp never confirmed. When is not kept: after a restart it is long ago.
@@ -85,6 +95,9 @@ struct Wish {
     device: DeviceId,
     by: Who,
     want: LightSet,
+    /// It matches the PC's lights. Then `want` names no colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follows: Option<Follows>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     waiting: bool,
 }
@@ -117,10 +130,13 @@ impl Wish {
             Who::Scene(name) => Source::Scene(check_name(&name).ok().map(|()| name)?),
             Who::Rule(name) => Source::Rule(Some(name).filter(|name| is_rule(name))?),
         };
-        if *self.want.get() == LightState::default() {
-            return None;
+        let (mut want, until) = (want(self.want.get()), lasts(&source));
+        match (self.follows, want.tone) {
+            (Some(_), Some(_)) => return None,
+            (Some(follows), None) => want.tone = Some(Tone::FollowPc(follows)),
+            (None, _) if *self.want.get() == LightState::default() => return None,
+            (None, _) => {}
         }
-        let (want, until) = (want(self.want.get()), lasts(&source));
         Some(Standing { device: self.device, want, source, until, waiting: self.waiting })
     }
 
@@ -136,8 +152,12 @@ impl Wish {
             Source::Rule(name) => Who::Rule(name),
             Source::Agent(_) | Source::Alert(_) => return None,
         };
+        let follows = match standing.want.tone {
+            Some(Tone::FollowPc(follows)) => Some(follows),
+            _ => None,
+        };
         let want = LightSet::new(shown(&standing.want)).ok()?;
-        Some(Self { device: standing.device, by, want, waiting: standing.waiting })
+        Some(Self { device: standing.device, by, want, follows, waiting: standing.waiting })
     }
 }
 
@@ -214,12 +234,16 @@ mod tests {
             wish(json!("app"), json!({ "brightness": 20 })),
             wish(json!({ "scene": "Night" }), json!({ "on": false })),
             wish(json!({ "rule": "user:r1" }), json!({ "kelvin": 2700 })),
+            json!({ "device": lamp, "by": "app", "want": {}, "follows": "pc" }),
+            json!({ "device": lamp, "by": "app", "want": { "on": true }, "follows": { "part": "pump" } }),
         ];
         let bad = [
             wish(json!("app"), json!({})),
             wish(json!("app"), json!({ "brightness": 0 })),
             wish(json!("app"), json!({ "color": "#112233", "kelvin": 2700 })),
             wish(json!("app"), json!({ "on": true, "start": true })),
+            json!({ "device": lamp, "by": "app", "want": { "kelvin": 2700 }, "follows": "pc" }),
+            json!({ "device": lamp, "by": "app", "want": {}, "follows": "screen" }),
             wish(json!("fans"), json!({ "on": true })),
             wish(json!({ "alert": "x" }), json!({ "on": true })),
             wish(json!({ "rule": "lock" }), json!({ "on": true })),
@@ -252,7 +276,7 @@ mod tests {
         // Giving back takes the lamp's unusable ones along.
         let mut unused = saved.unused;
         unused.forget(&lamp.parse().unwrap());
-        assert_eq!(unused.wishes, [bad[8].clone(), json!(7)]);
+        assert_eq!(unused.wishes, [bad[10].clone(), json!(7)]);
     }
 
     #[test]

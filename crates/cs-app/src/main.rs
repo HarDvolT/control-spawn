@@ -4,7 +4,7 @@
 //! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
 //! `--state` goes with `--pretend` too and makes one thing go wrong: `loading`, `empty`, `old`, `no-service`,
 //! `no-core`, `core-waits`, `setup-cut-off`, `no-guardian`, `bios-lost`, `limit`, `sensor-lost`, `read-only`, `versions`,
-//! `service-version`, `plugin-stopped` or `damaged-files`.
+//! `service-version`, `plugin-stopped` or `damaged-files`. `lamp-matches` has a lamp of a plugin that follows the radiator.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
@@ -919,7 +919,8 @@ fn change_lamp(window: &MainWindow, shown: &Shown, device: &Device, change: Lamp
     let mut state = shown.state().clone();
     let step = undo::lamp(&state, device, &change);
     let index = match which {
-        Which::Core(device) => return shown.ask(Ask::SetLight { device, set: devices::to_core(&change) }),
+        Which::Core(_) if shown.pretends() => return window.set_hint("This is a pretend device.".into()),
+        Which::Core(device) => return shown.ask(devices::to_core(device, &change)),
         Which::Service(index) => index,
     };
     if !shown.pretends() {
@@ -1183,6 +1184,13 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
     });
     on_window(window, MainWindow::on_match_lamp, shown, |window, shown, matches: bool| {
         change(window, shown, LampChange { matches_pc: Some(matches), ..LampChange::default() });
+    });
+    on_window(window, MainWindow::on_follow_with_lamp, shown, |window, shown, chosen: i32| {
+        let all = half(window, &shown.state());
+        let picked = usize::try_from(window.get_device()).ok().and_then(|i| all.get(i));
+        let choices = picked.and_then(|device| device.panel.lamp.as_ref()).map(|lamp| &lamp.choices);
+        let follows = choices.zip(usize::try_from(chosen).ok()).and_then(|(choices, at)| choices.get(at)).copied();
+        change(window, shown, LampChange { follows, ..LampChange::default() });
     });
 }
 
@@ -1652,6 +1660,8 @@ fn put_devices(window: &MainWindow, all: &[Device], asks: bool) {
     let lines = panel.lines.iter().map(|(name, value)| LineRow { name: (*name).into(), value: value.into() });
     let lamp = panel.lamp.as_ref();
     let picked = lamp.map_or(Rgb::WARM, |l| l.colour);
+    let choices = lamp.iter().flat_map(|l| &l.choices).map(|follows| slint::SharedString::from(devices::name_of(*follows)));
+    let follows = lamp.and_then(|l| l.choices.iter().position(|follows| l.follows == Some(*follows)));
     window.set_panel(PanelRow {
         name: (&device.row.name).into(),
         says: (&panel.says).into(),
@@ -1670,6 +1680,8 @@ fn put_devices(window: &MainWindow, all: &[Device], asks: bool) {
         hue: picked.hue() as f32,
         matches: lamp.is_some_and(|l| l.matches_pc),
         can_match: lamp.is_some_and(|l| l.can_match),
+        choices: ModelRc::new(choices.collect::<VecModel<_>>()),
+        choice: follows.map_or(-1, |at| at as i32),
         can_turn_off: panel.plug.is_some(),
         asks,
         set_by: (&panel.set_by).into(),

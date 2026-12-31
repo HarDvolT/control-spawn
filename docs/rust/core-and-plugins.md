@@ -111,7 +111,8 @@ pub enum HealthState { Online, Slow, Offline, NeedsSetup, Unsupported }
 pub struct Request { pub target: DeviceId, pub want: Want, pub source: Source, pub until: Until }
 pub enum Want { Light(LightWant), Switch(bool) } // no fan and no heating: they can't be asked for this way
 pub struct LightWant { pub on: Option<bool>, pub brightness: Option<u8>, pub tone: Option<Tone> }
-pub enum Tone { Color(Rgb), Kelvin(u16), FollowPc }
+pub enum Tone { Color(Rgb), Kelvin(u16), FollowPc(Follows) }
+pub enum Follows { Pc, Part(LightPart) } // the average of all the PC's lights, or of one part
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier { Default, Scene, Automation, Alert, Hand } // the highest wins; safety isn't here, the guardian owns it
 pub enum Source { Default, Scene(String), Rule(RuleId), Agent(String), Alert(String), App, Outside }
@@ -150,6 +151,14 @@ pub trait Module: Send {
   - Every plugin with a light forgets a change it still held when a lamp counts as gone, so that only the core decides. The plugin kit can't do this or the line above for a plugin: it sees neither what waits inside it nor how old its picture of a lamp is.
 - **Over a restart of core.** Who is in control, what each lamp showed and was told, and which fields it never confirmed are kept in `core\control.json`. A lamp that the file knows counts as one that was away, so the rule above judges it. When a wish was made isn't kept: after a restart it is older than 60 s, so it is never sent again.
   - The file is written at most every 2 s, on a thread of its own, and once more when core ends. A power cut may lose the last 2 s, never the file.
+- **A lamp can match the PC**: the average of all its lights, or of one part. It is a tone like a colour, so an own colour, a scene or Give back ends it, and Undo works.
+  - Only the colour follows. The lamp's brightness stays its own, so a dim PC gives a bright colour. While the PC is dark, or something else sets its lights, the lamp keeps the colour it has.
+  - Core sends a new colour at most once a second, and none that nobody could tell from the last. That is 60 a minute, what a Yeelight bulb takes, and the lamp's plugin still holds back what is too much for it. A plugin can't name a pace of its own yet.
+  - A lamp that is off gets no colour, and the newest one as soon as it is on.
+  - A lamp that doesn't take the colour, such as one that only knows white, is tried again after 10 s at the earliest.
+  - A colour from Mi Home ends it only while the PC's lights stand still. While they move, the next step paints over it, because nobody can tell such a colour from one of ours that arrives late. Turning the lamp off or dimming it there counts as always.
+  - `control.json` keeps that a lamp matches the PC, and not its colour. After a restart it goes on, whatever colour the lamp has.
+  - A scene can't ask for it yet. In today's app Gaming, Work and Movie do. Here their lamps have a colour or a white of their own.
 - As in the platform plan, your hand outranks alerts. So an alert won't flash a lamp you set by hand.
 
 **Scenes** store requests, plus one fan mode that core sends to the guardian. Until Rust drives the fans, a scene has no fan mode. All six of today's scenes stay and show everywhere: page, tray, search and widgets.

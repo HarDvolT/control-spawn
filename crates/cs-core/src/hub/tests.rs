@@ -782,3 +782,228 @@ proptest! {
         prop_assert_eq!((shown.on, shown.brightness.map(|b| b.get())), (Some(true), Some(last)));
     }
 }
+
+const PC: Follows = Follows::Pc;
+
+impl Room {
+    fn matches(&mut self, follows: Option<Follows>) {
+        let want = self.hub.matching(&lamp(1), follows).unwrap();
+        self.hub.ask_by_hand(&lamp(1), want, self.now).unwrap();
+    }
+    fn pc(&mut self, color: &str) {
+        self.hub.pc_shows([(PC, color.parse().unwrap())].into());
+    }
+    /// What went out, after the lamp has taken it and said so.
+    fn step(&mut self) -> Option<serde_json::Value> {
+        let sent = self.next()?;
+        self.arrived();
+        let mut shows = self.device().light;
+        crate::rules::overlay(&mut shows, &light(sent.clone()));
+        self.shows(json!(shows));
+        Some(sent)
+    }
+    /// Matches the PC, which is blue, and shows it.
+    fn matching() -> Self {
+        let mut room = Self::new();
+        room.pc("#0000FF");
+        room.matches(Some(PC));
+        assert_eq!(room.step(), Some(json!({ "color": "#0000FF" })));
+        room
+    }
+}
+
+#[test]
+fn a_lamp_that_matches_the_pc_gets_one_colour_a_second_and_always_the_last() {
+    let mut room = Room::matching();
+    assert_eq!((room.device().follows, room.device().wanted.color, room.device().by), (Some(PC), None, Some(By::App)));
+    assert_eq!(room.hub.followed(), [PC].into());
+    let start = room.now;
+    let mut sent = Vec::new();
+    for tenth in 1..=100_u8 {
+        room.now = start + Duration::from_millis(100) * tenth.into();
+        room.pc(&format!("#{tenth:02X}{tenth:02X}FF"));
+        sent.extend(room.step());
+    }
+    assert_eq!(sent.len(), 10);
+    // The PC stands still from here, and nothing else wakes the core for the last step.
+    room.pc("#00FF00");
+    assert_eq!(room.next(), None);
+    room.now = room.hub.wake_at(room.now).unwrap();
+    assert_eq!(room.step(), Some(json!({ "color": "#00FF00" })));
+    room.now += S(100);
+    room.pc("#04FF04");
+    assert_eq!((room.next(), room.hub.wake_at(room.now)), (None, None), "nobody would see it");
+}
+
+#[test]
+fn a_dark_pc_leaves_a_lamp_its_colour() {
+    let mut room = Room::matching();
+    room.now += S(5);
+    room.hub.pc_shows(BTreeMap::new());
+    assert_eq!((room.next(), room.device().follows), (None, Some(PC)));
+    let mut new = Room::new();
+    new.matches(Some(PC));
+    assert_eq!(new.next(), None, "the PC has no colour yet");
+}
+
+#[test]
+fn the_brightness_of_a_lamp_that_matches_the_pc_is_the_user_s() {
+    let mut room = Room::matching();
+    room.wish(dim(20));
+    assert_eq!(room.step(), Some(json!({ "brightness": 20 })));
+    room.now += S(2);
+    room.pc("#FF0000");
+    assert_eq!(room.step(), Some(json!({ "color": "#FF0000" })));
+    assert_eq!(room.device().wanted.brightness.unwrap().get(), 20);
+}
+
+#[test]
+fn an_own_colour_a_scene_and_giving_back_end_the_matching() {
+    let mut room = Room::matching();
+    room.matches(None);
+    assert_eq!((room.device().follows, room.next()), (None, None), "it keeps the colour it has");
+    assert_eq!(room.device().wanted.color, Some("#0000FF".parse().unwrap()));
+
+    let mut room = Room::matching();
+    room.wish(set(json!({ "color": "#123456" })));
+    assert_eq!((room.device().follows, room.step()), (None, Some(json!({ "color": "#123456" }))));
+    room.now += S(10);
+    room.pc("#FF0000");
+    assert_eq!(room.next(), None);
+
+    let mut room = Room::matching();
+    room.scene("Work", &every_lamp(set(json!({ "kelvin": 3500 }))));
+    assert_eq!((room.device().follows, room.step()), (None, Some(json!({ "kelvin": 3500 }))));
+
+    let mut room = Room::matching();
+    room.give_back();
+    room.now += S(10);
+    room.pc("#FF0000");
+    assert_eq!((room.device().follows, room.next()), (None, None));
+}
+
+#[test]
+fn a_colour_from_another_app_ends_it_when_the_pc_stands_still() {
+    let mut room = Room::matching();
+    room.now += S(6);
+    room.shows(json!({ "on": true, "brightness": 50, "color": "#00FF00" }));
+    let device = room.device();
+    assert_eq!((device.follows, device.by), (None, Some(By::Outside)));
+    assert_eq!(room.next(), None);
+}
+
+#[test]
+fn a_lamp_switched_off_elsewhere_gets_no_colours_until_it_is_on() {
+    let mut room = Room::matching();
+    room.now += S(6);
+    room.shows(json!({ "on": false, "brightness": 50, "color": "#0000FF" }));
+    room.pc("#FF0000");
+    assert_eq!(room.next(), None);
+    room.now += S(6);
+    room.shows(json!({ "on": true, "brightness": 50, "color": "#0000FF" }));
+    assert_eq!(room.next(), Some(json!({ "color": "#FF0000" })));
+
+    // Off since before anybody asked, so nobody's wish says that it is off.
+    let mut room = Room::new();
+    room.shows(json!({ "on": false }));
+    room.now += S(10);
+    room.pc("#0000FF");
+    room.hub.control().give_back(&lamp(1));
+    room.matches(Some(PC));
+    assert_eq!(room.next(), None);
+}
+
+#[test]
+fn a_lamp_that_takes_no_colour_isn_t_asked_every_second() {
+    let mut room = Room::new();
+    room.pc("#0000FF");
+    room.matches(Some(PC));
+    let mut tries = 0;
+    for second in 0..60_u8 {
+        room.now += S(1);
+        room.pc(&format!("#{:02X}00FF", second * 4));
+        if let Some(change) = room.hub.next_change(room.now) {
+            tries += 1;
+            let no = Went::Wrong(RpcError::new(code::NOT_ALLOWED, "It only knows white."));
+            room.hub.done(&change, &no, room.now);
+        }
+    }
+    assert_eq!(tries, 6);
+}
+
+#[test]
+fn a_lamp_that_was_away_goes_on_matching() {
+    let mut room = Room::matching();
+    room.pc("#FF0000");
+    room.away_for(600);
+    assert_eq!(room.next(), None, "it hasn't said what it shows");
+    room.shows(json!({ "on": true, "brightness": 50, "color": "#0000FF" }));
+    assert_eq!((room.device().follows, room.step()), (Some(PC), Some(json!({ "color": "#FF0000" }))));
+
+    // Somebody gave it another colour meanwhile.
+    room.away_for(600);
+    room.shows(json!({ "on": true, "brightness": 50, "color": "#00FF00" }));
+    assert_eq!((room.device().follows, room.next()), (None, None));
+}
+
+#[test]
+fn a_step_that_the_lamp_never_confirmed_is_not_somebody_else_s_colour() {
+    let mut room = Room::matching();
+    for color in ["#4000FF", "#8000FF"] {
+        room.now += S(2);
+        room.pc(color);
+        assert_eq!(room.next(), Some(json!({ "color": color })));
+        room.arrived();
+    }
+    // The last one was lost, and what it says of the one before comes only now.
+    room.away_for(30);
+    room.shows(json!({ "on": true, "brightness": 50, "color": "#4000FF" }));
+    assert_eq!((room.device().follows, room.step()), (Some(PC), Some(json!({ "color": "#8000FF" }))));
+}
+
+#[test]
+fn matching_outlives_a_restart_and_isn_t_written_every_second() {
+    let mut room = Room::matching();
+    let kept = room.hub.kept();
+    room.now += S(5);
+    room.pc("#FF0000");
+    room.step();
+    assert_eq!(room.hub.kept(), kept);
+
+    let mut again = Room { hub: Hub::default(), now: S(1) };
+    again.hub.restore(Saved::read(kept).unwrap());
+    again.hub.add_plugin(plugin(), "Lamps".into());
+    again.add();
+    again.online();
+    again.pc("#00FF00");
+    assert_eq!(again.next(), None);
+    again.shows(json!({ "on": true, "brightness": 50, "color": "#FF0000" }));
+    assert_eq!((again.device().follows, again.next()), (Some(PC), Some(json!({ "color": "#00FF00" }))));
+}
+
+#[test]
+fn a_rule_can_have_a_lamp_match_the_pc_and_gives_it_its_colour_back() {
+    let mut room = Room::new();
+    room.pc("#0000FF");
+    let before = room.hub.stands(&lamp(1));
+    let follow = Want { tone: Some(Tone::FollowPc(PC)), ..Want::default() };
+    room.hub.control().ask(lamp(1), follow, Source::Rule("user:r".into()), Until::SourceEnds);
+    assert_eq!(room.step(), Some(json!({ "color": "#0000FF" })));
+    room.now += S(2);
+    room.pc("#00FF00");
+    room.step();
+    let set = room.hub.set_by_rules(&lamp(1));
+    room.hub.control().end(&Source::Rule("user:r".into()));
+    assert!(room.hub.rest_on(&lamp(1), &before, &set, room.now));
+    let back = json!({ "on": true, "brightness": 50, "color": "#FF0000" });
+    assert_eq!((room.next(), room.device().follows), (Some(back), None));
+}
+
+#[test]
+fn only_a_lamp_can_match_the_pc() {
+    let mut room = Room::new();
+    let capabilities = vec![CapabilityKind::Light, CapabilityKind::Switch];
+    room.heard(Event::Added { device: lamp(2), name: "Plug".into(), model: None, capabilities });
+    assert!(room.hub.matching(&lamp(2), Some(PC)).is_err());
+    assert!(room.hub.matching(&lamp(3), Some(PC)).is_err());
+}
