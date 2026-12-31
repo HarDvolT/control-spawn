@@ -136,10 +136,11 @@ fn end(world: &mut World, end: End) {
             }
         }
         End::Sleep => world.suspend(),
-        // A write that won't stick. One step sees it, then the chip is well again.
+        // The chip takes and says nothing. One step sees it, then the chip is well again. Lost writes alone are no error
+        // when the fans are at 100% already.
         End::Error => {
             world.chip.lose_next = 100;
-            world.cpu = Some(95.0);
+            world.chip.unreadable = true;
             world.step();
         }
         End::GuardCrash => {
