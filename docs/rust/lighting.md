@@ -69,6 +69,8 @@ Message 1000 has to pass two checks in core:
 
 After that the guard forgets the device, so no colour goes out before OpenRGB described it again. While OpenRGB is hidden, or somebody else has the lights, nothing is sent and the number waits, with the reason in the window.
 
+**What the message does depends on the device.** We read OpenRGB 1.1's own code for this. For the ASUS board nothing is written to the board: OpenRGB changes its own list, and saves the number in its settings on the PC. A wrong number does no harm there. About 15 other drivers send something to the device itself, among them ASRock Polychrome USB, Cooler Master, Corsair Commander Core, EVGA and Razer, and some of those devices may keep it. That is one more reason why core tries a number once and doesn't repeat it. None of these was tried.
+
 ## 3. How colours travel
 
 A frame is a request on the plugin's own pipe, `zones.colors`: the device and three bytes for each light.
@@ -129,6 +131,8 @@ Core reads OpenRGB's answers on each connection for how many devices there are, 
 - **The PC's memory gets nothing at all for now.** Core refuses every colour for it and draws none, and the Lighting page says that it keeps its own colours. A stick that is written too often can be lost, so it gets a live test of its own, after the other lights work.
 
 What stays: we rely on OpenRGB's mark, and between somebody's click and our next look, up to 2 s of colours can be saved. That limits the damage and isn't zero. Protocol 6 tells its clients about a new mode and gives devices fixed numbers. Reading it makes that gap much shorter, and a short moment still stays. That is to be weighed before the memory's test.
+
+**The mark has gaps, to be closed before other people get the new app.** In OpenRGB 1.1, 29 drivers say in their own notes that a mode saves by itself, and don't set the mark. Among them are ASRock Polychrome USB, Razer and Logitech. Core would let colours through there. The plan: a list of drivers that are known to save, kept in core. Their devices are shown and get no colours, with the reason in the window, until somebody has shown for that device that its direct mode doesn't save.
 
 Tried with a pretend OpenRGB only, never with the real one.
 
