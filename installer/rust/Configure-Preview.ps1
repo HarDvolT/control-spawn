@@ -65,11 +65,20 @@ function Get-ServiceFolder {
     throw "Refusing to touch the service $serviceName, which isn't ours ($image)."
 }
 
-function Stop-Core {
+# Stops the core, and keeps it stopped until Start-Core. A core that failed is started again by Windows after 5, 15 or 60
+# seconds. That would come in the middle of our work, and only a disabled service stays down.
+# -Leaving: for the uninstaller, which can meet a service that is marked for deletion already (1072).
+function Stop-Core([switch]$Leaving) {
     $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-    if ($service -and $service.Status -ne 'Stopped') {
-        Stop-Service -Name $serviceName
-        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+    if ($service) {
+        try { Invoke-Sc @('config', $serviceName, 'start=', 'disabled') } catch { if (!$Leaving -or $LASTEXITCODE -ne 1072) { throw } }
+        # Not Stop-Service: it gives up on a service that is just starting.
+        $clock = [Diagnostics.Stopwatch]::StartNew(); $why = ''
+        for ($service.Refresh(); $service.Status -ne 'Stopped'; $service.Refresh()) {
+            if ($clock.Elapsed.TotalSeconds -ge 60) { throw "The core service did not stop. It is $($service.Status). $why" }
+            if ($service.Status -eq 'Running') { try { $service.Stop() } catch { $why = "$_" } }
+            Start-Sleep -Milliseconds 250
+        }
     }
     # The window, a core it started and their plugins. Only what runs from our two folders.
     $ours = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$current\", 'OrdinalIgnoreCase') -or $_.Path.StartsWith("$previous\", 'OrdinalIgnoreCase')) })
@@ -117,6 +126,7 @@ function Test-Answer([string]$Folder) {
 function Start-Core([string]$Folder) {
     # Not through sc.exe: Windows PowerShell loses the quotes inside an argument.
     Set-ItemProperty $serviceKey -Name ImagePath -Value (Get-ImagePath $Folder)
+    Invoke-Sc @('config', $serviceName, 'start=', 'auto')
     $script:trouble = 'The core service did not stay running.'
     try { Start-Service -Name $serviceName } catch { Write-Warning "$_"; $script:trouble = 'The core service did not start.'; return $false }
     $until = (Get-Date).AddSeconds(60)
@@ -191,7 +201,8 @@ function Register-Core {
         # Made with its low account at once, so it is never a SYSTEM service, not even for a moment.
         Invoke-Sc @('create', $serviceName, 'binPath=', (Join-Path $current $coreExe), 'obj=', $account, 'start=', 'demand')
     }
-    Invoke-Sc @('config', $serviceName, 'obj=', $account, 'start=', 'auto', 'DisplayName=', 'Control Spawn Core (preview)')
+    # Start-Core lets it start again.
+    Invoke-Sc @('config', $serviceName, 'obj=', $account, 'start=', 'disabled', 'DisplayName=', 'Control Spawn Core (preview)')
     Invoke-Sc @('description', $serviceName, 'Control Spawn preview: runs the plugins. It has no fans.')
     Invoke-Sc @('sidtype', $serviceName, 'unrestricted')
     # Windows takes every other privilege out of the service's token.
@@ -338,7 +349,8 @@ function Install-Core {
 function Restore-Previous {
     $from = Get-ServiceFolder
     if ($null -eq $from) { throw 'The preview is not installed.' }
-    if ($from -eq $previous) { Write-Host 'This is the earlier version already.'; return }
+    # A setup that was cut off can have left it stopped.
+    if ($from -eq $previous -and (Get-Service -Name $serviceName).Status -eq 'Running') { Write-Host 'This is the earlier version already.'; return }
     foreach ($needed in $coreExe, $windowExe) {
         if (!(Test-Path -LiteralPath (Join-Path $previous $needed))) { throw 'There is no earlier version to go back to.' }
     }
@@ -347,6 +359,10 @@ function Restore-Previous {
     if (!(Start-Core $previous)) {
         $earlier = $script:trouble
         Stop-Core
+        # A setup that was cut off can have left no newer version, or half of one.
+        foreach ($needed in $coreExe, $windowExe) {
+            if (!(Test-Path -LiteralPath (Join-Path $current $needed))) { throw "The earlier version failed its check, and there is no newer one. $earlier" }
+        }
         $runs = Start-Core $current
         Assert-NoOtherCore
         if (!$runs) { throw "Neither version passed its check. Earlier: $earlier Newer: $script:trouble" }
@@ -384,20 +400,54 @@ function Assert-OurProfile([string]$Folder, [string]$Recorded) {
     if (Test-Link $full) { throw "$Folder is a link." }
 }
 
+# What a process whose owner can't be read is: 'ended', 'protected' or 'unknown'. Windows itself says which ones it
+# protects. Not by name or path, because a program can fake both.
+function Get-Hidden([int]$Id) {
+    if (!('ControlSpawn.Protection' -as [type])) {
+        Add-Type -Namespace ControlSpawn -Name Protection -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint id);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessInformation(IntPtr process, int what, out uint level, int size);
+[DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+public static string Of(uint id) {
+    // 0x1000: PROCESS_QUERY_LIMITED_INFORMATION, allowed for protected ones too. 87: there is no such process.
+    IntPtr process = OpenProcess(0x1000, false, id);
+    if (process == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? "ended" : "unknown";
+    try {
+        uint code, level;
+        // 259: still running.
+        if (GetExitCodeProcess(process, out code) && code != 259) return "ended";
+        // 7: ProcessProtectionLevelInfo. 0xFFFFFFFE: not protected.
+        return GetProcessInformation(process, 7, out level, 4) && level != 0xFFFFFFFE ? "protected" : "unknown";
+    } finally { CloseHandle(process); }
+}
+'@
+    }
+    [ControlSpawn.Protection]::Of($Id)
+}
+
 # Ends every program that runs under the service's account, wherever it lies. Stop-Core knows only our folders, and a core
-# that somebody broke into could have started something else. False when one stays.
+# that somebody broke into could have started something else. False when one stays, also when a program hides its owner:
+# a wrong alarm only leaves the folder there.
 function Stop-Account([string]$Sid) {
     if ($Sid -notmatch '^S-1-5-80(-\d+){5}$') { throw "$Sid is not a service's account." }
     # So that no program can hide its owner from us.
     [Diagnostics.Process]::EnterDebugMode()
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        $left = @(Get-CimInstance Win32_Process | Where-Object {
-            $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue
-            $owner -and $owner.Sid -eq $Sid
-        })
-        if (!$left.Count) { return $true }
-        if ($clock.Elapsed.TotalSeconds -ge 30) { Write-Warning "Still running under the service's account: $($left.Name -join ', ')."; return $false }
+        $left = @(); $hidden = @()
+        # 0 and 4 are Windows itself.
+        foreach ($process in Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -notin 0, 4 }) {
+            $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+            if ($owner -and $owner.Sid) { if ($owner.Sid -eq $Sid) { $left += $process } }
+            elseif ((Get-Hidden $process.ProcessId) -eq 'unknown') { $hidden += $process }
+        }
+        if (!$left.Count -and !$hidden.Count) { return $true }
+        if ($clock.Elapsed.TotalSeconds -ge 30) {
+            if ($left.Count) { Write-Warning "Still running under the service's account: $($left.Name -join ', ')." }
+            if ($hidden.Count) { Write-Warning "Hides who it runs as: $(@($hidden | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', ')." }
+            return $false
+        }
         foreach ($process in $left) {
             Write-Host "Ending $($process.Name) ($($process.ProcessId)), which runs under the service's account."
             Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
@@ -495,7 +545,7 @@ function Remove-Profile([string]$Sid, [bool]$Alone) {
 function Uninstall-Core {
     $sid = $null
     if ($null -ne (Get-ServiceFolder)) { $sid = Get-CoreSid }
-    Stop-Core
+    Stop-Core -Leaving
     if (Test-Path $serviceKey) {
         & "$env:SystemRoot\System32\sc.exe" delete $serviceName | Out-Host
         # 1072: marked for deletion already. Windows removes it when the last window on it closes.
@@ -525,6 +575,10 @@ try {
 } catch {
     Write-Error -ErrorRecord $_ -ErrorAction Continue
     $code = if ($_.Exception.Message.StartsWith($closeOther)) { 3 } elseif ($_.Exception.Message -eq $restartFirst) { 4 } else { 1 }
+}
+# Whatever went wrong, a service that stays behind starts with Windows again.
+if (($code -ne 0 -or $Mode -in 'Install', 'GoBack') -and (Test-Path $serviceKey) -and (Get-ItemProperty $serviceKey).Start -eq 4) {
+    try { if (Get-ServiceFolder) { Invoke-Sc @('config', $serviceName, 'start=', 'auto') } } catch { Write-Warning "$_" }
 }
 try { Stop-Transcript | Out-Null } catch { Write-Verbose 'No log to close.' }
 if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }
