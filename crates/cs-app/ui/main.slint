@@ -1,5 +1,6 @@
 import "../assets/Geist.ttf";
-import { AboutSlint, Palette } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
+import { SettingsPage, SettingsRow } from "settings.slint";
 import { Look, Stage } from "tokens.slint";
 import { Label, Glass, Tab, Option, Button, IconButton, Callout } from "parts.slint";
 import { Search, SearchRow } from "search.slint";
@@ -11,8 +12,9 @@ import { RulesPage, RuleRow, RuleFormRow } from "rules.slint";
 import { ScenesPage, SceneRow, SceneFormRow } from "scenes.slint";
 import { YourPcPage, ReadingRow, ChartRow } from "yourpc.slint";
 import { Banner, EmptyCard, Bone, Notes, BannerRow, CardRow, EmptyRow } from "health.slint";
+import { AlertsPage, AlertRow, KindRow } from "alerts.slint";
 
-export { Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
+export { AlertRow, KindRow, Look, SettingsRow, Stage, EffectRow, FoundRow, LookRow, ConnectorRow, DeviceRow, PanelRow, LineRow, PluginRow, FieldRow, TempRow, FanRow, RuleRow, RuleFormRow, SceneRow, SceneFormRow, ReadingRow, ChartRow, BannerRow, CardRow, EmptyRow, SearchRow }
 
 export struct RoomRow { icon: string, name: string, note: string, value: string, colour: color, trouble: bool, dim: bool }
 export enum Link { connecting, live, old, core, gone, differs } // core: only the new one answers
@@ -100,7 +102,7 @@ export component MainWindow inherits Window {
     in property <string> safety-title;
     in property <string> safety-words;
     in property <int> safety-mood; // 0 good, 1 unknown, 2 bad
-    in-out property <int> page; // -1 is about
+    in-out property <int> page;
     in-out property <string> hint;
     in property <bool> settled; // the lights have the colours they should have
     callback choose-scene(int);
@@ -226,21 +228,66 @@ export component MainWindow inherits Window {
     in property <int> range;
     callback choose-reading(int);
     callback choose-range(int);
-    changed page => { root.details = false; root.turned(); }
+    // Page 7, "Your scenes", has none either: it is opened from the scene buttons.
+    // Page 8 is the bell's. It has no tab either, and it works while nobody answers.
+    in property <[AlertRow]> alerts;
+    in property <[AlertRow]> lately;
+    in property <string> calm;
+    in property <string> memory;
+    in property <[KindRow]> kinds;
+    in property <string> notice-words;
+    in property <int> wrong; // how many things are wrong now
+    in property <bool> danger;
+    in property <string> bell-name: "Alerts";
+    callback mute(int, bool);
+    callback tick();
+    // Page 9, the settings and About. No tab either, and it works while nobody answers.
+    in property <SettingsRow> settings;
+    in-out property <int> settings-view; // 0 the settings, 1 About
+    in-out property <int> licence: -1; // the one whose text shows, or none
+    in property <[string]> licences;
+    in property <[string]> paragraphs;
+    in property <string> version;
+    in property <string> about-words;
+    in property <string> not-inside;
+    callback set-fahrenheit(bool);
+    callback set-motion(int);
+    callback set-tray(bool);
+    callback set-start(bool);
+    callback open-data();
+    callback read-licence(int);
+    function open-settings(view: int) {
+        root.hint = "";
+        root.form = -1;
+        root.form-fields = [];
+        root.settings-view = view;
+        root.licence = -1;
+        root.go-to(9);
+    }
+    // Times on the alerts pass also when no news comes.
+    Timer { interval: 1s; running: true; triggered => { root.tick(); } }
+    private property <int> before; // where the bell was pressed
+    private property <length> alerts-width: root.width < 1240px ? 420px : 460px;
+    changed page => {
+        if (root.page != 8 && root.page != 9) { root.before = root.page; }
+        root.details = false;
+        root.turned();
+    }
     private property <[string]> pages: ["Overview", "Devices", "Cooling", "Lighting", "Rules", "Plugins"];
-    private property <string> about-words: "A first look at the new Control Spawn, written in Rust. It only shows what today's app does. It changes only the devices of its own plugins, and the lights of the PC when you let it. The letters are Geist, under the SIL Open Font License.";
     private property <bool> lighting: root.page == 3 && root.known;
-    private property <bool> beside: root.lighting || (root.page == 6 && root.known);
+    private property <bool> own: root.page == 8 || root.page == 9; // the bell's and the settings' need nobody
+    private property <bool> beside: root.lighting || (root.page == 6 && root.known) || root.own;
     changed width => { Stage.window-width = root.width; }
     changed height => { Stage.window-height = root.height; }
     private property <float> closer: root.beside ? 1 : 0;
-    animate closer { duration: 500ms; easing: ease-in-out; }
+    animate closer { duration: Look.still ? 0ms : 500ms; easing: ease-in-out; }
     changed closer => { Stage.closer = root.closer; }
     private property <bool> low: root.height < 860px;
     private property <bool> narrow: root.width < 1240px;
     // Fans and temperatures come from today's service only.
     private property <bool> known: root.link == Link.live || root.link == Link.old || (root.core && (root.link == Link.core || root.link == Link.differs) && root.page != 0 && root.page != 2 && root.page != 6);
-    private property <bool> warned: root.banner.title != "" && root.known && root.page >= 0;
+    // The bell's page says it itself.
+    private property <bool> warned: root.banner.title != "" && (root.known || root.page == 9) && root.page != 8;
     // Where the panels of a page start.
     private property <length> top: root.warned ? 124px : root.low ? 84px : 104px;
     private property <bool> old: root.seen != "";
@@ -251,6 +298,13 @@ export component MainWindow inherits Window {
     key-pressed(event) => {
         if (event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K")) { root.open-search(); return accept; }
         if (event.modifiers.control && !event.modifiers.alt && (event.text == "z" || event.text == "Z") && root.undo != "") { root.take-back(); return accept; }
+        if (event.text == Key.Escape && root.page == 8) { root.go-to(root.before); return accept; }
+        if (event.text == Key.Escape && root.page == 9) {
+            if (root.licence >= 0) { root.licence = -1; keys.focus(); }
+            else if (root.settings-view == 1) { root.settings-view = 0; keys.focus(); }
+            else { root.go-to(root.before); }
+            return accept;
+        }
         reject
     }
 
@@ -533,7 +587,7 @@ export component MainWindow inherits Window {
                             background: row.icon == "lamp" ? row.colour : #FFFFFF1A;
                             drop-shadow-color: row.icon == "lamp" ? row.colour.with-alpha(70%) : transparent;
                             drop-shadow-blur: 18px;
-                            animate background { duration: 600ms; }
+                            animate background { duration: Look.slow; }
                             if row.icon == "lamp": Rectangle {
                                 border-radius: parent.border-radius;
                                 background: @radial-gradient(circle, #FFFFFF52 0%, #FFFFFF00 70%);
@@ -640,8 +694,51 @@ export component MainWindow inherits Window {
         }
     }
 
+    if root.page == 8: AlertsPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        top: root.top;
+        panel-width: root.alerts-width;
+        current: root.alerts;
+        calm: root.calm;
+        lately: root.lately;
+        memory: root.memory;
+        kinds: root.kinds;
+        notice-words: root.notice-words;
+        open-page(i) => { root.go-to(i); }
+        mute(kind, off) => { root.mute(kind, off); }
+    }
+
+    if root.page == 9: SettingsPage {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        top: root.top;
+        panel-width: root.alerts-width;
+        settings: root.settings;
+        kinds: root.kinds;
+        notice-words: root.notice-words;
+        view: root.settings-view;
+        licence: root.licence;
+        licences: root.licences;
+        paragraphs: root.paragraphs;
+        version: root.version;
+        about-words: root.about-words;
+        not-inside: root.not-inside;
+        set-fahrenheit(on) => { root.set-fahrenheit(on); }
+        set-motion(i) => { root.set-motion(i); }
+        set-tray(on) => { root.set-tray(on); }
+        set-start(on) => { root.set-start(on); }
+        open-data => { root.open-data(); }
+        mute(kind, off) => { root.mute(kind, off); }
+        // The button that was pressed goes away with its view, and would take the keyboard with it.
+        show-view(to) => { keys.focus(); root.settings-view = to; }
+        read-licence(i) => { keys.focus(); root.read-licence(i); }
+    }
+
     // Loading: nothing for 300 ms, then grey shapes where the page will be. No numbers.
-    if root.link == Link.connecting && root.slow && root.page >= 0: Rectangle {
+    if root.link == Link.connecting && root.slow && !root.own: Rectangle {
         accessible-role: text;
         accessible-label: "Looking for your PC";
         Label { x: (parent.width - self.width) / 2; y: 84px; text: "Looking for your PC"; color: Look.soft; }
@@ -692,7 +789,7 @@ export component MainWindow inherits Window {
             background: about-touch.has-hover ? #FFFFFF0F : transparent;
             accessible-role: button;
             accessible-label: "About Control Spawn";
-            accessible-action-default => { root.page = -1; }
+            accessible-action-default => { root.open-settings(1); }
             brand := HorizontalLayout {
             x: 8px;
             spacing: 12px;
@@ -701,18 +798,68 @@ export component MainWindow inherits Window {
             }
             about-focus := FocusScope {
                 key-pressed(event) => {
-                    if (event.text == Key.Return || event.text == " ") { root.page = -1; return accept; }
+                    if (event.text == Key.Return || event.text == " ") { root.open-settings(1); return accept; }
                     reject
                 }
                 if about-focus.has-focus: Rectangle { border-radius: 12px; border-width: 2px; border-color: #fff; }
             }
-            about-touch := TouchArea { mouse-cursor: pointer; clicked => { root.page = -1; } }
+            about-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(1); } }
         }
         IconButton {
             x: about-us.x + about-us.width + 4px;
             name: "Search, Control and K";
             icon: @image-url("icons/search.svg");
             clicked => { root.open-search(); }
+        }
+        bell := Rectangle {
+            x: about-us.x + about-us.width + 52px;
+            width: 44px;
+            border-radius: 12px;
+            background: root.page == 8 ? Look.fill : transparent;
+            IconButton {
+                name: root.bell-name;
+                icon: @image-url("icons/bell.svg");
+                clicked => {
+                    root.hint = "";
+                    // As with the tabs, a half filled form doesn't stay around.
+                    root.form = -1;
+                    root.form-fields = [];
+                    root.go-to(root.page == 8 ? root.before : 8);
+                }
+            }
+            // How many are wrong. The button's name says it in words.
+            if root.wrong > 0: Rectangle {
+                x: parent.width - self.width - 2px;
+                y: 2px;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: root.danger ? Look.bad : Look.warn;
+                Label {
+                    width: 100%;
+                    height: 100%;
+                    text: root.wrong > 9 ? "9+" : "" + root.wrong;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Look.on-white;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: clip;
+                }
+            }
+        }
+        Rectangle {
+            x: about-us.x + about-us.width + 100px;
+            width: 44px;
+            border-radius: 12px;
+            background: root.page == 9 ? Look.fill : transparent;
+            IconButton {
+                name: "Settings";
+                icon: @image-url("icons/settings.svg");
+                clicked => {
+                    if (root.page == 9) { root.go-to(root.before); } else { root.open-settings(0); }
+                }
+            }
         }
         HorizontalLayout {
             x: (parent.width - self.width) / 2;
@@ -747,8 +894,8 @@ export component MainWindow inherits Window {
         }
     }
 
-    // About, and what to do when there is nothing to show
-    if root.page < 0 || (!root.known && root.link != Link.connecting): Glass {
+    // What to do when there is nothing to show
+    if !root.known && root.link != Link.connecting && !root.own: Glass {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 500px; // three buttons on one line
@@ -757,36 +904,34 @@ export component MainWindow inherits Window {
             padding: 32px;
             spacing: 12px;
             Label {
-                text: root.page < 0 ? "Control Spawn preview" : root.card.title;
+                text: root.card.title;
                 font-size: 24px;
                 font-weight: 500;
                 wrap: word-wrap;
                 overflow: clip;
             }
             Label {
-                text: root.page < 0 ? root.about-words : root.card.words;
+                text: root.card.words;
                 font-size: 16px;
                 color: Look.soft;
                 wrap: word-wrap;
                 overflow: clip;
             }
-            if root.page >= 0 && root.card.more != "": Label {
+            if root.card.more != "": Label {
                 text: root.card.more;
                 font-size: 16px;
                 color: Look.soft;
                 wrap: word-wrap;
                 overflow: clip;
             }
-            // Slint's licence asks for this.
-            if root.page < 0: HorizontalLayout { alignment: start; AboutSlint { width: 150px; height: 90px; } }
-            if root.page >= 0 && root.details: Label { text: root.card.details; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
+            if root.details: Label { text: root.card.details; font-size: 14px; color: Look.muted; wrap: word-wrap; overflow: clip; }
             // On a line of its own: a fourth button doesn't fit beside the others.
             if root.page == 0 && root.card.lights: HorizontalLayout {
                 alignment: start;
                 padding-top: 12px;
                 Button { text: "Go to Lighting"; main: true; clicked => { root.go-to(3); } }
             }
-            if root.page >= 0: HorizontalLayout {
+            HorizontalLayout {
                 alignment: start;
                 padding-top: 12px;
                 spacing: 10px;
@@ -805,7 +950,7 @@ export component MainWindow inherits Window {
 
     // Ten seconds, by the clock in undo.rs. Beside a panel at the right, never over it.
     if root.undo != "": Glass {
-        x: root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
+        x: root.own ? max(32px, root.width - root.alerts-width - 48px - self.width) : root.page == 0 && root.known ? root.width - self.width - 32px : root.page == 3 || (root.page == 1 && root.device >= 0) ? root.width - self.width - 388px : (root.width - self.width) / 2;
         // Above the card that says what is wrong, where the scenes are below it.
         y: root.page == 0 && !root.known ? 80px : root.page == 7 ? root.height - self.height - 16px : root.height - 124px - 16px - self.height;
         width: 440px;

@@ -12,7 +12,10 @@ export global Look {
     out property <color> ok: #7FE0A8;
     out property <color> warn: #FFB03B;
     out property <color> bad: #FFB3A8;
-    out property <duration> quick: 200ms;
+    // Less motion: the window sets it, from Windows or from the user's own choice. Then nothing glides.
+    in-out property <bool> still;
+    out property <duration> quick: root.still ? 0ms : 200ms;
+    out property <duration> slow: root.still ? 0ms : 600ms;
 }
 
 // Where the picture is drawn in the window, for the glass over it and the marks on it. Its own size is 1440 by 1040.

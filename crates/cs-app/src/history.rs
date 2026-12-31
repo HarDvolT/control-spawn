@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::health;
+use crate::scale::Scale;
 use crate::state::State;
 use crate::view::{NO_READING, rpm};
 
@@ -73,9 +74,9 @@ impl Unit {
         })
     }
 
-    fn words(self, value: f64) -> String {
+    fn words(self, value: f64, scale: Scale) -> String {
         match self {
-            Unit::Degrees => format!("{value:.0} °C"),
+            Unit::Degrees => scale.long(value),
             Unit::Percent => format!("{value:.0}%"),
             Unit::Rpm => rpm(value),
             // A quiet network still shows that something moves.
@@ -457,10 +458,11 @@ pub fn page(state: &State, wanted: Reading, range: Range) -> Page {
     let picked = all.iter().position(|(reading, ..)| *reading == wanted).unwrap_or(0);
     let seen = health::seen_at(state);
     let old = seen.map(|at| (at, state.timestamp.as_str()));
-    let chart = all.get(picked).map(|(reading, name, now)| chart(&state.history, *reading, name, *now, range, old));
+    let scale = state.scale;
+    let chart = all.get(picked).map(|(reading, name, now)| chart(&state.history, *reading, name, *now, range, old, scale));
     let choices = all.into_iter().map(|(reading, name, value)| {
         let value = value.map_or(NO_READING.into(), |v| {
-            let words = reading.unit().words(v);
+            let words = reading.unit().words(v, scale);
             seen.map_or_else(|| words.clone(), |at| format!("{words} at {at}"))
         });
         Choice { reading, name, value }
@@ -479,7 +481,15 @@ fn clock_before(timestamp: &str, back: i64) -> Option<String> {
 
 /// `old` is when the last message came, as words and as the service wrote it, if that was a while ago. The chart then
 /// ends there and not now.
-fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, range: Range, old: Option<(&str, &str)>) -> Chart {
+fn chart(
+    history: &History,
+    reading: Reading,
+    name: &str,
+    now: Option<f64>,
+    range: Range,
+    old: Option<(&str, &str)>,
+    scale: Scale,
+) -> Chart {
     let unit = reading.unit();
     let seen = old.map(|(at, _)| at);
     let (from, middle) = match seen {
@@ -492,11 +502,11 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
         Some(at) if seconds < 60 => format!("at {at}"),
         Some(at) => format!("{} before {at}", duration(seconds)),
     };
-    let said = now.map_or(format!("{when}: no reading"), |v| format!("{when} {}", unit.words(v)));
+    let said = now.map_or(format!("{when}: no reading"), |v| format!("{when} {}", unit.words(v, scale)));
     // Old news has no room for the time on the line. It is under the chart's right end, and in the banner.
     let shown = match old {
         None => said.clone(),
-        Some(_) => now.map_or(NO_READING.into(), |v| unit.words(v)),
+        Some(_) => now.map_or(NO_READING.into(), |v| unit.words(v, scale)),
     };
     let mut chart = Chart {
         name: name.into(),
@@ -541,8 +551,8 @@ fn chart(history: &History, reading: Reading, name: &str, now: Option<f64>, rang
 
     chart.high_at = level(high);
     chart.low_at = level(low);
-    chart.high_mark = unit.words(high);
-    let low_mark = unit.words(low);
+    chart.high_mark = unit.words(high, scale);
+    let low_mark = unit.words(low, scale);
     if low_mark != chart.high_mark {
         chart.low_mark = low_mark.clone();
     }
@@ -702,6 +712,22 @@ mod tests {
             page.chart.spoken,
             "Processor temperature, last 30 minutes. Now: no reading. Nothing was read in the last 30 minutes."
         );
+    }
+
+    #[test]
+    fn fahrenheit_is_in_every_word_of_the_chart() {
+        let mut state = pc(HOUR, 2, &[(1, Some(40.0)), (2, Some(50.0))]);
+        state.system.cpu_temp = Some(50.0);
+        let celsius = cpu(&state, Range::HalfHour);
+        state.scale = Scale::Fahrenheit;
+        let shown = page(&state, Reading::CpuTemp, Range::HalfHour);
+        assert_eq!(shown.choices[0].value, "122 °F");
+        let chart = shown.chart;
+        assert_eq!((chart.high_mark.as_str(), chart.low_mark.as_str()), ("122 °F", "104 °F"));
+        assert_eq!(chart.path, celsius.path, "the same line");
+        for words in [chart.now, chart.highest, chart.lowest, chart.spoken] {
+            assert!(words.contains("°F") && !words.contains("°C"), "{words}");
+        }
     }
 
     #[test]

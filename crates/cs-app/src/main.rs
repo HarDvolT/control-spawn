@@ -7,10 +7,17 @@
 //! `service-version`, `plugin-stopped` or `damaged-files`.
 //! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
 //! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
+//! `--page 8` is the bell's page. With `--pretend`, `--past` gives it a made-up past, and `--state` also takes
+//! `fan-stopped`, `device-silent` and `trouble`. `--mute fans,heat` shows those Windows notices switched off, for this
+//! run only.
 //! `--search <words>` opens the search with that typed. `--undo` goes with `--pretend` and makes one change that can be
 //! taken back: `scene`, `look`, `follow` or `lamp`. `--rule` goes with `--pretend` too and opens the form for the rule in
 //! that row of the Rules page, or with `-1` for a new one. `--page 7` is "Your scenes", and `--edit-scene` opens its form in
 //! the same way. `--scenes <count>` adds that many to those of the pretend core.
+//! `--page 9` is the settings. `--degrees celsius` or `fahrenheit` and `--motion less` or `full` choose for this run only,
+//! and nothing is saved then. `--about` opens About, and `--licence 0` or `1` one of its texts. With `--pretend`,
+//! `--settings-state` takes `damaged`, `unsaved`, `tray`, `start-on`, `start-refused`, `no-start` or `windows-still`,
+//! several with commas between them.
 //! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
 //! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -22,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use cs_app::alerts::{self, KINDS, Severity};
 use cs_app::cooling::{self, Cooling};
 use cs_app::core;
 use cs_app::demo;
@@ -29,15 +37,18 @@ use cs_app::devices::{self, Device, LampChange, Which};
 use cs_app::health::{self, Action, CoreLink, DEVICES, LIGHTING, Service, YOUR_PC};
 use cs_app::history::{self, History, RANGES, Range, Reading};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PART_NAMES, PARTS};
+use cs_app::notices::{self, Muted, Notifier};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
 use cs_app::rule_form::{ACTS, DOES, Draft, ENDS, TRIGGERS};
 use cs_app::rules;
+use cs_app::scale::Scale;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::scene_form::{self, Takes};
 use cs_app::scenes;
 use cs_app::search::{self, Go};
 use cs_app::service::{self, News};
+use cs_app::settings::{self, Autostart, Facts, PretendAutostart, SETTINGS, Settings};
 use cs_app::start;
 use cs_app::state::{Clock, State};
 use cs_app::undo::{self, Undo};
@@ -45,6 +56,9 @@ use cs_app::view::{self, Home, Icon, Mood};
 use cs_ipc::core::{Ask, ClosedNote, Filled, Plug, PluginState, RuleName, RuleSave, SceneName, Snapshot, UndoStep};
 use cs_model::DeviceId;
 use cs_rules::{Rule, RuleId};
+#[cfg(windows)]
+use cs_win::motion::less_motion as windows_less;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -54,9 +68,9 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, LineRow, Link,
-    LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow, SceneRow, SearchRow,
-    Stage, TempRow,
+    AlertRow, BannerRow, CardRow, ChartRow, ConnectorRow, DeviceRow, EffectRow, EmptyRow, FanRow, FieldRow, FoundRow, KindRow,
+    LineRow, Link, Look, LookRow, MainWindow, PanelRow, PluginRow, ReadingRow, RoomRow, RuleFormRow, RuleRow, SceneFormRow,
+    SceneRow, SearchRow, SettingsRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -90,7 +104,16 @@ fn main() -> ExitCode {
             history: after("--history"),
             state: after("--state"),
             undo: after("--undo"),
+            past: has("--past"),
         });
+        let chosen = Chosen {
+            mute: after("--mute"),
+            degrees: after("--degrees"),
+            motion: after("--motion"),
+            about: has("--about"),
+            licence: after("--licence").and_then(|p| p.parse().ok()),
+            state: after("--settings-state"),
+        };
         // Without words after it, the search opens empty.
         let search = has("--search").then(|| after("--search").filter(|w| !w.starts_with("--")).unwrap_or_default());
         let reading = after("--reading").and_then(|r| Reading::parse(&r)).unwrap_or_default();
@@ -98,11 +121,11 @@ fn main() -> ExitCode {
         open(
             pretend,
             (reading, range),
-            after("--picture"),
-            after("--size"),
+            (after("--picture"), after("--size")),
             (after("--page").and_then(|p| p.parse().ok()).unwrap_or(0), has("--desk")),
             after("--scene"),
             search,
+            chosen,
         )
     };
     match done {
@@ -176,26 +199,117 @@ struct Pretend {
     state: Option<String>,
     /// A change to show the line of the undo for.
     undo: Option<String>,
+    /// Made-up troubles that have passed, for the bell.
+    past: bool,
+}
+
+/// What the command line asks of the settings.
+struct Chosen {
+    /// The notices switched off for this run.
+    mute: Option<String>,
+    degrees: Option<String>,
+    motion: Option<String>,
+    about: bool,
+    licence: Option<i32>,
+    /// What only the pretend PC can be asked to show.
+    state: Option<String>,
+}
+
+/// The settings as the window has them now.
+#[derive(Default)]
+struct Own {
+    /// The `still` of the facts is what the window and the lights go by.
+    facts: Facts,
+    /// Where they are saved, when they are.
+    file: Option<std::path::PathBuf>,
+    autostart: Option<Box<dyn Autostart>>,
+}
+
+/// Only Windows can be asked.
+#[cfg(not(windows))]
+fn windows_less() -> Option<bool> {
+    None
+}
+
+/// Reads the settings and takes what the command line chose over them.
+fn own_settings(pretend: bool, chosen: &Chosen) -> Result<Own, Failed> {
+    let mut own = Own::default();
+    own.facts.pretend = pretend;
+    // The pretend PC has its own Windows.
+    own.facts.windows_less = if pretend { Some(false) } else { windows_less() };
+    if let Some(file) = settings::file().filter(|_| !pretend) {
+        (own.facts.settings, own.facts.unreadable) = settings::load(&file);
+        // What holds for one run only is never written down.
+        own.file = (chosen.degrees.is_none() && chosen.motion.is_none()).then_some(file);
+    }
+    if let Some(degrees) = &chosen.degrees {
+        own.facts.settings.scale = Scale::parse(degrees).ok_or("--degrees takes celsius or fahrenheit")?;
+    }
+    own.facts.settings.less_motion = match chosen.motion.as_deref() {
+        None => own.facts.settings.less_motion,
+        Some("less") => Some(true),
+        Some("full") => Some(false),
+        Some(_) => return Err("--motion takes less or full".into()),
+    };
+    if pretend {
+        let (mut on, mut refuses, mut none) = (false, false, false);
+        for name in chosen.state.iter().flat_map(|names| names.split(',')) {
+            match name {
+                "damaged" => own.facts.unreadable = true,
+                "unsaved" => own.facts.unsaved = true,
+                "tray" => own.facts.tray = true,
+                "start-on" => on = true,
+                "start-refused" => (refuses, own.facts.start_refused) = (true, true),
+                "no-start" => none = true,
+                "windows-still" => own.facts.windows_less = Some(true),
+                _ => {
+                    let all = "damaged, unsaved, tray, start-on, start-refused, no-start, windows-still";
+                    return Err(format!("--settings-state takes: {all}").into());
+                }
+            }
+        }
+        if !none {
+            own.autostart = Some(Box::new(PretendAutostart::new(on, refuses)));
+        }
+    }
+    Ok(own)
 }
 
 fn open(
     pretend: Option<Pretend>,
     chart: (Reading, Range),
-    picture: Option<String>,
-    size: Option<String>,
+    (picture, size): (Option<String>, Option<String>),
     (page, desk): (i32, bool),
     scene: Option<String>,
     search: Option<String>,
+    chosen: Chosen,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
+    // Only the real PC, and not while a picture is taken, reads the switches' file and sends notices.
+    let real = pretend.is_none() && picture.is_none();
+    let mutes = notices::file().filter(|_| pretend.is_none() && chosen.mute.is_none());
+    let muted = match &chosen.mute {
+        Some(names) => Muted::parse(names),
+        None => mutes.as_deref().map(Muted::load).unwrap_or_default(),
+    };
+    let own = own_settings(pretend.is_some(), &chosen)?;
     // The plug is in the room, whatever else was asked for. Set before anything is drawn, so the picture waits for it.
     let plug = pretend.as_ref().is_some_and(|p| p.plug);
-    window.set_page(if plug { DEVICES } else { page });
+    let about = chosen.about || chosen.licence.is_some();
+    window.set_page(if plug {
+        DEVICES
+    } else if about {
+        SETTINGS
+    } else {
+        page
+    });
+    window.set_settings_view(i32::from(about));
     window.set_desk(desk && !plug);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
     let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
+    let still = Arc::new(AtomicBool::default());
     let shown = Arc::new(Shown {
         state: Mutex::new(State { service: Service::Loading, ..State::default() }),
         core: Mutex::default(),
@@ -204,11 +318,17 @@ fn open(
         pretends: AtomicBool::default(),
         asking: Mutex::default(),
         chart: Mutex::new(chart),
-        lights: lights(window.as_weak())?,
+        lights: lights(window.as_weak(), still.clone())?,
+        still,
+        own: Mutex::new(own),
         hits: Mutex::default(),
         undo: Mutex::default(),
         // A picture can take a while on a busy machine, and its line should still be there.
         holds_undo: picture.is_some(),
+        bell: Mutex::new(Bell { log: alerts::Log::default(), muted, failed: false }),
+        notifier: notices::windows().filter(|_| real),
+        mutes,
+        opened: Instant::now(),
         draft: Mutex::default(),
         scene_draft: Mutex::default(),
         asking_rule: Mutex::default(),
@@ -233,10 +353,28 @@ fn open(
     listen_to_scenes(&window, &shown);
     listen_to_notes(&window, &shown);
     listen_to_your_pc(&window, &shown);
+    listen_to_alerts(&window, &shown);
+    listen_to_settings(&window, &shown);
+    listen_to_front(&window, &shown);
+    // Before the first picture, and before anybody answers: the settings need nobody.
+    shown.apply_motion(&window);
+    shown.put_settings(&window, &shown.state());
+    if let Some(licence) = chosen.licence {
+        window.invoke_read_licence(licence);
+    }
     // Ends the core when the window ends, whichever way that is.
     let core: Rc<RefCell<Option<Child>>> = Rc::default();
     if let Some(Pretend {
-        form, rules: count, rule, scenes: more, edit_scene, history: kept, state: wrong, undo: change, ..
+        form,
+        rules: count,
+        rule,
+        scenes: more,
+        edit_scene,
+        history: kept,
+        state: wrong,
+        undo: change,
+        past,
+        ..
     }) = pretend
     {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
@@ -246,6 +384,11 @@ fn open(
             let state =
                 demo::in_state(&wrong, chosen).ok_or_else(|| format!("--state takes one of: {}", demo::STATES.join(", ")))?;
             shown.show(&window, state);
+        }
+        if past {
+            let now = shown.clock();
+            shown.bell().log.pretend(now);
+            shown.put_alerts(&window, &shown.state());
         }
         if let Some(kept) = kept {
             let mut state = shown.state().clone();
@@ -352,16 +495,33 @@ struct Shown {
     /// What the chart on "Your PC" is about, and how far back it goes.
     chart: Mutex<(Reading, Range)>,
     lights: mpsc::Sender<Wish>,
+    /// Less motion: the lights jump to their colours. The thread that draws them reads it.
+    still: Arc<AtomicBool>,
+    own: Mutex<Own>,
     /// The rows of the open search.
     hits: Mutex<Vec<search::Entry>>,
     undo: Mutex<Undo>,
     holds_undo: bool,
+    bell: Mutex<Bell>,
+    /// Who sends the Windows notices. None for a pretend PC and for a picture.
+    notifier: Option<Box<dyn Notifier>>,
+    /// Where the notices' switches are kept, when they are.
+    mutes: Option<std::path::PathBuf>,
+    opened: Instant,
     /// The rule that is being made or changed.
     draft: Mutex<Option<Draft>>,
     /// The scene that is being made or changed.
     scene_draft: Mutex<Option<scene_form::Draft>>,
     /// The rule in the list that "Delete this rule?" is asked about. By its id: the list can change meanwhile.
     asking_rule: Mutex<Option<RuleId>>,
+}
+
+/// What the bell remembers while the window is open.
+struct Bell {
+    log: alerts::Log,
+    muted: Muted,
+    /// Windows didn't take the last notice.
+    failed: bool,
 }
 
 /// A picture and the colours of its lights.
@@ -383,6 +543,7 @@ impl Shown {
             state.clock = Some(Clock::now());
             lighting::use_core(&mut state);
         }
+        state.scale = self.scale();
         put_plugins(window, &state);
         put(window, view::home(&state));
         window.set_link(match health::link(&state) {
@@ -402,6 +563,7 @@ impl Shown {
             window.set_notes(list);
         }
         put_look(window, &state);
+        self.ring(&state);
         self.draw(window, &state);
         *self.state() = state;
         if window.get_searching() {
@@ -455,7 +617,7 @@ impl Shown {
             }
             asking.clone()
         };
-        put_rules(window, page, asked.as_ref());
+        put_rules(window, page, asked.as_ref(), state.scale);
     }
 
     /// Nothing while no rule is being made. Without the core it stays, with the last list there was.
@@ -557,6 +719,124 @@ impl Shown {
         let _ = self.lights.send(Wish { things, room, colours });
         put_health(window, state);
         self.put_your_pc(window, state);
+        self.put_alerts(window, state);
+        if window.get_page() == SETTINGS {
+            self.put_settings(window, state);
+        }
+    }
+
+    fn put_settings(&self, window: &MainWindow, state: &State) {
+        let page = settings::page(&self.own().facts, state);
+        window.set_settings(SettingsRow {
+            fahrenheit: page.fahrenheit,
+            celsius_says: page.celsius_says.into(),
+            fahrenheit_says: page.fahrenheit_says.into(),
+            sample: page.sample.into(),
+            motion: page.motion,
+            motion_words: page.motion_words.into(),
+            tray_on: page.tray_on,
+            tray_can: page.tray_can,
+            tray_words: page.tray_words.into(),
+            start_on: page.start_on,
+            start_can: page.start_can,
+            start_words: page.start_words.into(),
+            file: page.file.into(),
+        });
+    }
+
+    /// Tells the window and the lights whether to hold still.
+    fn apply_motion(&self, window: &MainWindow) {
+        let still = self.own().facts.still();
+        self.still.store(still, Ordering::Relaxed);
+        window.global::<Look>().set_still(still);
+    }
+
+    /// Windows' wish can change while the window is open. The pretend PC's stays as it was made.
+    fn ask_windows(&self, window: &MainWindow) {
+        {
+            let mut own = self.own();
+            let now = windows_less();
+            if own.facts.pretend || own.facts.windows_less == now {
+                return;
+            }
+            own.facts.windows_less = now;
+        }
+        self.apply_motion(window);
+        self.put_settings(window, &self.state());
+    }
+
+    /// Changes a setting, saves it at once and shows what follows from it.
+    fn change_settings(&self, window: &MainWindow, change: impl FnOnce(&mut Settings)) {
+        {
+            let mut own = self.own();
+            let Own { facts, file, .. } = &mut *own;
+            change(&mut facts.settings);
+            if let Some(file) = file {
+                facts.unsaved = facts.settings.save(file).is_err();
+                facts.unreadable &= facts.unsaved;
+            }
+        }
+        self.apply_motion(window);
+        let state = self.state().clone();
+        // Before the service's first word there is only the page itself to draw.
+        if state.service == Service::Loading && !self.pretends() {
+            self.put_settings(window, &state);
+        } else {
+            self.show(window, state);
+        }
+    }
+
+    fn scale(&self) -> Scale {
+        self.own().facts.settings.scale
+    }
+
+    fn own(&self) -> MutexGuard<'_, Own> {
+        self.own.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The window's own clock for the bell. A day ahead, so that the pretend past fits before it.
+    fn clock(&self) -> Duration {
+        Duration::from_secs(24 * 60 * 60) + self.opened.elapsed()
+    }
+
+    /// Writes down what is wrong now, and sends the Windows notice that is due.
+    fn ring(&self, state: &State) {
+        let now = self.clock();
+        let due = {
+            let mut bell = self.bell();
+            let Bell { log, muted, .. } = &mut *bell;
+            log.update(state, now, muted)
+        };
+        // Not under the lock: Windows may run the window's own events while it sends.
+        if let Some(notice) = due
+            && let Some(notifier) = self.notifier.as_ref().filter(|_| !self.pretends())
+        {
+            let failed = notifier.show(&notice).is_err();
+            self.bell().failed = failed;
+        }
+    }
+
+    /// The bell's count is on every page. The lists are filled in place, so the keyboard keeps its place in them.
+    fn put_alerts(&self, window: &MainWindow, state: &State) {
+        let bell = self.bell();
+        let page = alerts::page(state, &bell.log, self.clock());
+        window.set_wrong(i32::try_from(page.count).unwrap_or(i32::MAX));
+        window.set_danger(page.danger);
+        window.set_bell_name(page.bell.into());
+        window.set_calm(page.calm.into());
+        window.set_memory(page.memory.into());
+        if let Some(list) = refill(&window.get_alerts(), page.now.into_iter().map(alert_row).collect()) {
+            window.set_alerts(list);
+        }
+        if let Some(list) = refill(&window.get_lately(), page.lately.into_iter().map(alert_row).collect()) {
+            window.set_lately(list);
+        }
+        let kinds = KINDS.map(|kind| KindRow { name: kind.name().into(), on: !bell.muted.has(kind) });
+        if let Some(list) = refill(&window.get_kinds(), kinds.into()) {
+            window.set_kinds(list);
+        }
+        let words = notices::words(self.pretends(), self.notifier.is_some(), bell.failed);
+        window.set_notice_words(words.into());
     }
 
     /// Worked out only while the page is open: a week of readings is a lot to go through every second.
@@ -607,7 +887,10 @@ impl Shown {
     }
 
     fn pretend(&self, window: &MainWindow, scene: &str) {
-        self.pretends.store(true, Ordering::Relaxed);
+        // What was seen of the real PC has no place beside made-up numbers.
+        if !self.pretends.swap(true, Ordering::Relaxed) {
+            self.bell().log = alerts::Log::default();
+        }
         self.show(window, demo::state(scene));
     }
 
@@ -723,6 +1006,117 @@ impl Shown {
     fn undo(&self) -> MutexGuard<'_, Undo> {
         self.undo.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn bell(&self) -> MutexGuard<'_, Bell> {
+        self.bell.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn alert_row(item: alerts::Item) -> AlertRow {
+    AlertRow {
+        level: item.level.into(),
+        title: item.title.into(),
+        words: item.words.into(),
+        when: item.when.into(),
+        tone: match item.severity {
+            Severity::Danger => 0,
+            Severity::Broken => 1,
+            Severity::Look => 2,
+        },
+        page: item.page.unwrap_or(-1),
+        spoken: item.spoken.into(),
+    }
+}
+
+/// The switches of the bell, and its clock.
+fn listen_to_alerts(window: &MainWindow, shown: &Arc<Shown>) {
+    let (weak, for_mute) = (window.as_weak(), shown.clone());
+    window.on_mute(move |kind, off| {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(kind) = usize::try_from(kind).ok().and_then(|i| KINDS.get(i)).copied() else { return };
+        let saved = {
+            let mut bell = for_mute.bell();
+            bell.muted.set(kind, off);
+            for_mute.mutes.as_ref().map(|file| bell.muted.save(file))
+        };
+        if matches!(saved, Some(Err(_))) {
+            window.set_hint("That couldn't be saved. It holds until the window closes.".into());
+        }
+        for_mute.put_alerts(&window, &for_mute.state());
+    });
+    on_window(
+        window,
+        |window, tick| window.on_tick(move || tick(())),
+        shown,
+        |window, shown, ()| {
+            let state = shown.state().clone();
+            shown.ring(&state);
+            shown.put_alerts(window, &state);
+        },
+    );
+}
+
+/// Asks Windows about motion when the window comes to the front, and not on a timer.
+fn listen_to_front(window: &MainWindow, shown: &Arc<Shown>) {
+    let (weak, shown) = (window.as_weak(), shown.clone());
+    window.window().on_winit_window_event(move |_, event| {
+        if matches!(event, winit::event::WindowEvent::Focused(true))
+            && let Some(window) = weak.upgrade()
+        {
+            shown.ask_windows(&window);
+        }
+        EventResult::Propagate
+    });
+}
+
+/// The settings page and About.
+fn listen_to_settings(window: &MainWindow, shown: &Arc<Shown>) {
+    let names: Vec<slint::SharedString> = settings::LICENCES.iter().map(|(name, _)| (*name).into()).collect();
+    window.set_licences(ModelRc::new(VecModel::from(names)));
+    window.set_version(settings::version().into());
+    window.set_about_words(settings::ABOUT.into());
+    window.set_not_inside(settings::NOT_INSIDE.into());
+    on_window(window, MainWindow::on_set_fahrenheit, shown, |window, shown, on: bool| {
+        let scale = if on { Scale::Fahrenheit } else { Scale::Celsius };
+        shown.change_settings(window, |settings| settings.scale = scale);
+    });
+    on_window(window, MainWindow::on_set_motion, shown, |window, shown, chosen: i32| {
+        let less = match chosen {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        };
+        shown.change_settings(window, |settings| settings.less_motion = less);
+    });
+    on_window(window, MainWindow::on_set_tray, shown, |window, shown, on: bool| {
+        shown.change_settings(window, |settings| settings.close_to_tray = on);
+    });
+    // Not a setting of ours: it is Windows' to keep, and only the pretend one exists.
+    on_window(window, MainWindow::on_set_start, shown, |window, shown, on: bool| {
+        {
+            let mut own = shown.own();
+            let Own { facts, autostart, .. } = &mut *own;
+            if let Some(autostart) = autostart {
+                facts.start_refused = autostart.turn(on).is_err();
+            }
+        }
+        shown.put_settings(window, &shown.state());
+    });
+    on_window(
+        window,
+        |window, open| window.on_open_data(move || open(())),
+        shown,
+        |window, shown, ()| {
+            window.set_hint(settings::open_data(shown.pretends(), settings::folder().as_deref()).into());
+        },
+    );
+    on_window(window, MainWindow::on_read_licence, shown, |window, _, which: i32| {
+        let found = usize::try_from(which).ok().and_then(|i| settings::LICENCES.get(i));
+        let paragraphs = found.map(|(_, text)| settings::paragraphs(text)).unwrap_or_default();
+        let paragraphs: Vec<slint::SharedString> = paragraphs.into_iter().map(Into::into).collect();
+        window.set_paragraphs(ModelRc::new(VecModel::from(paragraphs)));
+        window.set_licence(if found.is_some() { which } else { -1 });
+    });
 }
 
 fn open_search(window: &MainWindow, shown: &Shown, words: &str) {
@@ -741,6 +1135,8 @@ fn go_to(window: &MainWindow, page: i32) {
     window.set_hint("".into());
     window.set_form(-1);
     window.set_form_fields(ModelRc::default());
+    window.set_settings_view(0);
+    window.set_licence(-1);
     window.set_page(page);
 }
 
@@ -748,7 +1144,10 @@ fn go_to(window: &MainWindow, page: i32) {
 fn run_hit(window: &MainWindow, shown: &Shown, go: Go) {
     match go {
         Go::Page(page) => go_to(window, page),
-        Go::About => go_to(window, -1),
+        Go::About => {
+            go_to(window, SETTINGS);
+            window.set_settings_view(1);
+        }
         Go::Half { desk } => {
             go_to(window, DEVICES);
             window.set_desk(desk);
@@ -1472,7 +1871,7 @@ fn put_plugins(window: &MainWindow, state: &State) {
     window.set_core(state.core.is_some());
     let found = lighting::found(state).into_iter();
     let found = found.map(|part| {
-        let (name, words) = (part.name.into(), part.words.into());
+        let (name, words) = (part.name.into(), state.scale.rewrite(&part.words).into());
         FoundRow { name, words, trouble: part.trouble, asks: part.asks }
     });
     window.set_found(ModelRc::new(found.collect::<VecModel<_>>()));
@@ -1481,13 +1880,13 @@ fn put_plugins(window: &MainWindow, state: &State) {
     window.set_can_colour(setter.is_some());
     if let Some(setter) = setter {
         window.set_colours(setter.core);
-        window.set_colours_words(setter.words.into());
+        window.set_colours_words(state.scale.rewrite(&setter.words).into());
         window.set_colours_trouble(setter.trouble);
     }
     let rows = plugins::rows(state).into_iter();
     let rows = rows.map(|row| PluginRow {
         name: row.name.into(),
-        words: row.words.into(),
+        words: state.scale.rewrite(&row.words).into(),
         on: row.on,
         trouble: row.trouble,
         asks: !row.setup.is_empty(),
@@ -1589,15 +1988,16 @@ fn put_cooling(window: &MainWindow, cooling: Cooling) {
     window.set_cooling_mode(cooling.mode.into());
 }
 
-fn put_rules(window: &MainWindow, page: rules::Page, asked: Option<&RuleId>) {
+/// The list of the Rules page. A rule's limits are kept in Celsius, and only its words are turned over.
+fn put_rules(window: &MainWindow, page: rules::Page, asked: Option<&RuleId>, scale: Scale) {
     let rows = page.rows.into_iter().map(|row| RuleRow {
         asks: asked == Some(&row.id),
-        sentence: row.sentence.into(),
+        sentence: scale.rewrite(&row.sentence).into(),
         on: row.on,
-        last: row.last.into(),
+        last: scale.rewrite(&row.last).into(),
         note: row.note.into(),
         can_change: row.can_change,
-        spoken: row.spoken.into(),
+        spoken: scale.rewrite(&row.spoken).into(),
     });
     // The same list is filled again, so the keyboard keeps its place in it.
     if let Some(list) = refill(&window.get_rules(), rows.collect()) {
@@ -1731,10 +2131,13 @@ fn follow(window: Weak<MainWindow>, shown: Arc<Shown>, asked: UnboundedReceiver<
                     core::News::Snapshot(snapshot) => shown.heard_core(&window, Some(*snapshot), CoreLink::Fine),
                     core::News::Gone => shown.heard_core(&window, None, gone),
                     core::News::Differs => shown.heard_core(&window, None, CoreLink::Differs),
-                    core::News::Refused(why) => window.set_hint(why.into()),
+                    // A plugin's reason may name a temperature, here and below.
+                    core::News::Refused(why) => window.set_hint(shown.scale().rewrite(&why).into()),
                     core::News::Saved { rule, refused } => shown.heard_saved(&window, &rule, refused),
                     core::News::SavedScene { scene, refused } => shown.heard_saved_scene(&window, &scene, refused),
-                    core::News::Started(started) => window.set_hint(scenes::left(&started).into()),
+                    core::News::Started(started) => {
+                        window.set_hint(shown.scale().rewrite(&scenes::left(&started)).into());
+                    }
                 })
                 .is_ok()
         });
@@ -1809,7 +2212,7 @@ fn colour(c: Rgb) -> slint::Color {
 
 /// Colours the picture on a thread of its own, so the window never waits for it. Nothing is drawn while the colours
 /// stay the same.
-fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<Wish>, Failed> {
+fn lights(window: Weak<MainWindow>, still: Arc<AtomicBool>) -> Result<mpsc::Sender<Wish>, Failed> {
     let (wanted, wishes) = mpsc::channel::<Wish>();
     std::thread::Builder::new().name("lights".into()).spawn(move || {
         // The pictures are inside the program, and tests open them.
@@ -1843,7 +2246,9 @@ fn lights(window: Weak<MainWindow>) -> Result<mpsc::Sender<Wish>, Failed> {
                     // Another picture shows its colours at once.
                     now = goal.clone();
                 } else {
-                    let part = start.elapsed().as_secs_f32() / FADE.as_secs_f32();
+                    // With less motion the colours jump.
+                    let jump = still.load(Ordering::Relaxed);
+                    let part = if jump { 1.0 } else { start.elapsed().as_secs_f32() / FADE.as_secs_f32() };
                     // Slow at both ends.
                     let eased = part.min(1.0).powi(2) * (3.0 - 2.0 * part.min(1.0));
                     now.colours = from.iter().zip(&goal.colours).map(|(from, goal)| from.towards(*goal, eased)).collect();

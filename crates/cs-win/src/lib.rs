@@ -12,7 +12,8 @@
 //! program.
 //!
 //! [`guardian_pipe`] makes the pipe between the guardian and the core, and each asks who is at the other end.
-//! [`session`] reads what the user's rules go by: the programs, the lock and the time.
+//! [`session`] reads what the user's rules go by: the programs, the lock and the time. [`motion`] reads whether Windows
+//! asks for less motion, for the window.
 //!
 //! On other systems the crate is empty.
 
@@ -29,6 +30,8 @@ mod job;
 // Plain text and files, so these two are tested on every system.
 #[cfg(any(windows, test))]
 mod log;
+#[cfg(windows)]
+pub mod motion;
 #[cfg(windows)]
 mod owned;
 #[cfg(windows)]

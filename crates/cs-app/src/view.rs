@@ -2,6 +2,7 @@
 
 use crate::devices;
 use crate::health::{self, Service};
+use crate::scale::Scale;
 use crate::scene::Rgb;
 use crate::scenes;
 use crate::state::{Fan, State};
@@ -76,7 +77,7 @@ pub fn home(state: &State) -> Home {
     let shown = if all.of_core { all.names.iter().copied().take(MOST_SCENES).collect() } else { first_scenes(&all.names) };
     let (radiator, case_fans, pump) = fans(&state.fans);
     Home {
-        cpu: degrees(state.system.cpu_temp),
+        cpu: degrees(state.scale, state.system.cpu_temp),
         cpu_words: health::last_seen(state).unwrap_or_else(|| {
             match read(state.system.cpu_temp) {
                 None => NO_READING,
@@ -86,7 +87,7 @@ pub fn home(state: &State) -> Home {
             }
             .into()
         }),
-        gpu: read(state.system.gpu_temp).map_or(NO_READING.into(), |t| degrees(Some(t))),
+        gpu: read(state.system.gpu_temp).map_or(NO_READING.into(), |t| state.scale.short(t)),
         load: state.system.cpu_load.map_or(NO_READING.into(), |load| format!("{load:.0}%")),
         seen: health::last_seen(state).unwrap_or_default(),
         radiator,
@@ -119,8 +120,8 @@ fn read(temperature: Option<f64>) -> Option<f64> {
     temperature.filter(|t| t.is_finite() && *t > 0.0)
 }
 
-pub fn degrees(value: Option<f64>) -> String {
-    read(value).map_or("–".into(), |t| format!("{t:.0}°"))
+pub fn degrees(scale: Scale, value: Option<f64>) -> String {
+    read(value).map_or("–".into(), |t| scale.short(t))
 }
 
 /// `1268` becomes "1,268 rpm".
@@ -235,7 +236,18 @@ mod tests {
         assert_eq!((old.safety.mood, old.safety.words.as_str()), (Mood::Unknown, "Last seen 22:14"));
         let lost = home(&demo::in_state("sensor-lost", "Gaming").unwrap());
         assert_eq!((lost.cpu.as_str(), lost.cpu_words.as_str()), ("–", NO_READING));
-        assert_eq!(degrees(Some(0.0)), "–", "a failed read is no reading");
+        assert_eq!(degrees(Scale::Fahrenheit, Some(0.0)), "–", "a failed read is no reading");
+    }
+
+    #[test]
+    fn temperatures_follow_the_scale() {
+        let mut state = demo::state("Gaming");
+        state.scale = Scale::Fahrenheit;
+        state.system.cpu_temp = Some(91.0);
+        let home = home(&state);
+        assert_eq!((home.cpu.as_str(), home.gpu.as_str()), ("196°", "126°"));
+        // What counts as hot is still judged in Celsius.
+        assert_eq!(home.cpu_words, "Hot");
     }
 
     #[test]

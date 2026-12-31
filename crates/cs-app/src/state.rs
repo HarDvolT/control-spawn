@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::health::{CoreLink, Service};
 use crate::history::{History, Sample};
+use crate::scale::Scale;
 use crate::scene::LIGHTS;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -54,6 +55,9 @@ pub struct State {
     /// Why this window may only look. Nothing real says so yet, so only the pretend PC fills this.
     #[serde(skip)]
     pub read_only: Option<String>,
+    /// How the user reads temperatures. The numbers in here are Celsius whatever it says.
+    #[serde(skip)]
+    pub scale: Scale,
 }
 
 /// This moment, as the user's own clock shows it.
@@ -300,6 +304,10 @@ pub struct Health {
     pub fan_failsafe_active: bool,
     pub handback: Option<String>,
     pub last_failsafe_reason: Option<String>,
+    /// When the fans last went to 100% for safety, as the service writes a time.
+    pub last_failsafe: Option<String>,
+    /// What the service says is wrong, in its own words.
+    pub warnings: Vec<String>,
     /// Today's service doesn't say this, so only the pretend PC fills it.
     #[serde(skip)]
     pub bios_lost: bool,

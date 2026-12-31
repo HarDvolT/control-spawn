@@ -14,7 +14,7 @@ use crate::state::*;
 pub const SCENES: [&str; 4] = ["Gaming", "Work", "Movie", "Night"];
 
 /// What can go wrong, by the names `--state` takes.
-pub const STATES: [&str; 16] = [
+pub const STATES: [&str; 19] = [
     "loading",
     "empty",
     "old",
@@ -30,6 +30,9 @@ pub const STATES: [&str; 16] = [
     "versions",
     "service-version",
     "plugin-stopped",
+    "fan-stopped",
+    "device-silent",
+    "trouble",
     "damaged-files",
 ];
 
@@ -89,6 +92,15 @@ pub fn in_state(name: &str, scene: &str) -> Option<State> {
             Arc::make_mut(&mut pc.history).add(END + 60, now);
         }
         "plugin-stopped" => stop_the_plug(&mut pc),
+        "fan-stopped" => stop_a_fan(&mut pc),
+        "device-silent" => silence_a_lamp(&mut pc),
+        // Several at once, to see the worst come first.
+        "trouble" => {
+            stop_a_fan(&mut pc);
+            silence_a_lamp(&mut pc);
+            stop_the_plug(&mut pc);
+            pc.system.gpu_temp = Some(92.0);
+        }
         "damaged-files" => {
             if let Some(core) = &mut pc.core {
                 core.notes = DAMAGED.map(String::from).to_vec();
@@ -152,6 +164,18 @@ fn full_speed(pc: &mut State) {
     }
 }
 
+fn stop_a_fan(pc: &mut State) {
+    if let Some(fan) = pc.fans.first_mut() {
+        (fan.rpm, fan.stalled) = (Some(0.0), true);
+    }
+}
+
+fn silence_a_lamp(pc: &mut State) {
+    if let Some(lamp) = pc.lamps.iter_mut().flatten().next() {
+        lamp.connected = false;
+    }
+}
+
 fn stop_the_plug(pc: &mut State) {
     let Some(core) = &mut pc.core else { return };
     for device in core.devices.iter_mut().filter(|d| d.switch.is_some()) {
@@ -211,6 +235,7 @@ pub fn state(scene: &str) -> State {
         service: Service::Live,
         core_link: CoreLink::Fine,
         read_only: None,
+        scale: Default::default(),
         timestamp: String::new(),
         samples: Vec::new(),
         history_is_delta: false,

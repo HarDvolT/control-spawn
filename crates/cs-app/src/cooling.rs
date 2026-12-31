@@ -1,6 +1,7 @@
 //! What the Cooling page says. It only reads: there is nothing in here that could ask for a speed.
 
 use crate::health;
+use crate::scale::Scale;
 use crate::state::{Fan, State};
 use crate::view::{NO_READING, degrees, rpm};
 
@@ -81,6 +82,16 @@ pub fn cooling(state: &State) -> Cooling {
         fans.iter_mut().for_each(|card| age(card, at));
         mode = mode.replacen("Mode:", &format!("Mode at {at}:"), 1);
     }
+    // Curves and limits are kept in Celsius. Only their words are turned over, so the lines stay as they are.
+    let say = |text: &mut String| *text = state.scale.rewrite(text);
+    for card in &mut fans {
+        say(&mut card.spoken);
+        if let Some(chart) = &mut card.chart {
+            for text in [&mut chart.low, &mut chart.high, &mut chart.summary, &mut chart.points, &mut chart.now] {
+                say(text);
+            }
+        }
+    }
     Cooling { mode, temperatures, fans }
 }
 
@@ -98,7 +109,7 @@ fn finite(value: Option<f64>) -> Option<f64> {
     value.filter(|v| v.is_finite())
 }
 
-fn temperature(name: &str, reading: Option<f64>, limit: Option<f64>) -> Temperature {
+fn temperature(scale: Scale, name: &str, reading: Option<f64>, limit: Option<f64>) -> Temperature {
     // A failed read can come as 0, and nothing in a running PC is that cold.
     let reading = finite(reading).filter(|t| *t > 0.0);
     let hot = matches!((reading, limit), (Some(t), Some(limit)) if t >= limit);
@@ -107,11 +118,12 @@ fn temperature(name: &str, reading: Option<f64>, limit: Option<f64>) -> Temperat
         Some(_) if hot => "At its limit",
         Some(_) => "",
     };
-    Temperature { name: name.into(), value: degrees(reading), note: note.into(), hot }
+    Temperature { name: name.into(), value: degrees(scale, reading), note: note.into(), hot }
 }
 
 fn temperatures(state: &State) -> Vec<Temperature> {
     let system = &state.system;
+    let temperature = |name: &str, reading, limit| temperature(state.scale, name, reading, limit);
     let mut all = vec![temperature("Processor", system.cpu_temp, Some(HOT)), temperature("Graphics", system.gpu_temp, Some(HOT))];
     // Not every PC has the rest, so they only show when the service sends them.
     let extra = [
@@ -397,6 +409,20 @@ mod tests {
         assert_eq!(old.mode, "Mode at 22:14: Standard");
         assert_eq!((old.fans[0].words.as_str(), old.fans[0].power.as_str()), ("Last seen 22:14", ""));
         assert!(old.fans[0].chart.as_ref().is_some_and(|c| c.now.is_empty() && c.now_x.is_none()));
+    }
+
+    #[test]
+    fn fahrenheit_changes_the_words_and_not_the_line() {
+        let mut state = crate::demo::state("Gaming");
+        let celsius = cooling(&state);
+        state.scale = Scale::Fahrenheit;
+        let shown = cooling(&state);
+        assert_eq!((shown.temperatures[0].value.as_str(), shown.temperatures[0].hot), ("118°", false));
+        let (chart, before) = (shown.fans[0].chart.as_ref().unwrap(), celsius.fans[0].chart.as_ref().unwrap());
+        assert_eq!((&chart.path, chart.now_x), (&before.path, before.now_x));
+        assert_eq!((before.low.as_str(), chart.low.as_str()), ("20°", "68°"));
+        assert_eq!(chart.high, "212°");
+        assert!(shown.fans[0].spoken.contains(&chart.points), "{}", shown.fans[0].spoken);
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! "Start service": asks Windows to start today's service. Windows asks the user first, and nothing here runs as
-//! admin by itself.
+//! What the window has Windows start. "Start service" asks for today's service: Windows asks the user first, and
+//! nothing here runs as admin by itself. And the file manager, to show a folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Single quotes only, so nothing has to be escaped on the way to PowerShell.
@@ -29,9 +29,37 @@ pub fn service() -> bool {
     false
 }
 
+/// The file manager showing a folder. By its full path too.
+pub fn explorer(system_root: &str, folder: &Path) -> Command {
+    let mut command = Command::new([system_root, "explorer.exe"].iter().collect::<PathBuf>());
+    command.arg(folder);
+    command
+}
+
+/// False when Windows couldn't even be asked.
+pub fn folder(folder: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let Ok(root) = std::env::var("SystemRoot") else { return false };
+        explorer(&root, folder).spawn().is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = folder;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_manager_gets_the_folder_and_nothing_else() {
+        let command = explorer("C:\\Windows", Path::new("C:\\Some Folder\\Control Spawn"));
+        assert!(command.get_program().to_string_lossy().ends_with("explorer.exe"));
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["C:\\Some Folder\\Control Spawn"]);
+    }
 
     #[test]
     fn asks_for_that_one_service_and_for_permission() {

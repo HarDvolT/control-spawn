@@ -29,11 +29,14 @@ cs-rules.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 serde.workspace = true
 serde_json.workspace = true
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "accessibility"] }
+# "unstable-winit-030" tells us when the window comes to the front. It may change with Slint, which is pinned.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "accessibility", "unstable-winit-030"] }
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 cs-win = { path = "../cs-win" }
+tauri-winrt-notification = "0.9.0"
 
 [dev-dependencies]
 cs-core = { path = "../cs-core" }

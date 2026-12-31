@@ -43,7 +43,7 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}\incoming"; Flags: ignoreversion recur
 Source: "Configure-Preview.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{commonprograms}\Control Spawn Preview\Control Spawn Preview"; Filename: "{app}\current\ControlSpawn-Preview.exe"; WorkingDir: "{app}\current"
+Name: "{commonprograms}\Control Spawn Preview\Control Spawn Preview"; Filename: "{app}\current\ControlSpawn-Preview.exe"; WorkingDir: "{app}\current"; AppUserModelID: "ControlSpawn.Preview"
 Name: "{commonprograms}\Control Spawn Preview\Go back to the earlier preview"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Configure-Preview.ps1"" -Mode GoBack -InstallDir ""{app}"""
 
 [UninstallDelete]
