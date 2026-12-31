@@ -75,6 +75,14 @@ function Get-RunningFolder {
     Split-Path ((Get-CimInstance Win32_Service -Filter "Name='ControlSpawnCore'").PathName -split '"')[1]
 }
 
+# A program that just ended, or a virus scanner, can hold its file for a moment.
+function Copy-Over([string]$From, [string]$To) {
+    for ($try = 1; ; $try++) {
+        try { Copy-Item -LiteralPath $From -Destination $To -Force; return }
+        catch { if ($try -ge 15) { throw }; Start-Sleep -Seconds 1 }
+    }
+}
+
 # The core lets in the window only. So the probe takes the window's place for a moment, and with $Listed its hash takes
 # the window's in the list. Both need an admin, as this throwaway runner is: nothing in the product lets anybody else.
 function Invoke-AsWindow([string[]]$Send, [string]$Until, [bool]$Listed) {
@@ -83,12 +91,12 @@ function Invoke-AsWindow([string[]]$Send, [string]$Until, [bool]$Listed) {
     Copy-Item -LiteralPath $window -Destination "$Setups\window.kept" -Force
     Copy-Item -LiteralPath $list -Destination "$Setups\hashes.kept" -Force
     try {
-        Copy-Item -LiteralPath $Probe -Destination $window -Force
+        Copy-Over $Probe $window
         if ($Listed) { Set-Content -LiteralPath $list -Value (Get-FileHash -LiteralPath $window).Hash }
         return Invoke-Probe $window $Send $Until
     } finally {
-        Copy-Item -LiteralPath "$Setups\window.kept" -Destination $window -Force
-        Copy-Item -LiteralPath "$Setups\hashes.kept" -Destination $list -Force
+        Copy-Over "$Setups\window.kept" $window
+        Copy-Over "$Setups\hashes.kept" $list
     }
 }
 

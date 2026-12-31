@@ -86,13 +86,13 @@ mod probe {
         Ok(None)
     }
 
-    /// The next end of the pipe may not be there for a moment.
+    /// The next end of the pipe may not be there for a moment, and a core that just started needs some more.
     async fn open() -> io::Result<NamedPipeClient> {
         let mut tries = 0;
         loop {
             match cs_win::open_pipe(r"\\.\pipe\controlspawn-core") {
                 Ok(pipe) => return Ok(pipe),
-                Err(error) if tries >= 20 => return Err(error),
+                Err(error) if tries >= 40 => return Err(error),
                 Err(_) => sleep(Duration::from_millis(250)).await,
             }
             tries += 1;
