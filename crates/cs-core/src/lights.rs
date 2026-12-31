@@ -55,6 +55,7 @@ struct Lit {
     not_before: Moment,
     /// How often in a row it couldn't.
     refused: u32,
+    /// What went out last, and when. No colours: we don't know what it shows, so only the time counts, for the spacing.
     sent: Option<(Moment, Vec<Rgb>)>,
     /// New colours that have to stay the same for a moment first.
     settling: Option<(Moment, Vec<Rgb>)>,
@@ -159,7 +160,21 @@ impl Lights {
 
     fn forget(&mut self) {
         for lit in self.parts.values_mut() {
-            (lit.sent, lit.settling) = (None, None);
+            if let Some((_, colors)) = &mut lit.sent {
+                colors.clear();
+            }
+            lit.settling = None;
+        }
+    }
+
+    /// The user picked a look, or switched the lights on. A device with a light that `which` names is tried again without
+    /// the rest of its wait: it may work by now. None names the lights of no part. The usual spacing stays.
+    pub fn picked(&mut self, which: impl Fn(Option<LightPart>) -> bool) {
+        for lit in self.parts.values_mut() {
+            let in_parts: usize = lit.pieces.iter().map(|(range, _)| range.len()).sum();
+            if lit.pieces.iter().any(|(_, part)| which(Some(*part))) || in_parts < lit.points.len() && which(None) {
+                (lit.refused, lit.not_before) = (0, Moment::ZERO);
+            }
         }
     }
 
@@ -185,6 +200,10 @@ impl Lights {
                 // It lost its colours, or it has other lights now.
                 (lit.sent, lit.settling) = (None, None);
                 lit.zones = (*zones).clone();
+            }
+            if !here {
+                // Whoever comes back may well work again.
+                (lit.refused, lit.not_before) = (0, Moment::ZERO);
             }
             (lit.points, lit.pieces, lit.here) = (points, pieces(zones, self.pump), here);
         }
@@ -249,8 +268,14 @@ impl Lights {
         lit.busy = false;
         if well {
             lit.refused = 0;
-        } else {
-            lit.sent = None;
+            return;
+        }
+        if let Some((at, colors)) = &mut lit.sent {
+            // The same colours have stayed since then, so a card takes them again at once, and new ones settle first.
+            lit.settling = Some((*at, std::mem::take(colors)));
+        }
+        // One that went away in the meantime isn't made to wait when it's back.
+        if lit.here {
             lit.not_before = now + (TRY_AGAIN_AFTER * (1 << lit.refused.min(6))).min(LONGEST_REST);
             lit.refused += 1;
         }
@@ -275,7 +300,9 @@ impl Lights {
             let manners = manners(lit.zones.part);
             let settled = lit.settling.as_ref().zip(manners.steps).map(|((since, _), steps)| *since + steps.settles);
             let sent = lit.sent.as_ref().map(|(at, _)| *at);
-            [Some(lit.not_before), settled, sent.map(|at| at + manners.every), sent.map(|at| at + manners.repeats)]
+            let times = [Some(lit.not_before), settled, sent.map(|at| at + manners.every), sent.map(|at| at + manners.repeats)];
+            // Nothing goes out before its rest is over.
+            times.map(|at| at.map(|at| at.max(lit.not_before)))
         });
         times.flatten().filter(|at| *at > now).min()
     }
@@ -296,13 +323,13 @@ fn look_alike(a: &[Rgb], b: &[Rgb]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cs_ipc::core::Health;
     use cs_model::{CapabilityKind, LightState, Zone};
 
     use super::*;
 
-    fn device(name: &str, part: PartKind, lights: u16) -> Device {
+    pub(crate) fn device(name: &str, part: PartKind, lights: u16) -> Device {
         Device {
             id: format!("com.example.lights:{name}").parse().unwrap(),
             name: name.into(),
@@ -341,6 +368,58 @@ mod tests {
     }
 
     const START: Moment = Duration::from_secs(100);
+
+    /// Nothing takes its colours, until everything rests for a minute. Says when the last try was.
+    pub(crate) fn wear_out(lights: &mut Lights) -> Moment {
+        let mut now = START;
+        for _ in 0..8 {
+            now += LONGEST_REST;
+            while let Some((id, _)) = lights.next(now) {
+                lights.done(&id, false, now);
+            }
+        }
+        now
+    }
+
+    #[test]
+    fn who_was_away_is_tried_at_once_when_back() {
+        let mut lights = Lights::default();
+        let board = device("board", PartKind::Board, 1);
+        let away = Device { health: Health::Offline, ..board.clone() };
+        lights.are(std::slice::from_ref(&board));
+        lights.show(Some(&look("Static"))).unwrap();
+        let soon = wear_out(&mut lights) + Duration::from_secs(1);
+        assert_eq!(lights.next(soon), None);
+        lights.are(std::slice::from_ref(&away));
+        lights.are(std::slice::from_ref(&board));
+        let (id, _) = lights.next(soon).expect("it may work again");
+
+        // The answer to what was on its way comes only after it went away.
+        lights.are(&[away]);
+        lights.done(&id, false, soon);
+        lights.are(&[board]);
+        assert!(lights.next(soon).is_some());
+    }
+
+    #[test]
+    fn a_card_that_said_no_still_waits_for_colours_to_settle() {
+        let mut lights = Lights::default();
+        lights.are(&[device("card", PartKind::GraphicsCard, 20)]);
+        lights.show(Some(&look("Static"))).unwrap();
+        let (card, _) = lights.next(START).unwrap();
+        lights.done(&card, false, START);
+        assert_eq!(lights.wake_at(START), Some(START + TRY_AGAIN_AFTER), "nothing before the rest is over");
+        let mut now = START;
+        for step in 1..=60 {
+            now += FRAME;
+            lights.show(Some(&LightsLook { brightness: f64::from(step) / 60.0 * 0.5, ..look("Static") })).unwrap();
+            lights.picked(|_| true);
+            assert_eq!(lights.next(now), None, "the slider is still moving");
+        }
+        let settles = lights.wake_at(now).unwrap();
+        assert!(settles - now <= Duration::from_millis(120));
+        assert_eq!(lights.next(settles).unwrap().1[0], Rgb { r: 100, g: 50, b: 25 });
+    }
 
     #[test]
     fn each_device_gets_as_many_frames_as_it_can_take() {

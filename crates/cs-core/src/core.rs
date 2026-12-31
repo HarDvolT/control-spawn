@@ -273,9 +273,14 @@ impl Core {
 
     fn set_lights(&mut self, on: bool, look: LightsLook) -> Result<(), RpcError> {
         checked(&look)?;
-        if on && !self.chosen.on {
+        let switched = on && !self.chosen.on;
+        if switched {
             // Look before the first colour, not two seconds later.
             self.looks_around_at = Moment::ZERO;
+        }
+        if on {
+            // A new look for the whole PC isn't one for a part with a look of its own.
+            self.lights.picked(|part| switched || part.is_none_or(|part| !self.chosen.own.contains_key(&part)));
         }
         (self.chosen.on, self.chosen.look) = (on, look);
         self.keep_lights()
@@ -285,6 +290,7 @@ impl Core {
         checked(&look)?;
         self.chosen.look = look;
         self.chosen.follow(None);
+        self.lights.picked(|_| true);
         self.keep_lights()
     }
 
@@ -295,6 +301,7 @@ impl Core {
         if let Some(look) = look {
             self.chosen.own.insert(part, look);
         }
+        self.lights.picked(|of| of == Some(part));
         self.keep_lights()
     }
 
@@ -540,7 +547,74 @@ fn not_kept(what: &str, why: &io::Error) -> RpcError {
 
 #[cfg(test)]
 mod tests {
+    use cs_ipc::core::LightPart;
+    use cs_model::PartKind;
+
     use super::*;
+    use crate::lights::FRAME;
+    use crate::lights::tests::{device, wear_out};
+
+    /// A core whose lights are on, and whose memory and board rest for a minute. Says when they were last tried.
+    fn resting() -> (Core, Moment) {
+        let (mut core, _) = Core::new();
+        core.lights.are(&[device("memory", PartKind::Memory, 10), device("board", PartKind::Board, 1)]);
+        core.set_lights(true, LightsLook::default()).unwrap();
+        core.look_around();
+        let last = wear_out(&mut core.lights);
+        assert_eq!(core.lights.next(last + Duration::from_secs(1)), None);
+        (core, last)
+    }
+
+    /// Who gets colours at this moment. None of them takes them.
+    fn tried(core: &mut Core, now: Moment) -> Vec<String> {
+        let mut who = Vec::new();
+        while let Some((id, _)) = core.lights.next(now) {
+            core.lights.done(&id, false, now);
+            who.push(id.local().to_owned());
+        }
+        who
+    }
+
+    #[test]
+    fn a_new_look_is_tried_without_the_rest_of_the_wait() {
+        let (mut core, last) = resting();
+        let part = |part| PartLook { part, look: Some(LightsLook::default()) };
+        let mut now = last + Duration::from_secs(1);
+        core.set_part(part(LightPart::Memory)).unwrap();
+        assert_eq!(tried(&mut core, now), ["memory"], "the board's look is the same");
+
+        // Picked again at once, it still keeps the usual spacing.
+        core.set_part(part(LightPart::Memory)).unwrap();
+        assert_eq!(tried(&mut core, now), [""; 0]);
+        now += FRAME * 2;
+        assert_eq!(tried(&mut core, now), ["memory"]);
+
+        now += FRAME * 2;
+        core.set_lights(true, LightsLook::default()).unwrap();
+        assert_eq!(tried(&mut core, now), ["board"], "the memory has a look of its own");
+
+        now += FRAME * 2;
+        core.set_every_part(LightsLook::default()).unwrap();
+        assert_eq!(tried(&mut core, now), ["board", "memory"]);
+    }
+
+    #[test]
+    fn switching_the_lights_on_tries_everything_again() {
+        let (mut core, last) = resting();
+        let switch_off_and_on = |core: &mut Core| {
+            core.set_lights(false, LightsLook::default()).unwrap();
+            core.set_lights(true, LightsLook::default()).unwrap();
+            core.look_around();
+        };
+        let now = last + Duration::from_secs(1);
+        switch_off_and_on(&mut core);
+        assert_eq!(tried(&mut core, now), ["board", "memory"]);
+
+        // Flicking the switch doesn't send more than usual.
+        switch_off_and_on(&mut core);
+        assert_eq!(tried(&mut core, now), [""; 0]);
+        assert_eq!(tried(&mut core, now + FRAME * 2), ["board", "memory"]);
+    }
 
     #[test]
     fn a_kept_password_does_not_follow_to_a_new_address() {
