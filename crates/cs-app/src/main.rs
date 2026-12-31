@@ -1,6 +1,9 @@
 //! The window. Started without arguments it shows this PC. `--pretend` shows a pretend one, `--picture <file.png>`
-//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>` and `--size` choose
-//! what that is, and `--check` says in words if today's service answers, and if the plugins beside this program run.
+//! saves what the window shows and stops, `--scene`, `--page`, `--desk`, `--form`, `--rules <count>`, `--plug`,
+//! `--reading`, `--range`, `--history` and `--size` choose what that is, and `--check` says in words if today's service
+//! answers, and if the plugins beside this program run. `--plug` goes with `--pretend` and opens the panel of its plug.
+//! `--page 6` is "Your PC": `--reading` is `cpu-temp`, `gpu-temp`, `fan-2` and so on, `--range` is `30m`, `24h` or `7d`,
+//! and `--history hour` or `--history none` gives the pretend PC only what today's service would have.
 //! `--core-answers` only says, by its exit code, whether the core lets this window in: setup asks that, because the core
 //! answers nobody else.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -14,13 +17,14 @@ use cs_app::cooling::{self, Cooling};
 use cs_app::core;
 use cs_app::demo;
 use cs_app::devices::{self, Device, LampChange, Which};
+use cs_app::history::{self, History, RANGES, Range, Reading};
 use cs_app::lighting::{self, Change, EFFECTS, Effect, PARTS};
 use cs_app::plugins;
 use cs_app::room::{self, Place, Thing};
 use cs_app::rules;
 use cs_app::scene::{LIGHTS, Light, Picture, Rgb, Scene};
 use cs_app::service::{self, News};
-use cs_app::state::{Lighting, State};
+use cs_app::state::State;
 use cs_app::view::{self, Home, Icon, Mood};
 use cs_ipc::core::{Ask, Filled, Plug, PluginState, Snapshot};
 use cs_model::DeviceId;
@@ -33,8 +37,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow, RoomRow, RuleRow,
-    Stage, TempRow,
+    ChartRow, DeviceRow, EffectRow, FanRow, FieldRow, FoundRow, LineRow, Link, LookRow, MainWindow, PanelRow, PluginRow,
+    ReadingRow, RoomRow, RuleRow, Stage, TempRow,
 };
 
 /// How long the lights take to change colour.
@@ -61,9 +65,14 @@ fn main() -> ExitCode {
         let pretend = has("--pretend").then(|| Pretend {
             form: after("--form").and_then(|p| p.parse().ok()),
             rules: after("--rules").and_then(|p| p.parse().ok()),
+            plug: has("--plug"),
+            history: after("--history"),
         });
+        let reading = after("--reading").and_then(|r| Reading::parse(&r)).unwrap_or_default();
+        let range = after("--range").and_then(|r| Range::parse(&r)).unwrap_or_default();
         open(
             pretend,
+            (reading, range),
             after("--picture"),
             after("--size"),
             after("--page").and_then(|p| p.parse().ok()).unwrap_or(0),
@@ -131,10 +140,14 @@ fn check() -> Result<(), Failed> {
 struct Pretend {
     form: Option<i32>,
     rules: Option<usize>,
+    plug: bool,
+    /// `hour` or `none`. Without it there is a made-up week.
+    history: Option<String>,
 }
 
 fn open(
     pretend: Option<Pretend>,
+    chart: (Reading, Range),
     picture: Option<String>,
     size: Option<String>,
     page: i32,
@@ -142,8 +155,10 @@ fn open(
     desk: bool,
 ) -> Result<(), Failed> {
     let window = MainWindow::new()?;
-    window.set_page(page);
-    window.set_desk(desk);
+    // The plug is in the room, whatever else was asked for. Set before anything is drawn, so the picture waits for it.
+    let plug = pretend.as_ref().is_some_and(|p| p.plug);
+    window.set_page(if plug { DEVICES } else { page });
+    window.set_desk(desk && !plug);
     if let Some((width, height)) = size.as_deref().and_then(|s| s.split_once('x')) {
         window.window().set_size(slint::LogicalSize::new(width.parse()?, height.parse()?));
     }
@@ -154,6 +169,7 @@ fn open(
         asks,
         pretends: AtomicBool::default(),
         asking: Mutex::default(),
+        chart: Mutex::new(chart),
         lights: lights(window.as_weak())?,
     });
     let effects: Vec<EffectRow> = EFFECTS.iter().map(effect_row).collect();
@@ -163,17 +179,28 @@ fn open(
             return only_looks(window, "scenes");
         }
         if let Some(scene) = usize::try_from(chosen).ok().and_then(|i| demo::SCENES.get(i)) {
-            shown.show(window, demo::state(scene));
+            // On a line of its own: showing it needs the state again.
+            let next = demo::choose(&shown.state(), scene);
+            shown.show(window, next);
         }
     });
     listen_to_lighting(&window, &shown);
     listen_to_devices(&window, &shown);
     listen_to_plugins(&window, &shown);
+    listen_to_your_pc(&window, &shown);
     // Ends the core when the window ends, whichever way that is.
     let mut core = None;
-    if let Some(Pretend { form, rules: count }) = pretend {
+    if let Some(Pretend { form, rules: count, history: kept, .. }) = pretend {
         let chosen = demo::SCENES.into_iter().find(|name| scene.as_deref() == Some(name));
         shown.pretend(&window, chosen.unwrap_or(demo::SCENES[0]));
+        if let Some(kept) = kept {
+            let mut state = shown.state().clone();
+            state.history = Arc::new(match kept.as_str() {
+                "hour" => demo::readings(&state, history::HOUR),
+                _ => History::default(),
+            });
+            shown.show(&window, state);
+        }
         if let Some(plugin) = form {
             window.invoke_set_up_plugin(plugin);
         }
@@ -181,6 +208,12 @@ fn open(
             let mut state = shown.state().clone();
             state.rules = Some(demo::rules(count));
             shown.show(&window, state);
+        }
+        if plug {
+            let at = devices::all(&shown.state()).iter().position(|d| d.panel.plug.is_some());
+            if let Some(at) = at.and_then(|at| i32::try_from(at).ok()) {
+                window.invoke_pick_device(at);
+            }
         }
     } else {
         core = start_core();
@@ -248,6 +281,8 @@ struct Shown {
     pretends: AtomicBool,
     /// The plug that "Turn it off?" is asked about. By its id: the list can change while the question is open.
     asking: Mutex<Option<DeviceId>>,
+    /// What the chart on "Your PC" is about, and how far back it goes.
+    chart: Mutex<(Reading, Range)>,
     lights: mpsc::Sender<Wish>,
 }
 
@@ -262,6 +297,7 @@ struct Wish {
 }
 
 const DEVICES: i32 = 1;
+const YOUR_PC: i32 = 6;
 
 impl Shown {
     fn show(&self, window: &MainWindow, mut state: State) {
@@ -274,7 +310,7 @@ impl Shown {
         put(window, view::home(&state));
         put_cooling(window, cooling::cooling(&state));
         put_rules(window, rules::page(&state));
-        put_look(window, &state.lighting);
+        put_look(window, &state);
         self.draw(window, &state);
         *self.state() = state;
     }
@@ -289,6 +325,40 @@ impl Shown {
             if room { devices.into_iter().flat_map(|d| d.colours).collect() } else { lighting::colours(state).to_vec() };
         // The lights' thread ends with the window.
         let _ = self.lights.send(Wish { things, room, colours });
+        self.put_your_pc(window, state);
+    }
+
+    /// Worked out only while the page is open: a week of readings is a lot to go through every second.
+    fn put_your_pc(&self, window: &MainWindow, state: &State) {
+        if window.get_page() != YOUR_PC {
+            return;
+        }
+        let (reading, range) = *self.chart();
+        let page = history::page(state, reading, range);
+        let rows = page.choices.into_iter().map(|c| ReadingRow { name: c.name.into(), value: c.value.into() });
+        // The same list is filled again, so the keyboard keeps its place in it.
+        if let Some(list) = refill(&window.get_readings(), rows.collect()) {
+            window.set_readings(list);
+        }
+        window.set_reading(i32::try_from(page.picked).unwrap_or(0));
+        window.set_range(RANGES.iter().position(|r| *r == range).and_then(|i| i32::try_from(i).ok()).unwrap_or(0));
+        let chart = page.chart;
+        window.set_chart(ChartRow {
+            name: chart.name.into(),
+            now: chart.now.into(),
+            highest: chart.highest.into(),
+            lowest: chart.lowest.into(),
+            high_mark: chart.high_mark.into(),
+            low_mark: chart.low_mark.into(),
+            high_at: chart.high_at as f32,
+            low_at: chart.low_at as f32,
+            path: chart.path.into(),
+            empty: chart.empty.into(),
+            note: chart.note.into(),
+            from: chart.from.into(),
+            middle: chart.middle.into(),
+            spoken: chart.spoken.into(),
+        });
     }
 
     /// The question stays only while the picked thing is still that plug, and can still be turned off.
@@ -353,6 +423,40 @@ impl Shown {
     fn asking(&self) -> MutexGuard<'_, Option<DeviceId>> {
         self.asking.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn chart(&self) -> MutexGuard<'_, (Reading, Range)> {
+        self.chart.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Puts new rows into the list the window has. A new list only when the number of rows changed.
+fn refill<T: Clone + PartialEq + 'static>(model: &ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
+    if model.row_count() != rows.len() {
+        return Some(ModelRc::new(VecModel::from(rows)));
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
+    }
+    None
+}
+
+fn listen_to_your_pc(window: &MainWindow, shown: &Arc<Shown>) {
+    on_window(window, MainWindow::on_choose_reading, shown, |window, shown, chosen: i32| {
+        let state = shown.state();
+        let picked = usize::try_from(chosen).ok().and_then(|i| history::current(&state).into_iter().nth(i));
+        if let Some((reading, ..)) = picked {
+            shown.chart().0 = reading;
+            shown.put_your_pc(window, &state);
+        }
+    });
+    on_window(window, MainWindow::on_choose_range, shown, |window, shown, chosen: i32| {
+        if let Some(range) = usize::try_from(chosen).ok().and_then(|i| RANGES.get(i)) {
+            shown.chart().1 = *range;
+            shown.put_your_pc(window, &shown.state());
+        }
+    });
 }
 
 fn only_looks(window: &MainWindow, what: &str) {
@@ -380,31 +484,36 @@ fn on_window<A>(
 /// The Lighting page. The core's lights change, and so does the pretend PC. Today's service takes changes from today's
 /// app only.
 fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
-    fn edit(window: &MainWindow, shown: &Shown, act: impl FnOnce(&mut Lighting, Option<Light>)) {
+    /// Without a change the picked part follows the whole PC again.
+    fn edit(window: &MainWindow, shown: &Shown, change: Option<Change>) {
         let mut state = shown.state().clone();
+        let part = part(window);
         if !shown.pretends() {
-            let Some(on) = lighting::of_core(&state).map(|lights| lights.on) else {
+            if lighting::of_core(&state).is_none() {
                 return only_looks(window, "the lights");
-            };
-            if part(window).is_some() {
-                return window.set_hint("All lights share one look for now. Click beside the dots to change it.".into());
             }
-            act(&mut state.lighting, None);
-            if let Some(look) = lighting::to_core(&state.lighting) {
-                shown.ask(Ask::SetLights { on, look });
+            if let Some(ask) = lighting::ask(&state.lighting, part, change.as_ref()) {
+                shown.ask(ask);
             }
             return;
         }
-        act(&mut state.lighting, part(window));
+        match change {
+            Some(change) => lighting::change(&mut state.lighting, part, &change),
+            None => {
+                if let Some(part) = part {
+                    lighting::follow(&mut state.lighting, part);
+                }
+            }
+        }
         demo::match_lamps(&mut state);
         shown.show(window, state);
     }
     fn change(window: &MainWindow, shown: &Shown, change: Change) {
-        edit(window, shown, |lighting, part| lighting::change(lighting, part, &change));
+        edit(window, shown, Some(change));
     }
     on_window(window, MainWindow::on_pick_part, shown, |window, shown, part: i32| {
         window.set_part(part);
-        put_look(window, &shown.state().lighting);
+        put_look(window, &shown.state());
     });
     on_window(window, MainWindow::on_set_colours, shown, |window, shown, on: bool| {
         if shown.pretends() {
@@ -436,11 +545,7 @@ fn listen_to_lighting(window: &MainWindow, shown: &Arc<Shown>) {
     let (weak, shown) = (window.as_weak(), shown.clone());
     window.on_follow_whole(move || {
         if let Some(window) = weak.upgrade() {
-            edit(&window, &shown, |lighting, part| {
-                if let Some(part) = part {
-                    lighting::follow(lighting, part);
-                }
-            });
+            edit(&window, &shown, None);
         }
     });
 }
@@ -493,6 +598,9 @@ fn listen_to_devices(window: &MainWindow, shown: &Arc<Shown>) {
         shown.put_devices(window, &half(window, &shown.state()));
         let Some(device) = asked.filter(|_| yes) else { return };
         if shown.pretends() {
+            let mut state = shown.state().clone();
+            demo::turn_off(&mut state, &device);
+            shown.show(window, state);
             return window.set_hint("This is a pretend plug.".into());
         }
         // Sent once. If it doesn't work, the core says so, and that is shown.
@@ -705,7 +813,8 @@ fn part(window: &MainWindow) -> Option<Light> {
     usize::try_from(window.get_part()).ok().and_then(|i| PARTS.get(i)).copied()
 }
 
-fn put_look(window: &MainWindow, lighting: &Lighting) {
+fn put_look(window: &MainWindow, state: &State) {
+    let lighting = &state.lighting;
     let own = part(window).and_then(|part| lighting::own(lighting, part));
     let look = own.cloned().unwrap_or_else(|| lighting::whole(lighting));
     let effect = lighting::effect(&look.effect);
@@ -719,6 +828,7 @@ fn put_look(window: &MainWindow, lighting: &Lighting) {
         brightness: look.brightness as f32,
         speed: (look.speed / FASTEST) as f32,
         own: own.is_some(),
+        missing: part(window).is_some_and(|part| lighting::missing(state, part)),
     });
 }
 

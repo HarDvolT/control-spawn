@@ -2,7 +2,7 @@
 
 Part of the [Rust plan](README.md). Asked for by the owner on 2026-12-30: PC lighting hardware goes through plugins, OpenRGB first, our own Rust plugin later, both side by side.
 
-**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB, looks which program is behind the port, and lets through only listed messages that fit the devices ([how](#4-the-openrgb-plugin)). It sends no colour while today's service runs, because two programs at once make the lights flicker. Tried with a pretend OpenRGB only. Not there yet: a look for one part, effects that follow a temperature, the sound or the screen, and telling OpenRGB how many lights hang on a connector. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
+**Built so far:** the plugin finds the lights that OpenRGB knows, and the core draws an effect for all of them and sends it, at the speed each device can take. The user switches this on, on the Lighting page. The core has the connection to OpenRGB, looks which program is behind the port, and lets through only listed messages that fit the devices ([how](#4-the-openrgb-plugin)). It sends no colour while today's service runs, because two programs at once make the lights flicker. A part of the PC can have a look of its own ([how](#which-lights-are-which-part)). Tried with a pretend OpenRGB only. Not there yet: effects that follow a temperature, the sound or the screen, and telling OpenRGB how many lights hang on a connector. OpenRGB facts were read in its [source](https://gitlab.com/CalcProgrammer1/OpenRGB) at 04aeccb. **Spike** = only a test on a real PC can say.
 
 ## 1. Who does what
 
@@ -21,6 +21,20 @@ So a scene or an effect never knows which plugin drives a light. Switching plugi
 | Other makers | Only with a tester who owns the device | After 2.0 |
 
 Without a lighting plugin the app still works: temperatures, fans, scenes for lamps, rules. The Lighting page then says "No lighting plugin yet" with one button to add it.
+
+### Which lights are which part
+
+There are six parts, the dots on the Lighting page. Core sorts the lights into them, until the user can say so in the app:
+
+| Lights | Part |
+|---|---|
+| Memory, graphics card | Memory, Graphics card |
+| The board's own | Board |
+| First board connector with lights | Pump (the first 12) and Radiator. Up to 12 lights are the pump alone. A number that isn't whole fans of 12 is the radiator alone |
+| Second board connector with lights | Case fans |
+| Everything else | None: it follows the whole PC |
+
+Core keeps the looks in `lights.json`. For another pump, add `"pumpLights": 16` there while core isn't running; `0` says there is no pump. A look for a part that isn't there is kept for when it is.
 
 ## 2. What a lighting plugin declares
 
